@@ -317,20 +317,28 @@ defmodule Shuttle.Poller.Claim do
            running_meta
          ) do
       {:ok, state} ->
-        state =
+        {state, fiber} =
           case log_worker_claim(state, fiber_id, opts) do
             :ok ->
               case Poller.fetch_fiber_full(fiber_id, state) do
                 {:ok, current} ->
                   key = Poller.running_key(state, fiber_id)
 
+                  # Now that the document names the claiming agent, its harness is known.
                   running =
-                    Map.update!(state.running, key, &Map.put(&1, :run_observation, current))
+                    Map.update!(
+                      state.running,
+                      key,
+                      &Map.merge(&1, %{
+                        run_observation: current,
+                        context_harness: Poller.worker_cli(nil, current)
+                      })
+                    )
 
-                  %{state | running: running}
+                  {%{state | running: running}, current}
 
                 {:error, _} ->
-                  state
+                  {state, fiber}
               end
 
             {:error, reason} ->
@@ -340,7 +348,7 @@ defmodule Shuttle.Poller.Claim do
 
               key = Poller.running_key(state, fiber_id)
               worker = Map.put(state.running[key], :identity_error, inspect(reason))
-              %{state | running: Map.put(state.running, key, worker)}
+              {%{state | running: Map.put(state.running, key, worker)}, fiber}
           end
 
         Shuttle.SessionLedger.record(

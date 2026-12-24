@@ -173,6 +173,11 @@ defmodule Shuttle.DispatchIntegrationChoiceTest do
     unset!(host)
     assert launch!(host, user_message: "Let's talk it through", force: true) == "pi-neon"
     assert launch!(host, user_message: "From another agent", user_message_from: "x") != "pi-neon"
+    # Shuttle's own note, on a wake for the inbox or a pulse.
+    assert launch!(host, user_message: "Read your inbox", inbox: true, own_host_id: "test-host") !=
+             "pi-neon"
+
+    assert launch!(host, user_message: "Time to look", resume_mode: "pulse") != "pi-neon"
 
     # They wrote to the Claude session, so its successor is the one to talk to.
     unset!(host, """

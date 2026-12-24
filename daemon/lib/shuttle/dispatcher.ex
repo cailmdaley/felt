@@ -221,7 +221,9 @@ defmodule Shuttle.Dispatcher do
         end
       end)
 
-    with {:ok, agent} <- ready, :ok <- ensure_terminal_ready(runner), do: {:ok, agent}
+    with {:ok, agent} <- ready || {:error, "the agent that ran this session no longer resolves"},
+         :ok <- ensure_terminal_ready(runner),
+         do: {:ok, agent}
   end
 
   # Poller launches carry its frozen identity. Standalone dispatch callers can

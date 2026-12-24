@@ -344,7 +344,7 @@ export class Dock {
     if (!card || !this.card ||
       (this.card.uid ?? this.card.id) !== (card.uid ?? card.id) || this.card.originId !== card.originId) return
     const incoming = this.actionCard = card
-    for (const key of ['id', 'uid', 'path', 'fiberDir', 'feltStore', 'shuttleHost', 'shuttleProjectDir', 'sessionUuid', 'tmuxSession', 'terminalBackend', 'rexSession', 'sessionLink', 'runtimePhase', 'lastActivityAt', 'quietSince', 'launchError', 'workerState', 'workerAgent', 'dispatchedAt', 'handedOffAt', 'status', 'tempered', 'column', 'turn', 'effectiveHorizon', 'outcome', 'ask', 'workerStartedAt', 'originStale', 'tags'] as const) {
+    for (const key of ['id', 'uid', 'path', 'fiberDir', 'feltStore', 'shuttleHost', 'shuttleProjectDir', 'sessionUuid', 'tmuxSession', 'terminalBackend', 'rexSession', 'sessionLink', 'runtimePhase', 'lastActivityAt', 'quietSince', 'launchError', 'workerState', 'workerAgent', 'shuttleRanAgent', 'dispatchedAt', 'handedOffAt', 'status', 'tempered', 'column', 'turn', 'effectiveHorizon', 'outcome', 'ask', 'workerStartedAt', 'originStale', 'tags'] as const) {
       Object.assign(this.card, { [key]: card[key] })
     }
     card = this.card
@@ -541,7 +541,7 @@ export class Dock {
       title.title = act.name
       this.paintVoice()
       const usage = this.usageTracker.usage
-      paintUsage(contextFact, cacheFact, usage, act.workerAgent ?? act.shuttleAgent)
+      paintUsage(contextFact, cacheFact, usage, act.workerAgent ?? act.shuttleAgent ?? act.shuttleRanAgent)
       meter.hidden = contextFact.hidden && cacheFact.hidden
       const warm = warmUntil(usage)
       const hit = usage?.hit_share === undefined ? undefined : Math.round(usage.hit_share * 100)

@@ -58,6 +58,7 @@ func TestChooseSpendsWhatIsLeft(t *testing.T) {
 		{"more left on Claude", quotaReading(80, 84, 40, 84, 100), nil, "claude-opus agy-neon"},
 		{"less left, but it resets tonight", quotaReading(60, 120, 30, 10, 100), nil, "agy-neon claude-opus"},
 		{"nothing readable", `{}`, nil, "claude-opus agy-neon"},
+		{"a report of another shape", `{"claude":{"windows":"none"},"antigravity":{"groups":[{"key":"gemini","windows":[{"window":"weekly","remaining_percent":1}]}]}}`, nil, "claude-opus agy-neon"},
 		{"the week is used up", quotaReading(3, 2, 10, 160, 100), nil, "agy-neon claude-opus"},
 		{"the five hours are used up", quotaReading(20, 160, 90, 20, 1), nil, "claude-opus agy-neon"},
 		{"a window that has reset since", quotaReading(50, 84, 0, -1, 100), nil, "claude-opus agy-neon"},

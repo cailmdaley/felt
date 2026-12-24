@@ -330,7 +330,7 @@ export class SettingsLedger {
     const reseed = (fn: () => void): void => { reseeders.push(fn) }
     if (own) this.syncFields = (view) => {
       if (ledger.contains(document.activeElement) || this.saves.pending > 0 || this.settingStep) return
-      for (const key of ['name', 'due', 'storedHorizon', 'isCycle', 'shuttleAgent', 'shuttleEffort', 'shuttleChrome', 'shuttleUltracode', 'shuttleKind', 'shuttleSchedule', 'shuttleTz', 'scheduleText', 'nextLaunchAt', 'inheritedProjectDir'] as const) {
+      for (const key of ['name', 'due', 'storedHorizon', 'isCycle', 'shuttleAgent', 'shuttleRanAgent', 'workerAgent', 'shuttleEffort', 'shuttleChrome', 'shuttleUltracode', 'shuttleKind', 'shuttleSchedule', 'shuttleTz', 'scheduleText', 'nextLaunchAt', 'inheritedProjectDir'] as const) {
         Object.assign(card, { [key]: view[key] })
       }
       for (const sync of reseeders) sync()
@@ -420,7 +420,7 @@ export class SettingsLedger {
     agentSelect.setAttribute('aria-label', 'Agent')
     // Until the registry answers, the select holds the card's own agent — the
     // value it will show once it does, so nothing flickers.
-    agentSelect.append(new Option(card.shuttleAgent || '…', card.shuttleAgent ?? ''))
+    agentSelect.append(new Option(card.shuttleAgent || (shuttleManaged ? 'Shuttle chooses' : '…'), card.shuttleAgent ?? ''))
 
     // Effort options are the selected agent's concrete `effort_levels`. There
     // is deliberately no synthetic "default": an omitted fiber value resolves
@@ -445,10 +445,6 @@ export class SettingsLedger {
       promote.addEventListener('click', (e) => {
         e.stopPropagation()
         const agent = agentSelect.value.trim()
-        if (!agent) {
-          this.showError('Choose an agent first.')
-          return
-        }
         promote.disabled = true
         promote.textContent = 'Promoting…'
         this.showError(null)

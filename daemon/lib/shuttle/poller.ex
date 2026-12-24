@@ -2968,15 +2968,25 @@ defmodule Shuttle.Poller do
   end
 
   defp prepared_worker_identity(worker, facts) do
-    worker = Map.put(worker, :session_uuid, present_string(facts["session_uuid"]))
+    worker
+    |> Map.put(:session_uuid, present_string(facts["session_uuid"]))
+    |> with_launched_agent(facts)
+  end
 
-    case facts["harness"] do
-      harness when is_binary(harness) ->
-        Map.put(worker, :context_harness, Shuttle.Harness.normalize(harness))
+  # What the launch itself recorded, which stands even while the fiber's
+  # runtime mirror still names an earlier agent.
+  @doc false
+  def with_launched_agent(worker, facts) do
+    worker =
+      case facts["harness"] do
+        harness when is_binary(harness) ->
+          Map.put(worker, :context_harness, Shuttle.Harness.normalize(harness))
 
-      _ ->
-        worker
-    end
+        _ ->
+          worker
+      end
+
+    if is_binary(facts["agent"]), do: Map.put(worker, :agent_id, facts["agent"]), else: worker
   end
 
   defp retry_prepared_dispatch(state, fiber_id, worker) do

@@ -71,7 +71,7 @@ func (r *AgentRegistry) ResolveBlockAgent(b *Block) (AgentRecord, Axes, error) {
 	if err != nil {
 		return AgentRecord{}, Axes{}, err
 	}
-	allowed := append([]string{def.ID}, r.autoNames()...)
+	allowed := r.autoOr([]string{def.ID})
 	if err := r.effortKnown(b.Effort, allowed); err != nil {
 		return AgentRecord{}, Axes{}, err
 	}

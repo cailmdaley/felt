@@ -520,22 +520,19 @@ defmodule Shuttle.Poller.Launch do
               nil
           end
 
-        dispatched_fiber =
+        facts =
           case launch_attempt do
-            {:ok, %{"dispatch" => facts}} ->
-              runtime = get_in(dispatched_fiber, ["shuttle", "runtime"]) || %{}
+            {:ok, %{"dispatch" => %{} = facts}} -> facts
+            _ -> %{}
+          end
 
-              put_in(
-                dispatched_fiber,
-                ["shuttle", "runtime"],
-                Map.merge(
-                  runtime,
-                  Map.take(facts, ["dispatched_at", "run_id", "session_uuid", "agent"])
-                )
-              )
-
-            _ ->
-              dispatched_fiber
+        dispatched_fiber =
+          if facts == %{} do
+            dispatched_fiber
+          else
+            recorded = Map.take(facts, ["dispatched_at", "run_id", "session_uuid", "agent"])
+            runtime = get_in(dispatched_fiber, ["shuttle", "runtime"]) || %{}
+            put_in(dispatched_fiber, ["shuttle", "runtime"], Map.merge(runtime, recorded))
           end
 
         running_meta =
@@ -546,6 +543,7 @@ defmodule Shuttle.Poller.Launch do
             Eligibility.agent_id_from_fiber(dispatched_fiber),
             felt_store
           )
+          |> Poller.with_launched_agent(facts)
           |> Map.merge(Poller.running_prompt_metadata(prompt_context))
           |> Map.put(:identity_token, identity_token)
           |> Map.put(:session_uuid, nil)

@@ -47,7 +47,10 @@ defmodule Shuttle.LifecycleStore do
     end
   end
 
-  @doc "Prepare reversible migration writes without touching either document."
+  @doc """
+  Prepare reversible migration writes without touching either document.
+  `:agent` is the agent the moved session runs.
+  """
   def prepare_migration(from_path, to_path, uuid, opts) do
     with {:ok, _, _, from_fm, _} <- FiberDoc.read_path(from_path),
          {:ok, _, _, to_fm, _} <- FiberDoc.read_path(to_path),
@@ -74,8 +77,9 @@ defmodule Shuttle.LifecycleStore do
         "ask" => nil,
         "shuttle.runtime" =>
           dest_runtime
+          |> Map.delete("agent")
           |> Map.merge(%{"session_uuid" => uuid, "dispatched_at" => now})
-          |> Map.merge(Map.take(get_in(from_fm, ["shuttle", "runtime"]) || %{}, ["agent"]))
+          |> Map.merge(if(opts[:agent], do: %{"agent" => opts[:agent]}, else: %{}))
       }
 
       {:ok, [document_patch(from_path, from_fm, source), document_patch(to_path, to_fm, dest)]}

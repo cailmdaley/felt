@@ -806,6 +806,30 @@ defmodule Shuttle.PollerClaimTest do
     assert ledger["agent"] == "codex-external"
   end
 
+  test "claiming a fiber that names no agent records the claimer's harness" do
+    id = "tests/claim-unset-agent"
+    MockRunner.set_choice(["claude-opus", "agy-neon"])
+    MockRunner.set_fiber(id, make_fiber(id, %{"uid" => "01KTHDNZS287ZSSG8X8V59XKC3"}))
+    MockRunner.set_shuttle(id, "kind: oneshot\n")
+    MockRunner.add_tmux_session("capture-unset-agent")
+
+    {:ok, poller} =
+      start_poller!(
+        runner: MockRunner,
+        poll_interval_ms: 60_000,
+        felt_stores: [MockRunner.felt_root()]
+      )
+
+    assert {:ok, %{agent_id: "agy-neon"}} =
+             Poller.claim_session(poller, id, "capture-unset-agent",
+               agent: "agy-neon",
+               session_uuid: "uuid-claim-unset-agent"
+             )
+
+    assert [%{"harness" => "antigravity"}] = Shuttle.SessionLedger.read_since(0)
+    assert [%{context_harness: "antigravity"}] = Map.values(:sys.get_state(poller).running)
+  end
+
   test "claim refuses unknown fibers, dead sessions, and double claims" do
     id = "tests/claim-guards"
     MockRunner.set_fiber(id, make_fiber(id, %{"uid" => "01KTHDNZS287ZSSG8X8V59XKC3"}))
@@ -936,6 +960,7 @@ defmodule Shuttle.PollerClaimTest do
              cmd == "tmux" and hd(args) == "kill-session" and Enum.at(args, 2) =~ "capture-"
            end)
   end
+
   # Catches a second agent started for a capture whose first answer was lost.
   test "a capture sent again under its id starts nothing and answers the first launch" do
     {:ok, poller} =

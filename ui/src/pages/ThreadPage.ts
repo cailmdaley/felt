@@ -797,14 +797,14 @@ export class ThreadPage {
   private paintDock(card: KanbanCard): void {
     this.dock.dataset.column = card.column
     const usage = this.usageTracker.usage
-    paintUsage(this.contextFact, this.cacheFact, usage, card.workerAgent ?? card.shuttleAgent)
+    paintUsage(this.contextFact, this.cacheFact, usage, card.workerAgent ?? card.shuttleAgent ?? card.shuttleRanAgent)
     this.meter.hidden = this.contextFact.hidden && this.cacheFact.hidden
     const warm = warmUntil(usage)
     const note = warm !== undefined ? `cache warm until ${clockTime(warm)}` : ''
     this.usageTracker.syncWarmTimer(() => {
       const current = this.card()
       if (this.disposed || !current || !isAgentCard(current)) return false
-      paintUsage(this.contextFact, this.cacheFact, this.usageTracker.usage, current.workerAgent ?? current.shuttleAgent)
+      paintUsage(this.contextFact, this.cacheFact, this.usageTracker.usage, current.workerAgent ?? current.shuttleAgent ?? current.shuttleRanAgent)
       this.meter.hidden = this.contextFact.hidden && this.cacheFact.hidden
       return true
     })

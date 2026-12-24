@@ -110,7 +110,12 @@ defmodule Shuttle.Migration do
          :ok <- verify_pane(state.runner, worker.session, opts[:tmux_pane]),
          {:ok, backend} <- backend(state, worker, from, to, canonical, uuid),
          {:ok, documents} <-
-           LifecycleStore.prepare_migration(from["path"], to["path"], uuid, opts) do
+           LifecycleStore.prepare_migration(
+             from["path"],
+             to["path"],
+             uuid,
+             Keyword.put(opts, :agent, running_agent(worker, from))
+           ) do
       {:ok,
        %{
          from: from,
@@ -126,6 +131,11 @@ defmodule Shuttle.Migration do
       {:error, _} = error -> error
     end
   end
+
+  defp running_agent(%{agent_id: id}, _from) when is_binary(id) and id != "unknown", do: id
+
+  defp running_agent(_worker, from),
+    do: get_in(from, ["shuttle", "runtime", "agent"]) || get_in(from, ["shuttle", "agent"])
 
   defp verify_uuid(id, id), do: :ok
   defp verify_uuid(_, nil), do: :ok

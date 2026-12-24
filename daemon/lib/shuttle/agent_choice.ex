@@ -27,13 +27,14 @@ defmodule Shuttle.AgentChoice do
   @doc """
   The candidates for launching `fiber`, whose resolved agent is `agent`, with
   the dispatcher's resume `intent` and dispatch `opts`. `:session_agent` names
-  the agent of a session the human picked to resume.
+  the agent of a session the human picked to resume; when it no longer
+  resolves there is no candidate, since another harness cannot open the session.
   """
   @spec candidates(map(), map(), term(), keyword()) :: [map()]
   def candidates(fiber, agent, intent, opts) do
     cond do
       not chosen?(fiber) -> [agent]
-      match?({:previous, _}, intent) -> [session_agent(agent, opts)]
+      match?({:previous, _}, intent) -> session_agent(fiber, agent, opts)
       true -> choose(launch_args(fiber, opts), axes(fiber), opts[:runner]) || [agent]
     end
   end
@@ -53,12 +54,20 @@ defmodule Shuttle.AgentChoice do
     end
   end
 
-  defp session_agent(agent, opts) do
-    with id when is_binary(id) <- opts[:session_agent],
-         {:ok, resolved} <- Dispatcher.resolve_agent_axes(id, [], opts[:runner]) do
-      resolved
-    else
-      _ -> agent
+  defp session_agent(fiber, agent, opts) do
+    case opts[:session_agent] do
+      nil ->
+        [agent]
+
+      # The fiber's axes were not set for this agent in particular, so one that
+      # refuses them runs without.
+      id ->
+        Enum.find_value([axes(fiber), []], [], fn axes ->
+          case Dispatcher.resolve_agent_axes(id, axes, opts[:runner]) do
+            {:ok, resolved} -> [resolved]
+            _ -> nil
+          end
+        end)
     end
   end
 
@@ -76,9 +85,12 @@ defmodule Shuttle.AgentChoice do
       if(opts[:avoid_agent], do: ["--avoid", opts[:avoid_agent]], else: [])
   end
 
-  # The launch carries the human's own words, or is their "New session".
+  # The launch carries the human's own words, or is their "New session". An
+  # inbox wake or a pulse carries a note of Shuttle's; when the inbox holds
+  # their words, `wrote_to?/1` finds them.
   defp opened_by_human?(opts) do
-    is_nil(opts[:user_message_from]) and
+    is_nil(opts[:user_message_from]) and opts[:inbox] != true and
+      opts[:resume_mode] != "pulse" and
       (is_binary(opts[:user_message]) or
          (opts[:force] == true and opts[:resume_mode] == "fresh"))
   end

@@ -2,6 +2,7 @@ package shuttlecli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -189,11 +190,10 @@ spends, best first:
 
 An allowance is measured as the share left over the share of its week left, so
 one that resets soon is spent first; one with 5% or less of any window left
-goes last. --after names the agent whose work the launch takes over: an agent on
-another subscription is then preferred, unless it is at under half the pace.
---talk is a session the human talks to: the "talk" agent stands in for the one
-that spends its subscription and is preferred the same way when --after is
-absent. --avoid puts an agent that just failed to begin last.
+goes last. --after names the agent whose work the launch takes over: an agent of
+another family is then preferred, unless it is at under half the pace.
+--talk is a session the human talks to: the "talk" agent joins the ranking ahead
+of its own family and is preferred the same way when --after is absent. --avoid puts an agent that just failed to begin last.
 
 An --effort an agent lacks becomes its nearest lower level; an agent without a
 switch asked for is left out. --reading takes a ` + "`shuttle quota --json`" + ` report
@@ -208,7 +208,9 @@ subscriptions are read live.`,
 			report := &quota.Report{}
 			if reading == "" {
 				report = a.collectQuota(cmd.Context(), false)
-			} else if err := json.Unmarshal([]byte(reading), report); err != nil {
+			} else if err := json.Unmarshal([]byte(reading), report); err != nil && !errors.As(err, new(*json.UnmarshalTypeError)) {
+				// A field of the wrong type reads as absent: another host's
+				// version may have written it, and a launch waits on the answer.
 				return fmt.Errorf("--reading: %w", err)
 			}
 			choice, err := reg.Choose(launch, report, a.eventNow())

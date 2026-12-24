@@ -92,7 +92,8 @@ defmodule Shuttle.Quota do
   @impl true
   def handle_info(:read, %{task: nil} = state) do
     Process.send_after(self(), :read, state.interval_ms)
-    fresh = answers(self(), div(state.interval_ms, 1_000))
+    # Short of the interval, so that this daemon's own last reading is not fresh.
+    fresh = answers(self(), div(state.interval_ms, 1_000) - 60)
 
     if Enum.all?(~w(claude antigravity), &is_map_key(fresh, &1)) do
       {:noreply, state}
