@@ -84,7 +84,14 @@ When the new words are a question already on file, the two become one.`,
 			if limit > 0 && len(shown) > limit {
 				shown = shown[:limit]
 			}
-			writeQuestions(a.env.Stdout, shown)
+			for _, q := range shown {
+				writeQuestions(a.env.Stdout, []*felt.Question{q})
+				if open {
+					for _, note := range q.Asked {
+						fmt.Fprintf(a.env.Stdout, "      asked by %s\n", note.Address)
+					}
+				}
+			}
 			if rest := len(questions) - len(shown); rest > 0 {
 				fmt.Fprintf(a.env.Stdout, "… %d more: name some words, or pass --limit 0\n", rest)
 			}
@@ -92,7 +99,7 @@ When the new words are a question already on file, the two become one.`,
 		},
 	}
 	command.GroupID = groupSearch
-	command.Flags().BoolVar(&open, "open", false, "Only questions a note asks and no attempt has answered")
+	command.Flags().BoolVar(&open, "open", false, "Only questions a note asks and no attempt has answered, with who asks")
 	command.Flags().IntVar(&limit, "limit", questionsCap, "Cap on questions printed (0 = no cap)")
 	command.Flags().BoolVar(&rename, "rename", false, "Give the first question the words of the second, in every note")
 	command.MarkFlagsMutuallyExclusive("rename", "open")
@@ -116,9 +123,9 @@ did before; a check that ran well and left the question where it was is a no.
 --how says how far it got in one plain sentence, with the number that shows it.
 It may be left out when the note's outcome says so already.
 
-A good question is one a person in the field would ask out loud, that several
-pieces of work could try to answer. It asks one thing, in plain words, and ends
-in a question mark. When one close to it is on file, felt shows that one and
+A good question is one a person would ask out loud, that several pieces of work
+could try to answer. It need not be a task, or have a method yet. It asks one
+thing, in plain words, and ends in a question mark. When one close to it is on file, felt shows that one and
 files nothing: use its words if it is the same question, or pass --new.
 
 When the attempt helps with a question other notes ask, felt names them and who

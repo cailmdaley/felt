@@ -43,6 +43,8 @@ func TestTriedNamesWhoeverAsks(t *testing.T) {
 
 	out, _ := mustFelt(t, dir, "asks", "bakery/rye", breadQuestion)
 	wantIn(t, out, "bakery/rye asks: "+breadQuestion)
+	out, _ = mustFelt(t, dir, "questions", "--open")
+	wantIn(t, out, breadQuestion, "asked by bakery/rye")
 
 	out, _ = mustFelt(t, dir, "tried", "ovens/steam", breadQuestion, "Lower the oven", "--answered", "no", "--how", "It fell at 190 degrees too.")
 	if strings.Contains(out, "Waiting") {
