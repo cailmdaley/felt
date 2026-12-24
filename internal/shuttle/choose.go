@@ -132,6 +132,22 @@ type Launch struct {
 	Talk bool
 }
 
+// family is who made the model name runs, whichever harness and subscription
+// carry it. An unknown agent is a family of its own.
+func (r *AgentRegistry) family(name string) string {
+	rec, _, err := r.Resolve(name, Axes{})
+	if err != nil {
+		return name
+	}
+	switch model := strings.ToLower(rec.Model); {
+	case rec.CLI == "claude" || strings.Contains(model, "claude"):
+		return "claude"
+	case strings.HasPrefix(model, "gemini"):
+		return "gemini"
+	}
+	return rec.CLI + "/" + rec.Provider
+}
+
 // favor is how strongly a preference outweighs headroom: the preferred agent
 // runs unless its subscription is at less than half the other's pace.
 const favor = 2
@@ -159,16 +175,15 @@ func (r *AgentRegistry) Choose(l Launch, report *quota.Report, now time.Time) (*
 	headroom := func(name string) quota.Headroom {
 		rec, _, err := r.Resolve(name, Axes{})
 		if err != nil {
-			return quota.Headroom{Pool: name, Pace: 1}
+			return quota.Headroom{Pace: 1}
 		}
 		return report.Headroom(rec.CLI, rec.Provider, rec.Model, now)
 	}
 	talk := ""
 	if l.Talk && r.auto.Talk != "" {
 		talk = r.auto.Talk
-		pool := headroom(talk).Pool
-		names = slices.DeleteFunc(names, func(name string) bool { return headroom(name).Pool == pool })
-		names = append(names, talk)
+		// First, so that it leads where the weights tie.
+		names = append([]string{talk}, slices.DeleteFunc(names, func(name string) bool { return name == talk })...)
 	}
 	if err := r.effortKnown(l.Axes.Effort, r.autoOr(names)); err != nil {
 		return nil, err
@@ -179,6 +194,13 @@ func (r *AgentRegistry) Choose(l Launch, report *quota.Report, now time.Time) (*
 		left   quota.Headroom
 		weight float64
 	}
+	weigh := func(name string) float64 {
+		weight := headroom(name).Pace
+		if l.After != "" && r.family(name) != r.family(l.After) || l.After == "" && name == talk {
+			weight *= favor
+		}
+		return weight
+	}
 	var ranked []candidate
 	var refused error
 	for _, name := range names {
@@ -187,11 +209,11 @@ func (r *AgentRegistry) Choose(l Launch, report *quota.Report, now time.Time) (*
 			refused = cmp.Or(refused, err)
 			continue
 		}
-		c := candidate{agent: r.NewResolvedAgent(rec, axes), left: headroom(name)}
+		c := candidate{agent: r.NewResolvedAgent(rec, axes), left: headroom(name), weight: weigh(name)}
 		c.agent.Chosen = true
-		c.weight = c.left.Pace
-		if l.After != "" && c.left.Pool != headroom(l.After).Pool || l.After == "" && name == talk {
-			c.weight *= favor
+		if talk != "" && r.family(name) == r.family(talk) {
+			// The talking agent is how its family runs; the others stand by.
+			c.weight = min(c.weight, weigh(talk))
 		}
 		ranked = append(ranked, c)
 	}

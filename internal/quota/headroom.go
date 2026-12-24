@@ -7,9 +7,6 @@ import (
 
 // Headroom is what is left of the subscription one agent spends.
 type Headroom struct {
-	// Pool names the allowance. Agents with one pool spend the same one,
-	// whichever harness runs them.
-	Pool string
 	// Pace is the share left over the share of the period left: 1 is spending
 	// evenly up to the reset, 2 is twice as much left as that. An allowance
 	// nobody could read counts as on pace.
@@ -36,10 +33,9 @@ var periods = map[string]time.Duration{
 // Headroom is what r says is left for an agent of this cli, provider and model.
 // A nil report, or one without that subscription, reads as on pace.
 func (r *Report) Headroom(cli, provider, model string, now time.Time) Headroom {
-	pool, windows := r.windows(cli, provider, model)
-	h := Headroom{Pool: pool, Pace: 1}
+	h := Headroom{Pace: 1}
 	measured := false
-	for _, w := range windows {
+	for _, w := range r.windows(cli, provider, model) {
 		if w.RemainingPercent == nil {
 			continue
 		}
@@ -66,40 +62,36 @@ func (r *Report) Headroom(cli, provider, model string, now time.Time) Headroom {
 	return h
 }
 
-// windows are the pool an agent spends and the windows that bound it.
-func (r *Report) windows(cli, provider, model string) (string, []Window) {
+// windows bound the allowance an agent spends; none when nobody can read it, as
+// for a Google plan used from Pi, which spends a monthly allowance apart from
+// Antigravity's.
+func (r *Report) windows(cli, provider, model string) []Window {
+	if r == nil {
+		return nil
+	}
 	model = strings.ToLower(model)
 	switch {
-	case cli == "claude":
-		if r == nil || r.Claude == nil {
-			return "claude", nil
-		}
+	case cli == "claude" && r.Claude != nil:
 		var out []Window
 		for _, w := range r.Claude.Windows {
 			if w.Scope == "" || strings.Contains(model, strings.ToLower(w.Scope)) {
 				out = append(out, w)
 			}
 		}
-		return "claude", out
-	case provider == "github-copilot":
-		if r == nil || r.Copilot == nil {
-			return "copilot", nil
-		}
-		return "copilot", []Window{{Window: "monthly", RemainingPercent: r.Copilot.RemainingPercent, ResetsAt: r.Copilot.ResetsAt}}
-	case cli == "antigravity" || strings.HasPrefix(provider, "google"):
-		// Google's plan meters Gemini apart from the other makers' models.
+		return out
+	case provider == "github-copilot" && r.Copilot != nil:
+		return []Window{{Window: "monthly", RemainingPercent: r.Copilot.RemainingPercent, ResetsAt: r.Copilot.ResetsAt}}
+	case cli == "antigravity" && r.Antigravity != nil:
+		// Antigravity meters Gemini apart from the other makers' models.
 		key := "claude_gpt"
 		if strings.HasPrefix(model, "gemini") {
 			key = "gemini"
 		}
-		if r != nil && r.Antigravity != nil {
-			for _, g := range r.Antigravity.Groups {
-				if g.Key == key {
-					return "google/" + key, g.Windows
-				}
+		for _, g := range r.Antigravity.Groups {
+			if g.Key == key {
+				return g.Windows
 			}
 		}
-		return "google/" + key, nil
 	}
-	return cli + "/" + provider, nil
+	return nil
 }

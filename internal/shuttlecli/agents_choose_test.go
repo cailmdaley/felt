@@ -65,10 +65,12 @@ func TestChooseSpendsWhatIsLeft(t *testing.T) {
 		{"handoff from Neon in Pi", quotaReading(40, 84, 60, 84, 100), []string{"--after", "pi-neon"}, "claude-opus agy-neon"},
 		{"handoff to a clearly scarcer one", quotaReading(80, 84, 30, 84, 100), []string{"--after", "claude-opus"}, "claude-opus agy-neon"},
 		{"handoff to a used-up one", quotaReading(10, 160, 4, 20, 100), []string{"--after", "claude-opus"}, "claude-opus agy-neon"},
-		{"talking", quotaReading(60, 84, 40, 84, 100), []string{"--talk"}, "pi-neon claude-opus"},
-		{"talking, Neon scarce", quotaReading(80, 84, 30, 84, 100), []string{"--talk"}, "claude-opus pi-neon"},
-		{"talked to, handed off by Neon", quotaReading(50, 84, 50, 84, 100), []string{"--talk", "--after", "pi-neon"}, "claude-opus pi-neon"},
-		{"talked to, handed off by Claude", quotaReading(50, 84, 50, 84, 100), []string{"--talk", "--after", "claude-opus"}, "pi-neon claude-opus"},
+		{"talking", quotaReading(60, 84, 40, 84, 100), []string{"--talk"}, "pi-neon claude-opus agy-neon"},
+		{"talking, Antigravity used up", quotaReading(60, 84, 0, 84, 100), []string{"--talk"}, "pi-neon claude-opus agy-neon"},
+		{"talking, Claude about to reset", quotaReading(60, 20, 90, 20, 100), []string{"--talk"}, "claude-opus pi-neon agy-neon"},
+		{"talking, Neon in Pi did not begin", quotaReading(40, 84, 60, 84, 100), []string{"--talk", "--avoid", "pi-neon"}, "agy-neon claude-opus pi-neon"},
+		{"talked to, handed off by Neon", quotaReading(50, 84, 50, 84, 100), []string{"--talk", "--after", "pi-neon"}, "claude-opus pi-neon agy-neon"},
+		{"talked to, handed off by Claude", quotaReading(50, 84, 50, 84, 100), []string{"--talk", "--after", "claude-opus"}, "pi-neon agy-neon claude-opus"},
 		{"one that did not begin", quotaReading(10, 160, 90, 20, 100), []string{"--avoid", "agy-neon"}, "claude-opus agy-neon"},
 		{"a switch only Claude has", quotaReading(10, 160, 90, 20, 100), []string{"--chrome"}, "claude-opus"},
 	} {
@@ -100,29 +102,37 @@ func TestChooseHoldsForAnyReading(t *testing.T) {
 		if rng.IntN(2) == 0 {
 			args = append(args, "--after", []string{"claude-opus", "agy-neon", "pi-neon", "gone"}[rng.IntN(4)])
 		}
+		want := []string{"agy-neon", "claude-opus"}
 		if rng.IntN(2) == 0 {
-			args = append(args, "--talk")
+			args, want = append(args, "--talk"), append(want, "pi-neon")
 		}
 		agents := choose(t, env, args...)
-		if len(agents) != 2 || (agents[0].CLI == "claude") == (agents[1].CLI == "claude") {
+		var got []string
+		for _, a := range agents {
+			got = append(got, a.ID)
+		}
+		if slices.Sort(got); !slices.Equal(got, want) {
 			t.Fatalf("%v: ranked %v", args, agents)
 		}
 		usedUp := func(a *shuttle.ResolvedAgent) bool {
-			if a.CLI == "claude" {
+			switch a.CLI {
+			case "claude":
 				return claude <= 5
+			case "antigravity":
+				return min(neon, five) <= 5
 			}
-			return min(neon, five) <= 5
+			return false
 		}
 		if usedUp(agents[0]) && !usedUp(agents[1]) {
 			t.Fatalf("%v: %s leads and is used up", args, agents[0].ID)
 		}
 		for _, a := range agents {
-			want := effort
+			level := effort
 			if effort == "max" && a.CLI != "claude" {
-				want = "xhigh"
+				level = "xhigh"
 			}
-			if a.Effort != want {
-				t.Fatalf("%s runs at %q, want %q", a.ID, a.Effort, want)
+			if a.Effort != level {
+				t.Fatalf("%s runs at %q, want %q", a.ID, a.Effort, level)
 			}
 		}
 	}

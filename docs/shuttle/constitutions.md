@@ -96,8 +96,8 @@ Layer `effort`, `chrome` and `ultracode` via `shuttle set <fiber> agent=claude-o
 
 A block with no `agent:` leaves the choice to Shuttle, which makes it at each fresh launch among the registry's [`auto` agents](configuration.md#configuring-agents). An agent somebody set is never changed; `shuttle set <fiber> agent=` hands the choice back.
 
-- **What is left decides.** Each subscription is measured as the share left over the share of its week left, so one that resets soon is spent first. One with 5% or less left in any window goes last.
-- **A handoff goes to the other family,** unless that subscription is used up or at under half the pace. A crash or restart reopens the same conversation in the same harness.
+- **What is left decides.** Each subscription is measured as the share left over the share of its week left, so one that resets soon is spent first. One with 5% or less left in any window goes last. A subscription nobody can meter, such as a Google plan used from Pi, counts as on pace.
+- **A handoff goes to the other family,** unless that subscription is used up or at under half the pace. The family is the model's maker, so Neon in Pi and in Antigravity are one. A crash or restart reopens the same conversation in the same harness.
 - **A session you talk to prefers the `talk` agent.** Shuttle counts a launch that carries your message, a *New session* you open, and the successor of a session you wrote to since it launched. When a session you wrote to hands off by itself, the switch of family still comes first, and the `talk` agent is how its own family runs.
 - **A set `effort` is kept,** as the nearest lower level where the agent lacks it; otherwise each agent runs at its own default. `chrome` and `ultracode` limit the choice to agents that have them.
 - **A harness that cannot start, or begins no conversation, gives way to the next agent.**
