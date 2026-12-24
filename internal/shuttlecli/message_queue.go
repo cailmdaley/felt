@@ -214,35 +214,62 @@ func (a *app) printFiberReceipt(receipt *fiberReceipt, wake bool) error {
 // path, slug or uid), with its block, or nil when the target is a session
 // address or id, or names no such fiber.
 func (a *app) messageFiber(target string) (*felt.Felt, *shuttle.Block) {
-	if strings.HasPrefix(target, "shuttle://") || sessionUUIDPattern.MatchString(target) {
+	if sessionAddress(target) {
 		return nil, nil
 	}
-	return a.lookupFiber(target)
-}
-
-// lookupFiber is the one Shuttle-owned fiber an id, slug or uid names, looked
-// up in this host's stores and then the owners' feed, with its block.
-func (a *app) lookupFiber(target string) (*felt.Felt, *shuttle.Block) {
-	lookup, err := a.lookupShuttleAddressFibers(target)
-	if err != nil || len(lookup.Ambiguous) > 0 {
-		return nil, nil
-	}
-	if len(lookup.Fibers) == 0 {
-		var ownerFibers []*felt.Felt
-		ownerFibers, err = a.ownerFeedFibers(target)
-		if len(ownerFibers) > 0 {
-			lookup = addressFiberLookup{Fibers: ownerFibers}
-		}
-	}
-	if err != nil || lookup.refused() || len(lookup.Fibers) != 1 {
-		return nil, nil
-	}
-	f := lookup.Fibers[0]
-	block, ok, err := shuttle.BlockOf(f)
-	if err != nil || !ok || block.Host == "" {
+	f, block, err := a.lookupFiber(target)
+	if err != nil {
 		return nil, nil
 	}
 	return f, block
+}
+
+func sessionAddress(target string) bool {
+	return strings.HasPrefix(target, "shuttle://") || sessionUUIDPattern.MatchString(target)
+}
+
+// lookupFiber is the one Shuttle-owned fiber an id, slug or uid names, looked
+// up in this host's stores and then the owners' feed, with its block. Its error
+// says which of these failed: a store or feed that could not be read is not a
+// fiber that does not exist.
+func (a *app) lookupFiber(target string) (*felt.Felt, *shuttle.Block, error) {
+	lookup, err := a.lookupShuttleAddressFibers(target)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(lookup.Fibers) == 0 && len(lookup.Ambiguous) == 0 {
+		owned, err := a.ownerFeedFibers(target)
+		if err != nil {
+			return nil, nil, fmt.Errorf("no fiber %q in this host's stores, and its daemon's list of the fleet's fibers could not be read: %w", target, err)
+		}
+		if len(owned) > 0 {
+			lookup = addressFiberLookup{Fibers: owned}
+		}
+	}
+	if len(lookup.Fibers) == 1 && !lookup.refused() {
+		f := lookup.Fibers[0]
+		block, ok, err := shuttle.BlockOf(f)
+		switch {
+		case err != nil:
+			return nil, nil, fmt.Errorf("reading the shuttle: block of %s: %w", f.ID, err)
+		case !ok:
+			return nil, nil, fmt.Errorf("fiber %s has no shuttle: block", f.ID)
+		case block.Host == "":
+			return nil, nil, fmt.Errorf("the shuttle: block of %s names no host", f.ID)
+		}
+		return f, block, nil
+	}
+	var names []string
+	for _, f := range lookup.Fibers {
+		names = append(names, f.ID)
+	}
+	for _, ambiguous := range lookup.Ambiguous {
+		names = append(names, ambiguous.Candidates...)
+	}
+	if len(names) > 0 {
+		return nil, nil, fmt.Errorf("%q names several fibers (%s); use a uid", target, strings.Join(names, ", "))
+	}
+	return nil, nil, fmt.Errorf("no fiber %q with a shuttle: block; use a fiber id, slug, uid or raw inbox key", target)
 }
 
 // messageFresh asks the target fiber's owner for a fresh session with the
@@ -251,9 +278,12 @@ func (a *app) lookupFiber(target string) (*felt.Felt, *shuttle.Block) {
 // launch it refuses (a closed or resting fiber, the boot quarantine) answers
 // with its reason; the same id may be sent again once that changes.
 func (a *app) messageFresh(request messaging.Request) error {
-	f, block := a.messageFiber(request.Address)
-	if f == nil {
-		return fmt.Errorf("--fresh needs a fiber with a shuttle: block; %q names none", request.Address)
+	if sessionAddress(request.Address) {
+		return fmt.Errorf("--fresh needs a fiber with a shuttle: block; %q is a session", request.Address)
+	}
+	f, block, err := a.lookupFiber(request.Address)
+	if err != nil {
+		return fmt.Errorf("--fresh needs a fiber with a shuttle: block: %w", err)
 	}
 	fiberID := f.UID
 	if fiberID == "" {

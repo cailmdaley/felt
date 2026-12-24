@@ -27,10 +27,7 @@ func (a *app) inboxFiber(ref string) (*felt.Felt, *shuttle.Block, error) {
 	if rawInboxKey(ref) {
 		return nil, nil, nil
 	}
-	if f, block := a.lookupFiber(ref); f != nil {
-		return f, block, nil
-	}
-	return nil, nil, fmt.Errorf("no fiber %q with a shuttle: block; use a fiber id, slug, uid or raw inbox key", ref)
+	return a.lookupFiber(ref)
 }
 
 // listInbox lists a fiber's pending entries from its owner, or a raw key's

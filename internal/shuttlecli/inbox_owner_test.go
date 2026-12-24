@@ -111,3 +111,17 @@ func TestInboxUnknownFiberIsAnError(t *testing.T) {
 		t.Fatalf("cancel: %v", err)
 	}
 }
+
+// A lookup that failed says why, not that the fiber does not exist.
+func TestDelayedMessageSaysWhyItsFiberWasNotFound(t *testing.T) {
+	env := testEnv(t)
+	store := writeMessageTargetFiber(t, map[string]any{"kind": "oneshot", "host": "worker-node", "agent": "claude-opus", "project_dir": t.TempDir()})
+	isolateMessageFiberStore(env, store)
+	daemonStub(t, env, map[string]http.HandlerFunc{"/api/v1/fibers/composite": func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "restarting", http.StatusServiceUnavailable)
+	}})
+	_, err := runIn(t, env, store, "message", "work/elsewhere", "check", "--in", "12h")
+	if err == nil || !strings.Contains(err.Error(), "could not be read") {
+		t.Fatalf("a feed that did not answer: %v", err)
+	}
+}
