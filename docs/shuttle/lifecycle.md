@@ -45,7 +45,7 @@ shuttle close <thread> --review "<why>"   # mark for human review (shuttle.revie
 
 Workers start fresh by default. A session transcript resumes only on explicit Resume, or after a dirty death (`handed_off_at` missing or older than `dispatched_at`) when the transcript exists on this host and post-dates dispatch. New session and standing runs always start fresh.
 
-A worker restored after an outage reopens its conversation. If its turn, or background work that turn left running, was cut off, it is prompted to check that work and continue; an idle one reopens without a prompt.
+A worker restored after an outage reopens its conversation. If its turn, or background work that turn left running, was cut off, it is prompted to check that work and continue; an idle one reopens without a prompt. A standing run reopens only when it was cut off and no newer occurrence is due; otherwise it is over, and the schedule starts the next one.
 
 ### Idle workers
 

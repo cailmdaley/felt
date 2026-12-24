@@ -169,6 +169,47 @@ func TestPrevOccurrence(t *testing.T) {
 // on: for any now, prev ≤ now < next, and the tick immediately after prev is
 // exactly next — i.e. (prev, next) contains no occurrence, so "a tick fired
 // since last_serviced" reduces to "prev > last_serviced".
+// PrevOccurrence agrees with asking of every minute, newest first, whether the
+// schedule fires on it, across clock changes and rare schedules.
+func TestPrevOccurrenceMatchesAMinuteScan(t *testing.T) {
+	scan := func(s *Schedule, before time.Time) time.Time {
+		loc, err := time.LoadLocation(s.TZ)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sched, err := cronParser.Parse(s.Expr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := before.In(loc).Truncate(time.Minute)
+		for i := 0; i <= 3*24*60; i++ {
+			if sched.Next(m.Add(-time.Second)).Equal(m) {
+				return m
+			}
+			m = m.Add(-time.Minute)
+		}
+		return time.Time{}
+	}
+	for _, tz := range []string{"UTC", "Europe/Paris", "America/New_York", "Australia/Lord_Howe", "Asia/Kathmandu"} {
+		for _, expr := range []string{"* * * * *", "*/7 * * * *", "30 2 * * *", "15 1,3 * * *", "0 9 * * 1-5", "0 0 1 * *", "45 23 28 3,10 *"} {
+			s := &Schedule{Expr: expr, TZ: tz}
+			for _, day := range []string{"2026-03-08", "2026-03-29", "2026-04-05", "2026-10-04", "2026-10-25", "2026-11-01", "2026-12-24"} {
+				start, _ := time.Parse(time.DateOnly, day)
+				for _, offset := range []time.Duration{-20 * time.Hour, 0, 61 * time.Minute, 6*time.Hour + 30*time.Minute + 5*time.Second, 27 * time.Hour} {
+					before := start.Add(offset)
+					want := scan(s, before)
+					if want.IsZero() {
+						continue
+					}
+					if got, err := PrevOccurrence(s, before); err != nil || !got.Equal(want) {
+						t.Errorf("%s %s before %s: got %s (%v), want %s", tz, expr, before, got, err, want)
+					}
+				}
+			}
+		}
+	}
+}
+
 func TestPrevNextBracketNow(t *testing.T) {
 	t.Parallel()
 	s := &Schedule{Expr: "30 14 10 * *", TZ: "Europe/Paris"} // 14:30 on the 10th, monthly

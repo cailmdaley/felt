@@ -2,6 +2,7 @@ package shuttlecli
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -14,7 +15,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -156,6 +159,7 @@ func (a *app) glanceRecordPath(uid string) (string, error) {
 }
 
 // chromeCandidates are tried in order: names on PATH, then macOS app bundles.
+// playwrightBrowsers follow them.
 var chromeCandidates = []string{
 	"google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome",
 	"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
@@ -168,7 +172,61 @@ func (a *app) findChrome() (string, error) {
 			return path, nil
 		}
 	}
-	return "", errors.New("no Chrome or Chromium found for the screenshot (looked for google-chrome, chromium and the macOS app)")
+	for _, path := range a.playwrightBrowsers() {
+		if path, err := a.env.LookPath(path); err == nil {
+			return path, nil
+		}
+	}
+	return "", errors.New("no Chrome or Chromium found for the screenshot (looked for google-chrome, chromium, the macOS app and Playwright's cache; `npx playwright-core install chromium` installs one)")
+}
+
+// playwrightBrowsers lists the Chromium builds in Playwright's cache, its
+// headless shells included, the newest revision first.
+func (a *app) playwrightBrowsers() []string {
+	roots := []string{a.env.Getenv("PLAYWRIGHT_BROWSERS_PATH")}
+	if roots[0] == "" {
+		home, err := a.env.UserHomeDir()
+		if err != nil {
+			return nil
+		}
+		cache := cmp.Or(a.env.Getenv("XDG_CACHE_HOME"), filepath.Join(home, ".cache"))
+		roots = []string{filepath.Join(cache, "ms-playwright"), filepath.Join(home, "Library", "Caches", "ms-playwright")}
+	}
+	var found []string
+	for _, root := range roots {
+		for _, build := range []string{
+			"chromium_headless_shell-*/chrome-headless-shell-*/chrome-headless-shell",
+			"chromium_headless_shell-*/chrome-*/headless_shell",
+			"chromium-*/chrome-linux*/chrome",
+			"chromium-*/chrome-mac*/*.app/Contents/MacOS/*",
+		} {
+			paths, _ := filepath.Glob(filepath.Join(root, build))
+			found = append(found, paths...)
+		}
+	}
+	revision := func(path string) int {
+		n, _ := strconv.Atoi(playwrightRevision.FindStringSubmatch(path)[1])
+		return n
+	}
+	slices.SortStableFunc(found, func(x, y string) int { return revision(y) - revision(x) })
+	return found
+}
+
+var playwrightRevision = regexp.MustCompile(`chromium(?:_headless_shell)?-(\d*)`)
+
+// chromeSandboxBlocked reports whether this Linux refuses the user namespaces
+// Chrome's sandbox needs, as bin/shared-browser decides it. The page shown is a
+// worker's own, from this host's store.
+func chromeSandboxBlocked() bool {
+	for path, blocked := range map[string]string{
+		"/proc/sys/kernel/apparmor_restrict_unprivileged_userns": "1",
+		"/proc/sys/kernel/unprivileged_userns_clone":             "0",
+	} {
+		if data, err := os.ReadFile(path); err == nil && strings.TrimSpace(string(data)) == blocked {
+			return true
+		}
+	}
+	return false
 }
 
 // screenshotFirstScreen renders page at desktop width in headless Chrome and
@@ -183,13 +241,18 @@ func (a *app) screenshotFirstScreen(ctx context.Context, page, tmp string) (stri
 		return "", err
 	}
 	shot := filepath.Join(tmp, "first-screen.png")
-	cmd := a.env.CommandContext(ctx, chrome,
+	args := []string{
 		"--headless", "--disable-gpu", "--hide-scrollbars", "--no-first-run", "--no-default-browser-check",
-		"--user-data-dir="+filepath.Join(tmp, "profile"),
+		"--user-data-dir=" + filepath.Join(tmp, "profile"),
 		fmt.Sprintf("--window-size=%d,%d", glanceWidth, glanceHeight),
 		"--virtual-time-budget=3000",
-		"--screenshot="+shot,
-		(&url.URL{Scheme: "file", Path: abs}).String())
+		"--screenshot=" + shot,
+		(&url.URL{Scheme: "file", Path: abs}).String(),
+	}
+	if chromeSandboxBlocked() {
+		args = append([]string{"--no-sandbox"}, args...)
+	}
+	cmd := a.env.CommandContext(ctx, chrome, args...)
 	out, runErr := cmd.CombinedOutput()
 	if info, err := os.Stat(shot); err == nil && info.Size() > 0 {
 		return shot, nil

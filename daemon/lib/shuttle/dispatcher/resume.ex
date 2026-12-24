@@ -127,6 +127,8 @@ defmodule Shuttle.Dispatcher.Resume do
 
   defp autonomous_context?(:constitution), do: true
   defp autonomous_context?({:standing_run, _run_id}), do: true
+  # An unscheduled run cut off inside a turn reopens under its own id.
+  defp autonomous_context?({:standing_run, _run_id, :ad_hoc}), do: true
   defp autonomous_context?(_), do: false
 
   # The no-handoff rule; its transcript lookup runs only past the first three clauses.

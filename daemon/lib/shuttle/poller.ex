@@ -2055,14 +2055,14 @@ defmodule Shuttle.Poller do
   end
 
   defp transition_call({:kill_session, fiber_id}, _from, state) do
-    {reply, state} = stop_worker(state, fiber_id)
+    {reply, state} = kill_worker(state, fiber_id, running_key(state, fiber_id))
     {:reply, reply, state}
   end
 
   defp transition_call({:kill_terminal, name}, _from, state) do
     case Enum.find(state.running, fn {_key, meta} -> meta.session == name end) do
       {key, meta} ->
-        {reply, state} = stop_worker(state, fiber_address(meta), nil, key)
+        {reply, state} = kill_worker(state, fiber_address(meta), key)
         {:reply, reply, state}
 
       nil ->
@@ -3988,6 +3988,25 @@ defmodule Shuttle.Poller do
     end
   end
 
+  # Someone stopping a standing run's worker ends that run. Left unconcluded, a
+  # run stopped inside a turn would read as cut off and reopen.
+  defp kill_worker(state, fiber_id, runtime_key) do
+    {reply, state} = stop_worker(state, fiber_id, nil, runtime_key)
+
+    with {:ok, _} <- reply,
+         {:ok, %{"status" => "active"} = fiber} <- fetch_fiber_full(fiber_id, state),
+         true <- standing?(fiber) and host_owned?(fiber["shuttle"], state.own_host_id) do
+      StandingRoles.conclude_standing_run(fiber_id,
+        observed: fiber,
+        recovery: true,
+        runner: state.runner,
+        own_host_id: state.own_host_id
+      )
+    end
+
+    {reply, state}
+  end
+
   # Stop through the terminal backend and remove tracking only after a
   # confirmed stop. Shared by explicit stop, rest and closed-fiber reaping.
   # An observed session comes from a positive inventory matched to its fiber.
@@ -4157,6 +4176,13 @@ defmodule Shuttle.Poller do
           status != "active" or
               not host_owned?(Map.get(fiber, "shuttle", %{}), state.own_host_id) ->
             state
+
+          # Cut off inside a turn: the next poll reopens the conversation, or
+          # concludes the run when it keeps dying or an occurrence is due
+          # (`StandingRoles.reopens?/2`).
+          standing?(fiber) and not Map.get(meta, :unbegun, false) and
+              StandingRoles.cut_off?(fiber) ->
+            note_worker_lifetime(state, runtime_key, fiber, meta)
 
           standing?(fiber) ->
             StandingRoles.conclude_standing_run(
@@ -4721,8 +4747,16 @@ defmodule Shuttle.Poller do
       {:ok, role} ->
         if StandingRole.standing?(role) do
           now = DateTime.utc_now()
+          run_id = Shuttle.Continuation.run_id(fiber)
 
           cond do
+            # A reopened run is the same run, under its own id.
+            Keyword.get(opts, :restoration, false) and StandingRole.unscheduled_run?(run_id) ->
+              {:standing_run, run_id, :ad_hoc}
+
+            Keyword.get(opts, :restoration, false) and is_binary(run_id) ->
+              {:standing_run, run_id}
+
             Keyword.get(opts, :inbox, false) ->
               {:standing_run, StandingRole.inbox_run_id(now), :ad_hoc}
 
@@ -4730,9 +4764,8 @@ defmodule Shuttle.Poller do
               {:standing_run, StandingRole.ad_hoc_run_id(now), :ad_hoc}
 
             true ->
-              # A resumed run keeps the awaiting run's id; only a fresh scheduled
-              # run mints a new id. The run id flows into the dispatch
-              # marker. See StandingRole.dispatch_run_id.
+              # The run id flows into the dispatch marker. See
+              # StandingRole.dispatch_run_id.
               {:standing_run, StandingRole.dispatch_run_id(role, now)}
           end
         else

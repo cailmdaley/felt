@@ -461,6 +461,162 @@ defmodule Shuttle.DispatchIntegrationStandingTest do
     end
   end
 
+  # A terminal, host or daemon that dies inside a run's turn leaves the work
+  # half done. The run reopens in its own conversation, as a oneshot does.
+  for run_id <- ["20260102T090000+0000", "adhoc-1767344400000", "inbox-1767344400000"] do
+    test "a standing run cut off inside its turn while the daemon was down reopens: #{run_id}",
+         %{host: host} do
+      run = cut_off_run(host, unquote(run_id), [:turn, :session_end])
+      poller = standing_poller!(host, boot_quarantine: true)
+      for _ <- 1..3, do: sync_poll_cycle!(poller)
+
+      assert_reopened(host, run)
+    end
+  end
+
+  test "a standing run whose terminal dies inside its turn reopens under the live daemon", %{
+    host: host
+  } do
+    run = cut_off_run(host, "20260102T090000+0000", [:turn])
+    IntegrationRunner.add_tmux_session(FiberUid.session(run.id))
+    poller = standing_poller!(host)
+    sync_poll_cycle!(poller)
+
+    exit_worker!(poller, run.id)
+    for _ <- 1..3, do: sync_poll_cycle!(poller)
+
+    assert_reopened(host, run)
+  end
+
+  test "a standing run that ended at rest is concluded, not reopened", %{host: host} do
+    run = cut_off_run(host, "20260102T090000+0000", [:turn, :stop, :session_end])
+    poller = standing_poller!(host)
+    for _ <- 1..3, do: sync_poll_cycle!(poller)
+
+    assert launches() == 0
+    assert read_frontmatter(host, run.id)["shuttle"]["runtime"]["handed_off_at"]
+  end
+
+  test "an occurrence that fell due during the outage starts fresh over a cut-off run", %{
+    host: host
+  } do
+    run = cut_off_run(host, "20260102T090000+0000", [:turn, :session_end], due: true)
+    poller = standing_poller!(host)
+    for _ <- 1..3, do: sync_poll_cycle!(poller)
+
+    assert launches() == 1
+    refute read_run_script() =~ "--resume"
+    refute read_frontmatter(host, run.id)["shuttle"]["runtime"]["run_id"] == run.run_id
+  end
+
+  test "a standing worker someone stops inside its turn stays stopped", %{host: host} do
+    run = cut_off_run(host, "20260102T090000+0000", [:turn])
+    TransportRunner.start!(self())
+    IntegrationRunner.add_tmux_session(FiberUid.session(run.id))
+    poller = standing_poller!(host, runner: TransportRunner)
+    sync_poll_cycle!(poller)
+
+    assert {:ok, _} = Poller.kill_session(poller, run.id)
+    for _ <- 1..3, do: sync_poll_cycle!(poller)
+
+    assert launches() == 0
+    fm = read_frontmatter(host, run.id)
+    assert fm["status"] == "active"
+    assert fm["shuttle"]["runtime"]["handed_off_at"]
+  end
+
+  test "a cut-off run that keeps dying is concluded once the resume-loop breaker opens", %{
+    host: host
+  } do
+    run = cut_off_run(host, "20260102T090000+0000", [:turn, :session_end])
+    poller = standing_poller!(host)
+
+    for _ <- 1..5 do
+      sync_poll_cycle!(poller)
+      exit_worker!(poller, run.id)
+    end
+
+    for _ <- 1..3, do: sync_poll_cycle!(poller)
+    assert launches() == 5
+    assert read_frontmatter(host, run.id)["shuttle"]["runtime"]["handed_off_at"]
+  end
+
+  # A standing run dispatched ten minutes ago with no handoff, whose hooks
+  # reported `events`. Its schedule has nothing due unless `due: true`.
+  defp cut_off_run(host, run_id, events, opts \\ []) do
+    id = seed_due_standing(host)
+
+    unless opts[:due] do
+      path = fiber_file(host, id)
+      next = DateTime.add(DateTime.utc_now(), 6 * 3600, :second)
+      text = File.read!(path)
+
+      File.write!(
+        path,
+        String.replace(text, ~r/expr: .*/, ~s(expr: "0 #{next.hour} * * *"))
+      )
+    end
+
+    {_, 0} = IntegrationRunner.cmd("shuttle", ["mark-runtime", id, "--run-id", run_id], [])
+    session = read_frontmatter(host, id)["shuttle"]["runtime"]["session_uuid"]
+    log = Path.join(host, "events.jsonl")
+    at = System.system_time(:millisecond) - 300_000
+
+    lines =
+      for {event, i} <- Enum.with_index(events) do
+        type = if event == :turn, do: "user_prompt_submit", else: to_string(event)
+
+        Jason.encode!(%{
+          type: type,
+          sessionId: session,
+          timestamp: at + i,
+          harness: "claude-code"
+        }) <>
+          "\n"
+      end
+
+    File.write!(log, lines)
+    Shuttle.Test.EventFiles.scope!(log)
+    %{id: id, session: session, run_id: run_id}
+  end
+
+  defp standing_poller!(host, opts \\ []) do
+    {:ok, poller} =
+      start_poller!(
+        Keyword.merge(
+          [runner: IntegrationRunner, poll_interval_ms: 600_000, felt_stores: [host]],
+          opts
+        )
+      )
+
+    poller
+  end
+
+  defp exit_worker!(poller, id) do
+    state = :sys.get_state(poller)
+    %{pid: watcher, session: session} = state.running[Poller.running_key(state, id)]
+    IntegrationRunner.remove_tmux_session(session)
+    send(poller, {:worker_exited, id, watcher, session, :normal_exit})
+    await_operations!(poller)
+  end
+
+  defp launches do
+    Enum.count(IntegrationRunner.commands(), fn {cmd, args} ->
+      cmd == "tmux" and "new-session" in args
+    end)
+  end
+
+  defp assert_reopened(host, run) do
+    assert launches() == 1
+    script = read_run_script()
+    assert script =~ "--resume '#{run.session}'"
+    assert script =~ "Your terminal closed before your last turn finished"
+    runtime = read_frontmatter(host, run.id)["shuttle"]["runtime"]
+    assert runtime["run_id"] == run.run_id
+    assert runtime["session_uuid"] == run.session
+    refute runtime["handed_off_at"]
+  end
+
   test "a launch failure leaves the blocked feed when a standing constitution is retired", %{
     host: host
   } do

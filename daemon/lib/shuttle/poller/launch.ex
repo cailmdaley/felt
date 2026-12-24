@@ -455,7 +455,17 @@ defmodule Shuttle.Poller.Launch do
   end
 
   defp spawn_worker(state, fiber, fiber_id, runtime_key, felt_store, work_dir, opts) do
-    prompt_context = Poller.dispatch_prompt_context(fiber, opts)
+    # A run started for the inbox is a new one, whatever the last run left.
+    restoration =
+      not Keyword.get(opts, :force, false) and
+        not (Keyword.get(opts, :inbox, false) and Eligibility.standing?(fiber)) and
+        is_nil(Keyword.get(opts, :user_message)) and
+        is_nil(Keyword.get(opts, :resume_mode)) and
+        Eligibility.restores?(fiber, state)
+
+    prompt_context =
+      Poller.dispatch_prompt_context(fiber, Keyword.put(opts, :restoration, restoration))
+
     identity_token = make_ref()
 
     case Dispatcher.dispatch(
@@ -474,11 +484,7 @@ defmodule Shuttle.Poller.Launch do
            user_message_from: Keyword.get(opts, :user_message_from),
            resume_mode: Keyword.get(opts, :resume_mode),
            resume_session: Keyword.get(opts, :resume_session),
-           restoration:
-             not Keyword.get(opts, :force, false) and
-               is_nil(Keyword.get(opts, :user_message)) and
-               is_nil(Keyword.get(opts, :resume_mode)) and
-               not Eligibility.standing?(fiber) and Shuttle.Continuation.restoration?(fiber),
+           restoration: restoration,
            threads: Poller.cached_thread_inputs(state),
            exclude: Poller.other_worker_sessions(state, Poller.session_bindings(), runtime_key)
          ) do

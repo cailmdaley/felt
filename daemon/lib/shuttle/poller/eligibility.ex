@@ -23,7 +23,7 @@ defmodule Shuttle.Poller.Eligibility do
 
         (MapSet.member?(state.was_running, key) and not Shuttle.Pulse.tempered_session?(fiber)) or
           (state.contract_check.ok and
-             ((not standing?(fiber) and Shuttle.Continuation.restoration?(fiber)) or
+             (restores?(fiber, state) or
                 StandingRoles.standing_role_due?(fiber) or
                 Shuttle.Pulse.due?(state.pulses[key], now)))
       end)
@@ -48,8 +48,16 @@ defmodule Shuttle.Poller.Eligibility do
 
   def standing?(fiber), do: Poller.fiber_kind(fiber) == "standing"
 
+  @doc "Whether an autonomous launch reopens the fiber's interrupted conversation."
+  def restores?(fiber, state) do
+    if standing?(fiber),
+      do: StandingRoles.reopens?(state, fiber),
+      else: Shuttle.Continuation.restoration?(fiber)
+  end
+
   # Pure over frontmatter and runtime maps (no filesystem stat, avoiding TCC
-  # prompts on macOS file-provider directories for parked/closed fibers).
+  # prompts on macOS file-provider directories for parked/closed fibers), but
+  # for the transcript of a standing run that ended without a handoff.
   def eligible?(fiber, state) do
     shuttle = Map.get(fiber, "shuttle")
     status = Map.get(fiber, "status", "")
@@ -80,7 +88,7 @@ defmodule Shuttle.Poller.Eligibility do
         false
 
       Poller.block_kind(shuttle) == "standing" ->
-        StandingRoles.standing_role_due?(fiber)
+        StandingRoles.standing_role_due?(fiber) or StandingRoles.reopens?(state, fiber)
 
       true ->
         true

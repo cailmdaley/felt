@@ -151,7 +151,7 @@ Off by default (`shuttle host ambient on|off`, env override `SHUTTLE_AMBIENT=1|0
 
 ## The glance test
 
-Off by default (`shuttle host glance <agent-id>|off`). Names a low-cost registry agent (claude, codex, or pi) to cold-read a 1440×900 headless Chrome screenshot of `tapestry.html` on `shuttle close` and `shuttle ask` (no fiber context, tools/hooks/MCP off; 90s budget), reporting what the page is, where work stands, and what the reader must do. `ask` prints and continues; `close` pauses once per page content hash (cached under `~/.shuttle/glance/<uid>`) so the worker can inspect the cold read, then passes on repeat or after `shuttle tapestry <fiber> --glance`. Missing Chrome/CLI prints `glance skipped:` and proceeds.
+Off by default (`shuttle host glance <agent-id>|off`). Names a low-cost registry agent (claude, codex, or pi) to cold-read a 1440×900 headless Chrome (or Playwright Chromium) screenshot of `tapestry.html` on `shuttle close` and `shuttle ask` (no fiber context, tools/hooks/MCP off; 90s budget), reporting what the page is, where work stands, and what the reader must do. `ask` prints and continues; `close` pauses once per page content hash (cached under `~/.shuttle/glance/<uid>`) so the worker can inspect the cold read, then passes on repeat or after `shuttle tapestry <fiber> --glance`. Missing Chrome/CLI prints `glance skipped:` and proceeds.
 
 ## Store auto fast-forward
 

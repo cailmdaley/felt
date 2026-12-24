@@ -24,14 +24,34 @@ defmodule Shuttle.Poller.StandingRoles do
   alias Shuttle.Poller
   alias Shuttle.Poller.State
 
+  @doc """
+  Whether an armed standing constitution's run was cut off inside a turn (its
+  terminal, host or daemon died) and is to reopen in the same conversation, as
+  an interrupted oneshot does. A newer due occurrence, or a run that keeps
+  dying (the resume-loop breaker), concludes it instead.
+  Reads the transcript and the event stream only for an unconcluded run.
+  """
+  def reopens?(%State{} = state, fiber) do
+    cut_off?(fiber) and not standing_role_due?(fiber) and
+      not Poller.Breakers.resume_loop_open?(state, Poller.runtime_key_for_fiber(fiber))
+  end
+
+  @doc "Whether the run ended with no handoff while its turn, or work the turn left running, was open."
+  def cut_off?(fiber) do
+    Shuttle.Continuation.restoration?(fiber) and
+      fiber
+      |> Shuttle.Continuation.resumable_session_id()
+      |> Shuttle.EventStream.catch_up_session_phase() == "working"
+  end
+
   # Downtime recovery for standing constitutions, on the tmux-scan substrate. A
   # standing constitution whose worker exited while the daemon was down never
   # fired `handle_worker_exit`, so its run was never concluded. Scan tmux: an
   # owned, active one with NO live session and NO live watcher has its run
   # concluded at its dispatch instant, so an occurrence missed meanwhile still
-  # fires. Oneshots need no analog — a status:active oneshot with no live
-  # session is simply eligible again next tick (retries collapsed into the
-  # poll loop).
+  # fires, unless it was cut off inside a turn and reopens (`reopens?/2`).
+  # Oneshots need no analog — a status:active oneshot with no live session is
+  # simply eligible again next tick (retries collapsed into the poll loop).
   #
   # `adopt_orphans` (init) and `reconcile_orphaned_sessions` (per-poll) handle
   # the *live* analog: a tmux session exists, we just aren't watching it.
@@ -106,6 +126,10 @@ defmodule Shuttle.Poller.StandingRoles do
       # A live worker session means the worker is still up —
       # `reconcile_orphaned_sessions`/`adopt_orphans` will adopt it. Not dead.
       MapSet.member?(live_uids, Map.get(fiber, "uid")) ->
+        state
+
+      # Cut off inside a turn: dispatch reopens the conversation instead.
+      reopens?(state, fiber) ->
         state
 
       # The locked writer reads the current document. A stale candidate

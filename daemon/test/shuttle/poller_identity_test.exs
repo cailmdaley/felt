@@ -1796,9 +1796,7 @@ defmodule Shuttle.PollerIdentityTest do
 
     test "is never stopped while its processes do not say", context do
       id = "tests/agy-unreadable"
-      poller = adopt_agy!(context, id, nil)
-      File.rm_rf!(Path.join(context.proc, "901"))
-      File.rm_rf!(Path.join(context.proc, "812"))
+      poller = adopt_agy!(context, id, :unreadable)
 
       assert_eventually(fn ->
         assert {:ok, %{fibers: [%{runtime: %{phase: "identity_failed"}}]}} =
@@ -1921,7 +1919,10 @@ defmodule Shuttle.PollerIdentityTest do
     )
 
     MockRunner.add_tmux_session(FiberUid.session(id))
-    fake_agy!(context.proc, FiberUid.session(id), conversation)
+
+    # Nothing in /proc from before the daemon starts: it gives up on a clock.
+    unless conversation == :unreadable,
+      do: fake_agy!(context.proc, FiberUid.session(id), conversation)
 
     {:ok, poller} =
       start_poller!(

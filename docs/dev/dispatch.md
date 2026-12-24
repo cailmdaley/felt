@@ -128,6 +128,8 @@ The operator-facing lifecycle is in [Lifecycle](../shuttle/lifecycle.md).
   A run started for messages in the inbox (`inbox-<ms>`, ad-hoc mode) starts only while no occurrence is due, and its handoff or concluded exit is not service, so an occurrence that elapsed while it ran still fires ([The inbox](inbox.md#a-fiber-with-no-worker)).
   A run's exit leaves the constitution `active`: a worker that handed off already stamped `handed_off_at`; for one that exited without, the daemon shells `shuttle conclude-run`, which stamps it under the document lock only if the observed run (owner, UID, run id, dispatch timestamp) is current, still armed and unconcluded, so newer runs and human pauses or retirements are preserved.
   The dead-orphan pass concludes a run whose worker exited while the daemon was down at its dispatch instant, so an occurrence missed meanwhile still fires once.
+  A run cut off inside its turn (the terminal, host or daemon died, with no handoff, a local transcript and a last recorded phase of `working`) is not concluded: it reopens in its own conversation under its own run id, as a [dirty-death restoration](#dirty-death-restoration), in quarantine too (`StandingRoles.reopens?/2`).
+  It is concluded and left to the schedule when a newer occurrence is already due or the resume-loop breaker is open. Stopping the worker (`shuttle kill`, the board's stop) concludes the run.
   A scheduled run whose harness opened twice and began no conversation served nothing: its `dispatched_at` is removed and `handed_off_at` set just before the occurrence, so the occurrence is due again after the launch cooldown.
   A live worker serves an occurrence that falls due while it runs, with one exception (`StandingRoles.conclude_idle_unscheduled_runs/2`): an ad-hoc or inbox run whose worker has been idle for ten minutes (its harness turn ended, the hook phase `waiting` since then, no task of its own open) with no `ask` outstanding is concluded at its dispatch instant and its worker stopped, and the same poll starts the scheduled run fresh.
   Under a contract skew the idle run is left, since the scheduled run would be held.
@@ -146,9 +148,9 @@ The operator-facing lifecycle is in [Lifecycle](../shuttle/lifecycle.md).
   name the predecessor — and that dispatch goes plain fresh. The lookup is one resolve through
   `Shuttle.Transcript.path/2` and one stat, taken only on that no-handoff
   branch.
-  A standing constitution starts fresh on the autonomous loop.
+  A standing constitution starts fresh on the autonomous loop, except to reopen a run cut off inside its turn.
 
-  A dirty-death restoration is separate from launching another turn. The daemon
+  <a id="dirty-death-restoration"></a>A dirty-death restoration is separate from launching another turn. The daemon
   classifies the last durable hook-event state for the session: a `stop` with no
   later turn activity and no work left running reopens the same Claude or Pi
   session with an empty prompt, and reattaches to the same Codex thread without

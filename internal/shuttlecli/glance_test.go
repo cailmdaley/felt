@@ -193,6 +193,43 @@ func TestTapestryGlanceRunsOnDemand(t *testing.T) {
 	}
 }
 
+// A host whose only browser is Playwright's still gets its glance.
+func TestTapestryGlanceUsesPlaywrightsNewestBrowser(t *testing.T) {
+	t.Parallel()
+	env := testEnv(t)
+	fakeGlance(t, env, glanceAnswer)
+	dir, _, _ := glanceWorker(t, env)
+	chrome, err := env.LookPath("google-chrome")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache := t.TempDir()
+	env.Set("PLAYWRIGHT_BROWSERS_PATH", cache)
+	install := func(path, script string) {
+		path = filepath.Join(cache, path)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	works, err := os.ReadFile(chrome)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(chrome); err != nil {
+		t.Fatal(err)
+	}
+	install("chromium-999/chrome-linux/chrome", "#!/bin/sh\nexit 1\n")
+	install("chromium_headless_shell-1260/chrome-headless-shell-linux64/chrome-headless-shell", string(works))
+
+	out, err := runIn(t, env, dir, "tapestry", "work", "--glance")
+	if err != nil || !strings.Contains(out, "What the reader must do: nothing") {
+		t.Fatalf("tapestry --glance with only Playwright's browser: %v\n%s", err, out)
+	}
+}
+
 func TestHostGlanceSetsAnAgentTheGlanceCanDrive(t *testing.T) {
 	t.Parallel()
 	env := testEnv(t)

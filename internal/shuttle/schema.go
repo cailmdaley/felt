@@ -351,9 +351,9 @@ func NextOccurrence(s *Schedule, after time.Time) (time.Time, error) {
 // strictly after last_serviced?", a pure timestamp comparison the daemon makes
 // from felt's resolved JSON without re-parsing cron.
 //
-// Scans minute-by-minute backward (cron's resolution), bounded to ~366 days. A
-// minute m is an occurrence iff the first activation strictly after (m - 1s) is
-// m itself. Returns an error if no occurrence is found within the window (an
+// Walks forward with Next from the start of a window that doubles, up to 366
+// days, until one holds an occurrence, so a rare schedule costs a few steps.
+// Returns an error if no occurrence is found within that year (an
 // effectively-impossible schedule, e.g. one whose next real fire is years out);
 // callers emitting prev_due treat that as "omit prev_due", not a hard failure.
 func PrevOccurrence(s *Schedule, before time.Time) (time.Time, error) {
@@ -367,16 +367,20 @@ func PrevOccurrence(s *Schedule, before time.Time) (time.Time, error) {
 		return time.Time{}, fmt.Errorf("parsing cron %q: %w", s.Expr, err)
 	}
 
-	// Truncate to the minute so the candidate sits on an occurrence boundary,
-	// then walk backward. Truncate operates on the absolute instant; every IANA
-	// offset is a whole number of minutes, so the result lands on local wall
-	// :00 seconds in every zone. Work in loc to mirror NextOccurrence.
-	candidate := before.In(loc).Truncate(time.Minute)
-	for i := 0; i <= 366*24*60; i++ {
-		if sched.Next(candidate.Add(-time.Second)).Equal(candidate) {
-			return candidate, nil
+	// Work in loc to mirror NextOccurrence.
+	const year = 366 * 24 * time.Hour
+	end := before.In(loc)
+	for window := time.Hour; ; window = min(2*window, year) {
+		var last time.Time
+		for next := sched.Next(end.Add(-window)); !next.IsZero() && !next.After(end); next = sched.Next(next) {
+			last = next
 		}
-		candidate = candidate.Add(-time.Minute)
+		if !last.IsZero() {
+			return last, nil
+		}
+		if window == year {
+			break
+		}
 	}
 
 	return time.Time{}, fmt.Errorf("no occurrence of %q within one year before %v", s.Expr, before)
