@@ -394,3 +394,41 @@ func TestSetHostTakeoverComparesTextAcrossMoves(t *testing.T) {
 		})
 	}
 }
+
+// Named regression: `shuttle set` on a draft cut here for another host. The
+// draft lives only in this host's store until it is armed, so the owner answers
+// fiber_not_found and the fields belong in this copy. A fiber that has been
+// armed is the owner's: there the same answer stays an error.
+func TestSetWritesADraftItsOwnerHasNotReceived(t *testing.T) {
+	t.Parallel()
+	for _, status := range []string{felt.StatusOpen, felt.StatusActive} {
+		t.Run(status, func(t *testing.T) {
+			t.Parallel()
+			env := remoteLifecycleEnv(t)
+			dir, storage := newStore(t)
+			seedShuttleRole(t, storage, "work/task", status, remoteShuttleBlock(t.TempDir()), nil)
+			before := fileText(t, mustRead(t, storage, "work/task").Path)
+			serveDaemon(t, env, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"error":"no fiber","error_code":"fiber_not_found","host":"worker"}`))
+			}))
+
+			out, _, err := executeIn(t, env, dir, "set", "work/task", "effort=high", "kind=standing", "schedule=0 7 * * *", "channel=ops", "outcome=Ready")
+			text := fileText(t, mustRead(t, storage, "work/task").Path)
+			if status == felt.StatusActive {
+				if err == nil || text != before {
+					t.Fatalf("set on an armed fiber: err = %v, wrote = %v; want an error and no write", err, text != before)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("set: %v\n%s", err, out)
+			}
+			for _, want := range []string{"effort: high", "kind: standing", "0 7 * * *", "channel: ops", "outcome: Ready", "host: worker", "status: open"} {
+				if !strings.Contains(text, want) {
+					t.Errorf("draft lacks %q:\n%s", want, text)
+				}
+			}
+		})
+	}
+}

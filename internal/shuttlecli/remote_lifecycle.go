@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -368,12 +369,24 @@ func (a *app) postRouted(owner, endpoint string, body []byte) ([]byte, error) {
 // is waiting for. Ordinary routed writes answer well within it.
 const routedWaitNotice = 3 * time.Second
 
+// draftFieldActions write a constitution's fields and nothing else, so on a
+// draft its owner has never received they belong in this host's copy.
+var draftFieldActions = []string{"set-agent", "reshape", "role", "seat", "channel", "set-outcome"}
+
+// forwardLifecycleAction sends action to the owner and reports whether it
+// handled it. False leaves the write to the caller, here: this host owns the
+// fiber, or holds the only copy of a draft that arming will hand over.
 func (a *app) forwardLifecycleAction(cmd *cobra.Command, args []string, owner, action string, fiber *felt.Felt, fields map[string]any) (bool, error) {
 	if owner == "" {
 		return false, nil
 	}
 	output, err := a.postOwnerLifecycle(action, owner, fiber, fields)
 	if err != nil {
+		if fiber.Status == felt.StatusOpen && slices.Contains(draftFieldActions, action) && ownerFiberMissing(err, owner) {
+			if _, statErr := os.Stat(fiber.Path); statErr == nil {
+				return false, nil
+			}
+		}
 		return true, remoteRouteError(cmd, args, owner, err)
 	}
 	a.printDaemonBody([]byte(output))
