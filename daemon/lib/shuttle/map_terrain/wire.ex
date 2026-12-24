@@ -49,16 +49,19 @@ defmodule Shuttle.MapTerrain.Wire do
   segment is its id.
   """
   @spec named(map(), String.t() | nil) :: {:ok, %{gzip: binary(), etag: String.t()}} | :error
-  def named(names, nil), do: {:ok, answer(names.rows)}
+  def named(names, nil), do: {:ok, answer(%{"tree" => names.rows})}
 
   def named(names, id) do
     with {:ok, {pre, post}} <- Map.fetch(names.spans, id) do
       [[_parent, _segment | place] | within] = Enum.slice(names.rows, pre..post)
-      {:ok, answer([[-1, id | place] | Enum.map(within, fn [up | row] -> [up - pre | row] end)])}
+      rows = [[-1, id | place] | Enum.map(within, fn [up | row] -> [up - pre | row] end)]
+      {:ok, answer(%{"tree" => rows})}
     end
   end
 
-  defp answer(rows), do: %{gzip: gzip(%{"tree" => rows}), etag: validator(rows)}
+  @doc "`term` as JSON, gzipped, and its validator."
+  @spec answer(map()) :: %{gzip: binary(), etag: String.t()}
+  def answer(term), do: %{gzip: gzip(term), etag: validator(term)}
 
   # A directory, whose row ends with its subtree's citers, is a place with a name on the map.
   defp row([parent, segment, name, _uid, citers, status, flags, recency, born, subtree_citers]),

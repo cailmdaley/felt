@@ -9,6 +9,7 @@ import type { Point, Viewport } from './camera.js'
 import type { Place } from './framing.js'
 import { Engine, type Current, type Light, type Shown } from './land/engine.js'
 import { Forest } from './land/forest.js'
+import { Paths } from './land/paths.js'
 import { BREATH_MS, Pace, type Machine } from './land/pace.js'
 import type { Dweller, TownPlan } from './land/plan.js'
 import type { Land } from './land/raise.js'
@@ -16,11 +17,14 @@ import { Readout } from './land/readout.js'
 import { spread } from './land/spread.js'
 import { Towns, type TownMark } from './land/towns.js'
 import { fovOf, pitchOf, tableToScreen, type Heights, type TableView } from './tableCamera.js'
+import type { Piece } from './ways.js'
 
 /** Most pixels a canvas has. */
 const MOST_PIXELS: Record<Machine, number> = { soft: 350_000, small: 1_350_000, large: 5_200_000 }
 /** How fast the lens over sprawl, or a border, comes and goes, ms. */
 const FADE_MS = 260
+/** How long new ways take to reach their ends, ms. */
+const GROW_MS = 1100
 
 /** Days the seasons of the land on show may fall behind before it is drawn anew. */
 const DAYS_LATE = 4
@@ -41,6 +45,7 @@ export class Landscape {
   private towns = new Towns()
   private forest = new Forest()
   private readonly small: boolean
+  private readonly still: boolean
   private readonly machine: Machine
   private readonly pace: Pace
   private readout: Readout | null = null
@@ -54,9 +59,18 @@ export class Landscape {
   private people: readonly Dweller[] = []
   private lights: Light[] = []
   private currents: Current[] = []
+  /** The ways on the ground, once there have been any. */
+  private paths: Paths | null = null
+  private ways: readonly Piece[] = []
+  private grown = 0
   private marked: { own: Cell[]; others: Cell[]; cell: number } | null = null
   /** What fades in and out: where each is, and where it is going. */
-  private readonly fades = { sprawl: { at: 0, to: 0 }, picked: { at: 0, to: 0 }, currents: { at: 0, to: 0 } }
+  private readonly fades = {
+    sprawl: { at: 0, to: 0, ms: FADE_MS },
+    picked: { at: 0, to: 0, ms: FADE_MS },
+    currents: { at: 0, to: 0, ms: FADE_MS },
+    ways: { at: 0, to: 0, ms: GROW_MS },
+  }
   private lastMs = 0
   private readonly changed: () => void
   private readonly settled: () => void
@@ -66,6 +80,7 @@ export class Landscape {
     this.changed = changed
     this.settled = settled
     this.small = small
+    this.still = still
     this.engine = this.start()
     this.machine = this.engine.soft ? 'soft' : small ? 'small' : 'large'
     this.pace = new Pace(this.machine, still)
@@ -88,6 +103,7 @@ export class Landscape {
       this.stir()
     })
     this.forest = new Forest(() => this.stir())
+    this.paths = null
     engine.day = this.day
     engine.stand(this.forest)
     engine.stand(this.towns)
@@ -109,6 +125,7 @@ export class Landscape {
     if (this.land) this.engine.setLand(this.land)
     this.engine.setLights(this.lights)
     this.engine.setCurrents(this.currents)
+    this.putWays()
     this.putMark()
     this.stir()
   }
@@ -193,6 +210,30 @@ export class Landscape {
     this.engine.setCurrents(currents)
     this.stir()
   }
+  /** Lay ways on the ground in place of the ones there, growing from where they begin unless `grown`; none takes them away. */
+  setWays(ways: readonly Piece[], grown = false): void {
+    if (!ways.length && !this.ways.length) return
+    this.ways = ways
+    this.fades.ways.at = +(grown || this.still)
+    this.fades.ways.to = 1
+    this.putWays()
+  }
+  private putWays(): void {
+    if (this.lost || (!this.paths && !this.ways.length)) return
+    if (!this.paths) {
+      const { engine } = this
+      const paths = (this.paths = new Paths())
+      engine.stand(paths)
+      // The map goes on while the shaders compile.
+      void spread(engine.gl.compiled(true), () => paths === this.paths && !this.lost).then(() => {
+        if (paths === this.paths && !this.lost) this.putWays()
+      })
+      return
+    }
+    this.paths.lay(this.ways)
+    this.paths.grow(this.fades.ways.at)
+    this.stir()
+  }
   /** Draw the border of the country that owns the cells `own`; null for none. */
   mark(own: Cell[] | null, others: Cell[] = [], cell = 1): void {
     if (own) this.marked = { own, others, cell }
@@ -211,6 +252,10 @@ export class Landscape {
 
   // ---- where things are
 
+  /** The land on show, to find ways over. */
+  get ground(): Land | null {
+    return this.land
+  }
   readonly heights: Heights = (x, z) => (this.land && !this.lost ? this.engine.ground(x, z) : 0)
   /** The building of a note, once the towns stand. */
   spot(id: string): Spot | null {
@@ -266,14 +311,16 @@ export class Landscape {
     this.changed()
   }
   private fade(now: number): boolean {
-    const step = (this.lastMs ? now - this.lastMs : 16) / FADE_MS
+    const passed = this.lastMs ? now - this.lastMs : 16
     this.lastMs = now
     let going = false
     for (const f of Object.values(this.fades)) {
       if (f.at === f.to) continue
+      const step = passed / f.ms
       f.at = f.to > f.at ? Math.min(f.to, f.at + step) : Math.max(f.to, f.at - step)
       going = true
     }
+    if (going && this.fades.ways.at !== this.grown) this.paths?.grow((this.grown = this.fades.ways.at))
     if (!going) this.lastMs = 0
     return going
   }

@@ -29,6 +29,7 @@
         "GET /map/terrain",
         "GET /map/names",
         "GET /map/citers",
+        "GET /map/findings",
         "GET /map/steps",
         "POST /felt-edit",
         "POST /felt-nest",

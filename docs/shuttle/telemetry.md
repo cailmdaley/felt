@@ -127,8 +127,9 @@ the name the call gave it, in place of `note`; the reader settles it. A call
 that opens more than 25 fibers is a sweep and is not recorded.
 
 Two fibers opened one after the other by one agent are a step.
-`/api/v1/steps` counts them by week, in sessions, and `/api/v1/map/steps` puts
-the fleet's on the ids of the Fleet Map, which draws them as paths.
+`/api/v1/steps` counts them by week, in sessions, and
+`/api/v1/map/steps?from=<place>` gives the fleet's from one place of the Fleet
+Map, which draws them as paths.
 
 ## When a ledger is missing
 
@@ -150,7 +151,7 @@ disconnected host grays out rather than silently dropping history.
 |---|---|---|
 | `/api/v1/sessions` | session ledger | fiber↔session pairings |
 | `/api/v1/commits` | commit ledger | commit↔session pairings |
-| `/api/v1/steps` | visits | sessions that went between two fibers, by week (`/api/v1/map/steps` merges the fleet) |
+| `/api/v1/steps` | visits | sessions that went between two fibers, by week (`/api/v1/map/steps` merges the fleet's for one place) |
 | `/api/v1/sent-files/all` | events | `SendUserFile` pushes |
 
 **Nothing is fetched until someone looks.** A hub does not poll its remotes'

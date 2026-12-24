@@ -77,13 +77,19 @@ defmodule ShuttleWeb.MapTerrainControllerTest do
     assert is_binary(body["generatedAt"])
     assert is_map(body["origins"])
     assert body["mapConfig"] == %{"quiet" => []}
-    assert [%{"id" => "atlas", "total" => 5, "cities" => 1, "kind" => "project"}] = body["continents"]
+
+    assert [%{"id" => "atlas", "total" => 5, "cities" => 1, "kind" => "project"}] =
+             body["continents"]
+
     assert is_list(body["areas"])
     assert is_list(body["areaLinks"])
     assert is_list(body["domainLinks"])
     assert is_list(body["tree"])
     assert is_list(body["treeLinks"])
-    assert [%{"id" => "atlas/n1", "continent" => "atlas", "origin" => "test-host"}] = body["cities"]
+
+    assert [%{"id" => "atlas/n1", "continent" => "atlas", "origin" => "test-host"}] =
+             body["cities"]
+
     assert Agent.get(counter, & &1) == 1
 
     # Second call (even with ?refresh=1) hits the ETS cache.
@@ -122,7 +128,9 @@ defmodule ShuttleWeb.MapTerrainControllerTest do
     assert known.resp_body == ""
   end
 
-  test "GET /api/v1/map/steps places this host's and a remote's steps on the map", %{tmp_dir: dir} do
+  test "GET /api/v1/map/steps leads from a place by this host's steps and a remote's", %{
+    tmp_dir: dir
+  } do
     alias Shuttle.Test.Ledgers
 
     path = Ledgers.ledger_setup!("SHUTTLE_VISITS_FILE", "shuttle_visits_ctrl")
@@ -150,18 +158,42 @@ defmodule ShuttleWeb.MapTerrainControllerTest do
       Shuttle.RemoteTemporalRegistry
     )
 
-    conn = get(api_conn(), "/api/v1/map/steps")
-    body = json_response(conn, 200)
-    assert body["notes"] == ["atlas/n1", "atlas/n2"]
-    assert body["steps"] == [[1, 0, 1, 3]]
-    assert Map.keys(body["origins"]) |> Enum.sort() == ["far", "test-host"]
-
-    [etag] = Plug.Conn.get_resp_header(conn, "etag")
-    again = api_conn() |> Plug.Conn.put_req_header("if-none-match", etag)
-    assert get(again, "/api/v1/map/steps").status == 304
+    body = json_response(get(api_conn(), "/api/v1/map/steps?from=atlas/n1"), 200)
+    assert %{"from" => "atlas/n1", "to" => [["atlas/n2", 3, worn, worn, 1]]} = body
+    assert json_response(get(api_conn(), "/api/v1/map/steps"), 400)
 
     own = json_response(get(api_conn(), "/api/v1/steps"), 200)
     assert [%{"week" => 1, "steps" => [[_, _, 1], [_, _, 1]]}] = own["weeks"]
+  end
+
+  test "GET /api/v1/map/findings gathers what notes tried and ask and lately concluded" do
+    now = DateTime.utc_now() |> DateTime.to_iso8601()
+
+    try = %{
+      "question" => "Why  so low?",
+      "what" => "Look",
+      "answered" => "no",
+      "at" => "2026-12-01"
+    }
+
+    lines = %{
+      "atlas/n2" => %{"tried" => [%{try | "what" => "Later", "at" => "2026-12-02"}]},
+      "atlas/n3" => %{"tried" => [try], "outcome" => "It is\n  low.", "created_at" => now},
+      "atlas/n4" => %{"asks" => ["why so LOW", "And then?"], "outcome" => "Old."},
+      "atlas/n1" => %{"outcome" => "A thread's own.", "created_at" => now}
+    }
+
+    rows = for r <- Shuttle.Env.app(:map_controller_rows), do: Map.merge(r, lines[r["id"]] || %{})
+    Env.put_app_env(:map_controller_rows, rows)
+
+    body = Jason.decode!(get(api_conn(), "/api/v1/map/findings").resp_body)
+
+    assert [%{"text" => "And then?", "tried" => [], "asks" => ["atlas/n4"]}, why] =
+             body["questions"]
+
+    assert why["asks"] == ["atlas/n4"]
+    assert [%{"note" => "atlas/n3", "what" => "Look"}, %{"note" => "atlas/n2"}] = why["tried"]
+    assert [%{"note" => "atlas/n3", "says" => "It is low."}] = body["found"]
   end
 
   test "GET /api/v1/map/names returns the titles the terrain leaves out for a place or the whole map" do
@@ -206,6 +238,7 @@ defmodule ShuttleWeb.MapTerrainControllerTest do
     assert payload["id"] == "atlas/n1"
     assert payload["total"] == 4
     assert length(payload["citers"]) == 4
+
     assert Enum.map(payload["citers"], & &1["id"]) |> Enum.sort() == [
              "atlas/n2",
              "atlas/n3",

@@ -49,4 +49,29 @@ defmodule Shuttle.VisitsTest do
              steps: [[1, 0, 1, 4], [2, 0, 2, 1]]
            }
   end
+
+  test "the ways out of a place are worn by recent sessions, and leave out what is in it or above it" do
+    placed = %{
+      notes: ["p", "p/a", "p/a/x", "p/a/y", "p/ab", "q", "roles"],
+      steps: [
+        # above, inside, and beside with a name that starts alike
+        [10, 0, 2, 9],
+        [10, 2, 3, 9],
+        [2, 2, 4, 4],
+        [10, 1, 4, 1],
+        [10, 3, 5, 3],
+        # what everyone reads, from elsewhere as well
+        [10, 2, 6, 1],
+        [10, 5, 6, 7]
+      ]
+    }
+
+    assert Visits.from(placed, "p/a", 10) == [
+             ["q", 3, 3.0, 10.0, 10],
+             ["p/ab", 5, 2.0, 2.0, 10],
+             ["roles", 1, 1.0, 8.0, 10]
+           ]
+
+    assert Visits.from(placed, "nowhere", 10) == []
+  end
 end

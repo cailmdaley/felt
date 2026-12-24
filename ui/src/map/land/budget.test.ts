@@ -4,6 +4,7 @@ import { CountingGl, textureReads } from './countingGl'
 import { Engine, type Eye, type Shown } from './engine'
 import { Forest } from './forest'
 import { MOVING_PIXELS, Pace } from './pace'
+import { Paths } from './paths'
 import { planTowns, type Dweller } from './plan'
 import { raise, type LandSource } from './raise'
 import { TERRAIN_FS, WATER_FS } from './shaders'
@@ -171,5 +172,29 @@ describe('what the map costs a phone', () => {
   it('reads few textures for a pixel of ground or water', () => {
     expect(textureReads(TERRAIN_FS)).toBeLessThanOrEqual(LIMIT.groundReads)
     expect(textureReads(WATER_FS)).toBeLessThanOrEqual(LIMIT.waterReads)
+  })
+  it('draws ways on the ground in one call over a kept picture, and none at no cost', () => {
+    const paths = new Paths()
+    engine.eye = eye(60)
+    const before = draw(1, 1).draws
+    engine.stand(paths)
+    draw(1, 1)
+    draw(1, 0)
+    draw(1, 0)
+    const { stood } = engine.stats
+    expect(draw(1, 0).draws).toBeLessThanOrEqual(before)
+    // forty ways up a mountain
+    paths.lay(Array.from({ length: 40 }, (_, k) => ({ xz: Array.from({ length: 200 }, (_, i) => (i % 2 ? k / 4 : i / 20)), sea: Array(100).fill(false), along: 0, worn: 0.5, lit: 0.6, hue: 0 })))
+    paths.grow(1)
+    engine.eye = { ...eye(60), x: 2 }
+    const work = draw(moving, 1)
+    expect(work.triangles).toBeLessThan(LIMIT.triangles)
+    expect(work.draws).toBeLessThanOrEqual(LIMIT.draws)
+    draw(1, 0)
+    draw(1, 0)
+    const rest = engine.stats.stood
+    draw(1, 0)
+    expect(engine.stats.stood).toBe(rest)
+    expect(rest).toBeGreaterThan(stood)
   })
 })

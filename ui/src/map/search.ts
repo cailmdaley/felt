@@ -3,6 +3,7 @@
 // match's place in words.
 
 import { formatCount, stateWord, threadKey, type Target } from './selection.js'
+import { standing, type Question } from './findings.js'
 import type { AtlasLayout, PlacedCity } from './types.js'
 
 export interface SearchResult {
@@ -345,8 +346,8 @@ function beats(score: number, title: string, other: Candidate): boolean {
   return title.localeCompare(other.title) < 0
 }
 
-/** Everything in `atlas` whose name matches `q`, best first; with no query, the continents by size. */
-export function searchAtlas(atlas: AtlasLayout, q: string, limit = 9): SearchMatch {
+/** Everything in `atlas` whose name matches `q`, and every one of `questions` whose words do, best first; with no query, the continents by size. */
+export function searchAtlas(atlas: AtlasLayout, q: string, limit = 9, questions: readonly Question[] = []): SearchMatch {
   const match: SearchMatch = { results: [], total: 0, contIds: new Set(), areaIds: new Set(), cityIds: new Set(), activeContIds: new Set() }
   const idx = getSearchIndex(atlas)
   const query = q.trim().toLowerCase()
@@ -418,6 +419,20 @@ export function searchAtlas(atlas: AtlasLayout, q: string, limit = 9): SearchMat
       tone: city.state,
       score,
       target: { kind: 'thread', id: threadKey(city) },
+    }))
+  }
+
+  for (const question of questions) {
+    const score = scoreSearch(query, question.text)
+    if (!score) continue
+    pushCandidate(score, question.text, () => ({
+      key: `question:${question.text}`,
+      title: question.text,
+      meta: standing(question),
+      badge: 'Question',
+      tone: 'question',
+      score,
+      target: { kind: 'question', id: question.text },
     }))
   }
 

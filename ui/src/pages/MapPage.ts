@@ -112,6 +112,26 @@ import { dwellers } from '../map/land/people.js'
 import type { TownPlan } from '../map/land/plan.js'
 import { Landscape } from '../map/landscape.js'
 import type { Finer, World } from '../map/world.js'
+import {
+  climbOf,
+  foundSection,
+  foundSince,
+  Homes,
+  questionPrompt,
+  questionsSection,
+  questionView,
+  villageOf,
+  waysOut,
+  waysSection,
+  type Findings,
+  type Found,
+  type Question,
+  type Step,
+  type Way,
+} from '../map/findings.js'
+import { WayMarks, type WayMark } from '../map/WayMarks.js'
+import { climbs, footpaths, hillBy, type Hill, type Piece } from '../map/ways.js'
+import { spread } from '../map/land/spread.js'
 import { expandTerrain, type WireTerrain } from '../map/terrainWire.js'
 import { worldBuilder } from '../map/worldClient.js'
 import {
@@ -242,6 +262,19 @@ export class MapPage {
   /** Active citers list overlay in the sheet, with its fetched rows. */
   private citersState: { req: CitersRequest; loading: boolean; data: CitersResponse | null; error: string | null } | null = null
   private citersReqSeq = 0
+  /** What the notes tried, ask and found; read once something shows it. */
+  private findings: Findings | null = null
+  private findingsAsked = false
+  /** The question on the surface, over the village it belongs to. */
+  private question: Question | null = null
+  private homesRead: { atlas: AtlasLayout; homes: Homes } | null = null
+  /** Where agents go from each place asked about, and the ways shown from the selection. */
+  private readonly steps = new Map<string, Promise<Step[]>>()
+  private ways: Way[] = []
+  /** What the ways on the ground were laid for. */
+  private waysKey = ''
+  private climbs: Piece[] = []
+  private readonly wayMarks = new WayMarks()
   /** The surface shows what needs the human and what is running, with nothing selected. */
   private nowOpen = false
   /** The side of the surface shown with nothing selected: work, or the notes themselves. */
@@ -496,7 +529,7 @@ export class MapPage {
     findSign.append(sign('find'))
     this.searchInput.className = 'map-search-input'
     this.searchInput.type = 'text'
-    this.searchInput.placeholder = 'Search threads, fibers, districts…'
+    this.searchInput.placeholder = 'Search threads, notes, questions…'
     this.searchInput.autocomplete = 'off'
     this.searchInput.spellcheck = false
     this.searchCount.className = 'map-search-count'
@@ -538,6 +571,7 @@ export class MapPage {
       this.canvasHost,
       this.hud.top,
       this.compass.el,
+      this.wayMarks.el,
       this.labelsEl,
       this.hud.chips,
       this.dock.edge,
@@ -784,6 +818,9 @@ export class MapPage {
       domainLinks: Array.isArray(data.domainLinks) ? data.domainLinks : [],
     }
     this.bundleLoads++
+    // The notes changed: what they say is read again when it is next shown.
+    this.findingsAsked = false
+    this.steps.clear()
     this.terrainEtag = etag
     // The bundle's thread states are as old as it is, so the next poll reads them all.
     this.etag = null
@@ -1045,6 +1082,7 @@ export class MapPage {
     if (this.disposed || !this.atlas) return
     this.gridPlain()
     if (this.pinned) this.refreshPinnedSelection(false)
+    void this.layWays()
     this.applyColors()
     this.createLabels()
     this.invalidate()
@@ -1157,7 +1195,8 @@ export class MapPage {
   private lights(): Light[] {
     const kinds: Partial<Record<PlacedCity['state'], LightKind>> = { working: 'working', ask: 'ask', review: 'review' }
     const pinned = this.pinned ? this.selectionKey(this.pinned) : ''
-    return (this.atlas?.fibers ?? []).flatMap((f): Light[] => {
+    const stars = this.newlyFound().map((f): Light => ({ ...this.whereIs(f.note), kind: 'review', size: 2.4 }))
+    return stars.concat((this.atlas?.fibers ?? []).flatMap((f): Light[] => {
       const kind = kinds[f.state]
       if (!kind) return []
       const at = this.standing(f)
@@ -1166,7 +1205,178 @@ export class MapPage {
       const selected = pinned === this.selectionKey(f)
       if (kind === 'review' && !found && !selected) return []
       return [{ x: at.x, z: at.z, y: at.y, kind, dim: plain || found ? 1 : DIMMED, selected }]
-    })
+    }))
+  }
+
+  // ── What the notes found, and the ways between them ────────────────────────
+
+  /** Reads what the notes say, the first time something shows it and after they change; what shows it is then drawn again. */
+  private wantFindings(): void {
+    if (this.findingsAsked) return
+    this.findingsAsked = true
+    getDaemonJson<Findings>(`${this.opts.base.replace(/\/+$/, '')}/api/v1/map/findings`).then(
+      findings => {
+        if (this.disposed) return
+        this.findings = findings
+        if (this.question) this.question = findings.questions.find(q => q.text === this.question!.text) ?? this.question
+        this.renderSelection()
+        if (this.nowOpen) this.landscape?.setLights(this.lights())
+        if (this.searchOpen) this.updateSearch(this.searchInput.value, this.searchIndex)
+        this.invalidate()
+      },
+      // The map is whole without them, and the next look asks again.
+      () => (this.findingsAsked = false),
+    )
+  }
+
+  /** What was found since the human last looked, while the surface says so. */
+  private newlyFound(): Found[] {
+    return this.nowOpen && this.side === 'now' ? foundSince(this.findings?.found ?? [], this.live ? this.visit?.at : undefined) : []
+  }
+
+  /** Where a note stands: its building, or that of the nearest place around it. */
+  private whereIs(note: string): Place {
+    const region = this.homes?.region(note)
+    for (const id of [note, region?.id]) {
+      const at = id === undefined ? null : this.landscape?.spot(id)
+      if (at) return { x: at.x, y: at.top, z: at.z }
+    }
+    const { x, z } = region ?? this.pinnedPos ?? this.view
+    return { x, y: this.groundAt(x, z), z }
+  }
+
+  /** Looks notes up on the standing world. */
+  private get homes(): Homes | null {
+    const { atlas } = this
+    if (!atlas) return null
+    if (this.homesRead?.atlas !== atlas) this.homesRead = { atlas, homes: new Homes(atlas) }
+    return this.homesRead.homes
+  }
+
+  /** Where the ways of a place begin or end: in the middle of a region's land, where its name is, or at a note's building. */
+  private gateOf(id: string): Place {
+    const region = this.regionById.get(id)
+    return region ? { x: region.x, y: this.groundAt(region.x, region.z), z: region.z } : this.whereIs(id)
+  }
+
+  private hillOf(q: Question): Hill | null {
+    const land = this.landscape?.ground
+    const village = this.homes && villageOf(q, this.homes)
+    return land && village ? hillBy(land, this.whereIs(village.id)) : null
+  }
+
+  /** Shows a question with all that was tried on it, and goes to its mountain. */
+  private openQuestion(text: string): void {
+    const question = this.findings?.questions.find(q => q.text === text)
+    const village = question && this.homes && villageOf(question, this.homes)
+    const place = village && (village.depth ? this.districtSelection(village.id) : this.continentSelection(village.id))
+    if (!question || !place) return
+    this.pinSelection(place)
+    this.question = question
+    this.renderSelection()
+    void this.layWays()
+    const hill = this.hillOf(question)
+    if (!hill) return
+    // From the camp's side, with all of the climb in the open map: the camp, the marks on the summit, and room for the ways between.
+    const { peak, camp, side, run } = hill
+    const beside = (k: number): Place => {
+      const at = { x: peak.x + Math.sin(side) * run * 0.4 + Math.cos(side) * k, z: peak.z + Math.cos(side) * run * 0.4 - Math.sin(side) * k }
+      return { ...at, y: this.groundAt(at.x, at.z) }
+    }
+    const { scene } = this.framing()
+    const seen = [{ ...peak, y: peak.y + 1 }, { ...camp, y: this.groundAt(camp.x, camp.z) }, beside(run * 0.45), beside(-run * 0.45)]
+    this.fly(fitPlaces(seen, { ...scene, way: { turn: -side, tilt: 0 } }))
+  }
+
+  private stepsFrom(id: string): Promise<Step[]> {
+    let asked = this.steps.get(id)
+    if (!asked) {
+      asked = getDaemonJson<{ to: Step[] }>(`${this.opts.base.replace(/\/+$/, '')}/api/v1/map/steps?from=${encodeURIComponent(id)}`).then(
+        ({ to }) => to,
+        () => {
+          this.steps.delete(id)
+          return []
+        },
+      )
+      this.steps.set(id, asked)
+    }
+    return asked
+  }
+
+  /**
+   * Lays the ways that belong to the surface: up a question's mountain, or out
+   * of the place selected to where agents go from it. They come when they are
+   * worked out, and a newer selection stops the work.
+   */
+  private async layWays(): Promise<void> {
+    const land = this.landscape?.ground
+    const { question, homes, landscape } = this
+    const place = this.pinned?.isTile ? (this.pinned.id ?? this.pinned.continent) : this.pinned?.id
+    const key = place && land && this.towns ? [this.worldGen, this.landGen, question ? `question ${question.text}` : place].join(' ') : ''
+    if (key === this.waysKey || !landscape) return
+    this.waysKey = key
+    this.climbs = []
+    this.ways = []
+    landscape.setWays([])
+    this.wayMarks.set([])
+    if (!key || !land || !homes) return
+    const going = (): boolean => !this.disposed && this.waysKey === key
+    let marks: WayMark[]
+    if (question) {
+      const hill = this.hillOf(question)
+      const pieces = hill && (await spread(climbs(land, hill, question.tried.map((t, i) => climbOf(t, i))), going))
+      if (!pieces || !going()) return
+      this.climbs = pieces
+      // Where ends crowd, the summits are named first, then the latest.
+      const rank = (i: number): number => ['yes', 'partly', 'no'].indexOf(question.tried[i].answered) * 1000 - i
+      marks = pieces
+        .map((p, i) => ({ i, x: p.xz.at(-2)!, z: p.xz.at(-1)! }))
+        .sort((a, b) => rank(a.i) - rank(b.i))
+        .map(({ i, x, z }): WayMark => {
+          const t = question.tried[i]
+          return {
+            // On a short pole, clear of the rock it stands on.
+            at: { x, y: this.groundAt(x, z) + 0.35, z },
+            text: String(i + 1),
+            tone: t.answered,
+            title: t.what,
+            sub: t.how ?? homes.name(t.note),
+            go: () => this.readAttempt({ kind: 'fiber', id: t.note, name: homes.name(t.note), district: homes.region(t.note)?.id ?? t.note, over: { name: 'the question', target: { kind: 'question', id: question.text } } }),
+          }
+        })
+      landscape.setWays(pieces)
+    } else {
+      const steps = await this.stepsFrom(place!)
+      if (!going()) return
+      this.ways = waysOut(steps, place!, homes)
+      this.renderSelection()
+      const most = Math.max(...this.ways.map(w => w.worn), 1e-6)
+      const to = this.ways.map(w => ({ ...this.gateOf(w.target.kind === 'district' || w.target.kind === 'continent' ? w.target.id : w.note), steps: w.worn, way: w }))
+      const paths = await spread(
+        footpaths(land, this.gateOf(place!), to, worn => ({ worn: 0.45 + 0.4 * Math.sqrt(Math.min(1, worn / most)), lit: 0.55, hue: 0 })),
+        going,
+      )
+      if (!paths || !going()) return
+      const { pieces, routes } = paths
+      const along = (xz: number[]): Place[] =>
+        Array.from({ length: Math.ceil(xz.length / 6) }, (_, i) => ({ x: xz[i * 6], y: this.groundAt(xz[i * 6], xz[i * 6 + 1]), z: xz[i * 6 + 1] }))
+      marks = to.map(({ way, ...at }, i) => ({ at, route: along(routes[i]), text: way.name, tone: 'way', title: way.name, sub: way.where, go: () => this.goTarget(way.target) }))
+      landscape.setWays(pieces)
+    }
+    this.wayMarks.set(marks)
+    this.labelsKey = ''
+    this.invalidate()
+  }
+
+  /** Reads the note of an attempt over its question, its ways picked out. */
+  private readAttempt(target: Extract<Target, { kind: 'fiber' }>): void {
+    this.read(target)
+    this.pickOut(target.id)
+  }
+  private pickOut(note?: string): void {
+    const { question } = this
+    if (!question || this.climbs.length !== question.tried.length) return
+    this.landscape?.setWays(this.climbs.map((p, i) => ({ ...p, ...climbOf(question.tried[i], i, note) })), true)
   }
 
   private setMode(mode: LightingMode): void {
@@ -1429,7 +1639,9 @@ export class MapPage {
     const near = tierOf(this.upp()) > 0 && (!world || this.view.dist < world.dist * 0.8)
     const g = this.pinPlace()
     const at = g && tableToScreen(this.view, this.vp(), g, g.y)
-    const pinned = near && r && at && at.x >= r.x0 && at.x <= r.x1 && at.y >= r.y0 && at.y <= r.y1 ? this.pinned : null
+    const inSight = Boolean(near && r && at && at.x >= r.x0 && at.x <= r.x1 && at.y >= r.y0 && at.y <= r.y1)
+    // A question's mountain can stand on another country's land.
+    const pinned = inSight || this.question ? this.pinned : null
     const targets: PinSelectionItem[] = []
     const names: string[] = []
 
@@ -2150,6 +2362,7 @@ export class MapPage {
       rect.x0 >= bounds.x0 + 4 && rect.x1 <= bounds.x1 - 4 && rect.y0 >= bounds.y0 + 4 && rect.y1 <= bounds.y1 - 4
 
     this.landscape?.aim(this.view, vp)
+    occupied.push(...this.wayMarks.place(this.view, vp, bounds, at => this.landscape?.hidden(at) ?? false))
     const upp = this.upp()
     for (const { l, sel, want, far } of order) {
       if (!want) continue
@@ -2493,7 +2706,7 @@ export class MapPage {
   private updateSearch(raw: string, index = 0): void {
     if (!this.atlas) return
     const q = raw.trim()
-    const found = searchAtlas(this.atlas, q)
+    const found = searchAtlas(this.atlas, q, undefined, this.findings?.questions)
     this.searchResults = found.results
     this.searchIndex = Math.min(index, Math.max(0, found.results.length - 1))
     this.searchCount.textContent = q ? `${found.total} match${found.total === 1 ? '' : 'es'}` : ''
@@ -2557,6 +2770,7 @@ export class MapPage {
     // Focus inside the tap that opened search, so a phone raises its keyboard.
     this.searchInput.focus()
     this.names.all()
+    this.wantFindings()
     this.updateSearch(this.searchInput.value)
     this.fitSearchToKeyboard()
   }
@@ -2595,10 +2809,12 @@ export class MapPage {
     this.note = null
     this.citersState = null
     this.citersReqSeq++
+    this.question = null
     this.drawerTab = 'thread'
     this.landscape?.setLights(this.lights())
     this.updateLineageHighlight()
     this.updateCitersArcs()
+    void this.layWays()
   }
 
   /** The thread page of `fiber` as a link from the map. */
@@ -2625,6 +2841,14 @@ export class MapPage {
   private goTarget(target: Target, how: 'fit' | 'ensure' | 'search' = 'fit', fallbackHref?: string): void {
     if (target.kind === 'now') {
       this.openNow()
+      return
+    }
+    if (target.kind === 'question') {
+      if (this.question?.text !== target.id) return this.openQuestion(target.id)
+      // Back from a note read over it.
+      this.note = null
+      this.pickOut()
+      this.renderSelection()
       return
     }
     if (target.kind === 'fiber') {
@@ -2978,6 +3202,7 @@ export class MapPage {
     this.side = side
     this.nowOpen = true
     this.hud.setNowOpen(true)
+    this.landscape?.setLights(this.lights())
     this.renderSelection()
     this.surface.open('full')
     this.syncCrumbs()
@@ -2985,8 +3210,10 @@ export class MapPage {
   }
 
   private leaveNow(): void {
+    const lit = this.nowOpen
     this.nowOpen = false
     this.hud.setNowOpen(false)
+    if (lit) this.landscape?.setLights(this.lights())
   }
 
   /** Fly to the thread that needs the human after the one selected. */
@@ -3050,6 +3277,7 @@ export class MapPage {
     const place = this.nowOpen ? undefined : this.startPlace()
     const tend = tidy && place ? this.tend() : null
     const node = place && tend?.tree.byId.get(place.id)
+    const question = place ? this.question : null
     const slow = setTimeout(() => this.showToast('Opening the form…'), 500)
     try {
       const { openCapture } = await import('../forms/mountForms.js')
@@ -3057,12 +3285,12 @@ export class MapPage {
       await openCapture({
         shuttleBase: this.opts.base.replace(/\/+$/, ''),
         start: {
-          title: !place ? 'Start something new' : node ? `Tidy ${place.name}` : `Start work at ${place.name}`,
+          title: !place ? 'Start something new' : question ? question.text : node ? `Tidy ${place.name}` : `Start work at ${place.name}`,
           words: node && tend ? tidyWords(place.name, tend.under(node)) : undefined,
           host: place?.host,
           projectDir: place?.projectDir,
           note: place ? `Filed under ${place.name}` : 'The agent finds where it belongs',
-          compose: words => startPrompt(words, place),
+          compose: words => startPrompt(question ? questionPrompt(words, question) : words, place),
         },
         onLaunched: ({ words, host, went }) =>
           this.onStarted(
@@ -3171,6 +3399,10 @@ export class MapPage {
 
   private readonly selectionHandlers: SelectionHandlers = {
     row: row => {
+      if (row.target.kind === 'fiber' && row.target.over) {
+        this.readAttempt(row.target)
+        return
+      }
       if (this.nowOpen) {
         this.goTarget(row.target, 'search', row.href)
         return
@@ -3232,7 +3464,8 @@ export class MapPage {
   private renderSelection(): void {
     if (this.carried) this.renderCarry()
     this.syncNext()
-    if (!this.atlas || (!this.pinned && !this.nowOpen)) return
+    if (!this.atlas || !this.homes || (!this.pinned && !this.nowOpen)) return
+    this.wantFindings()
     const selCtx = {
       href: (f: { uid: string; host: string }) => this.fiberLink(f),
       inRex: this.opts.route.inRex,
@@ -3242,17 +3475,21 @@ export class MapPage {
       untended: this.untendedAt,
       device: this.device,
       uidOf: this.uidOf,
+      questions: (id: string) => questionsSection(this.findings?.questions ?? [], id),
+      ways: waysSection(this.ways, Date.now()),
       ...(this.carried ? { carrying: { name: this.carried.name, fits: (id: string) => this.fits(id) } } : {}),
     }
     if (!this.pinned) {
       const now = Date.now()
       const notes = this.side === 'notes' ? this.tend() : null
+      const found = this.newlyFound()
+      this.names.want(found.map(f => f.note))
       // A survey of the notes compares every title.
       if (notes) this.names.all()
       const view: SelectionView = {
         ...(notes
           ? notesView(this.atlas, notes, selCtx, isoDayLocal(now))
-          : nowView(this.atlas, selCtx, { visit: this.live ? this.visit : null, started: this.startedOpen(now), now })),
+          : nowView(this.atlas, selCtx, { visit: this.live ? this.visit : null, started: this.startedOpen(now), now, found: foundSection(found, this.homes, now) })),
         tabs: [
           { id: 'now', label: 'Now', active: !notes },
           { id: 'notes', label: 'Notes', active: Boolean(notes) },
@@ -3278,13 +3515,18 @@ export class MapPage {
       show(this.rdBody, renderSections(view, this.selectionHandlers, this.surface.narrow))
       return
     }
-    const view = this.note ? fiberView(this.note, this.atlas, selCtx) : selectionView(this.pinned, this.atlas, selCtx)
+    const { question } = this
+    const view = this.note
+      ? fiberView(this.note, this.atlas, selCtx)
+      : question
+        ? questionView(question, this.homes, Date.now())
+        : selectionView(this.pinned, this.atlas, selCtx)
     if (!view) return
     this.names.want(view.sections.flatMap(s => s.rows.map(row => (row.target?.kind === 'fiber' ? row.target.id : undefined))))
     renderHeader(this.surface.header, view, this.selectionHandlers)
     this.surface.el.dataset.kind = this.note ? 'fiber' : view.tone
     // A new selection reads from its top; a refresh of the same one keeps its place.
-    const key = this.note ? `fiber:${this.note.id}` : this.selectionKey(this.pinned)
+    const key = this.note ? `fiber:${this.note.id}` : question ? `question:${question.text}` : this.selectionKey(this.pinned)
     if (key !== this.renderedKey) this.surface.body.scrollTop = 0
     this.renderedKey = key
     this.renderDock(view.talk)
@@ -3293,8 +3535,13 @@ export class MapPage {
       this.rdBody.replaceChildren(this.noteEl(this.note))
       return
     }
+    if (question) {
+      show(this.rdBody, renderSections(view, this.selectionHandlers, false))
+      return
+    }
     if (this.pinned.isPlainFiber) {
-      this.rdBody.replaceChildren(this.noteEl({ id: this.pinned.id }))
+      const asked = view.sections.length ? [renderSections({ ...view, slug: '' }, this.selectionHandlers, false)] : []
+      this.rdBody.replaceChildren(...asked, this.noteEl({ id: this.pinned.id }))
       return
     }
     const narrow = this.surface.narrow
@@ -3440,6 +3687,7 @@ export class MapPage {
     }
     this.updateCitersArcs()
     this.renderSelection()
+    void this.layWays()
   }
 
   private pinSelection(item: PinSelectionItem | null, worldPos: { x?: number; y?: number; z?: number } | null = null): void {
@@ -3452,6 +3700,7 @@ export class MapPage {
     this.note = null
     this.citersState = null
     this.citersReqSeq++
+    this.question = null
     this.drawerTab = 'thread'
     const home = item.isContinent || item.isTile ? null : this.standing(item)
     const px = worldPos?.x ?? home?.x ?? item.x ?? 0
@@ -3466,6 +3715,7 @@ export class MapPage {
     this.renderSelection()
     this.surface.open(this.surface.isOpen && this.surface.detent !== 'full' ? this.surface.detent : 'peek')
     this.syncCrumbs()
+    void this.layWays()
   }
 
   /** Discard asks twice: the first press arms it for a moment, the second discards. */
@@ -3581,7 +3831,9 @@ export class MapPage {
   private pickTarget(
     p: Point,
     kind: PointerKind,
-  ): { label: LabelEntry } | { item: PinSelectionItem; how: 'ensure'; at?: { x: number; y: number; z: number } } | null {
+  ): { mark: WayMark } | { label: LabelEntry } | { item: PinSelectionItem; how: 'ensure'; at?: { x: number; y: number; z: number } } | null {
+    const mark = this.wayMarks.at(p, kind !== 'mouse')
+    if (mark) return { mark }
     const tier = tierOf(this.upp())
     const picked = pickAt<LabelEntry | PlacedCity | PlacedPlainFiber>(p, kind, this.placedLabels, this.cityPoints(kind), tier)
     if (picked && 'kind' in picked && 'el' in picked) return { label: picked }
@@ -3609,6 +3861,7 @@ export class MapPage {
     }
     const target = this.pickTarget(p, kind)
     if (!target) this.clearPin()
+    else if ('mark' in target) target.mark.go()
     else if ('label' in target) this.selectLabel(target.label)
     else this.select(target.item, target.how, target.at)
   }
@@ -3618,12 +3871,18 @@ export class MapPage {
     if (!this.landscape) return
     const target = this.pickTarget(p, 'mouse')
     this.landscape.canvas.style.cursor = target ? 'pointer' : 'grab'
-    this.tell(target && 'item' in target ? target.item : null, p)
+    if (target && 'mark' in target) this.tip(target.mark.title, target.mark.sub, p)
+    else this.tell(target && 'item' in target ? target.item : null, p)
   }
 
   /** A finger held still names what a tap there would select, even under a label, whose words may be cut short. */
   private onHold(p: Point): void {
     const target = this.pickTarget(p, 'touch')
+    if (target && 'mark' in target) {
+      this.asked = null
+      this.tip(target.mark.title, target.mark.sub, p, true)
+      return
+    }
     const item = target && ('label' in target ? this.labelItem(target.label) : target.item)
     this.asked = item ? { item, p } : null
     this.tell(item, p, true)
@@ -3632,16 +3891,15 @@ export class MapPage {
 
   /** What `item` is, beside a mouse at `p` or above a finger there; null puts it away. */
   private tell(item: PinSelectionItem | null, p: Point, finger = false): void {
-    this.tooltipEl.style.display = item ? 'block' : 'none'
-    if (!item) return
-    this.tooltipEl.replaceChildren()
-    const row = document.createElement('div')
-    row.className = 'tt-row'
-    const title = document.createElement('strong')
-    const sub = document.createElement('small')
+    if (!item) {
+      this.tooltipEl.style.display = 'none'
+      return
+    }
+    let title: string
+    let sub: string
     if (item.isContinent) {
-      title.textContent = item.name
-      sub.textContent = [`${formatCount(item.total)} fibers`, item.cities ? `${item.cities} threads` : '']
+      title = item.name
+      sub = [`${formatCount(item.total)} fibers`, item.cities ? `${item.cities} threads` : '']
         .filter(Boolean)
         .join(' · ')
     } else if (item.isPlainFiber) {
@@ -3650,8 +3908,8 @@ export class MapPage {
             .map(r => r.name)
             .join(' › ')
         : item.continent
-      title.textContent = item.name
-      sub.textContent = [path, item.isDirectory ? 'hall' : item.status, item.citers ? `${item.citers} cited` : '']
+      title = item.name
+      sub = [path, item.isDirectory ? 'hall' : item.status, item.citers ? `${item.citers} cited` : '']
         .filter(Boolean)
         .join(' · ')
     } else if (item.isTile) {
@@ -3661,14 +3919,25 @@ export class MapPage {
               .map(r => r.name)
               .join(' › ')
           : `${item.continentName} › ${item.areaName}`
-      title.textContent = path || `${item.continentName} › ${item.areaName}`
-      sub.textContent = `${formatCount(item.mass || 0)} fibers`
+      title = path || `${item.continentName} › ${item.areaName}`
+      sub = `${formatCount(item.mass || 0)} fibers`
     } else {
-      title.textContent = item.name
-      sub.textContent = [stateWord(item), item.origin || item.host].filter(Boolean).join(' · ')
+      title = item.name
+      sub = [stateWord(item), item.origin || item.host].filter(Boolean).join(' · ')
     }
-    row.append(title, sub)
-    this.tooltipEl.append(row)
+    this.tip(title, sub, p, finger)
+  }
+
+  private tip(title: string, sub: string, p: Point, finger = false): void {
+    const row = document.createElement('div')
+    row.className = 'tt-row'
+    const strong = document.createElement('strong')
+    strong.textContent = title
+    const small = document.createElement('small')
+    small.textContent = sub
+    row.append(strong, small)
+    this.tooltipEl.style.display = 'block'
+    this.tooltipEl.replaceChildren(row)
     const { width, height } = this.viewportSize()
     if (finger) {
       const w = this.tooltipEl.offsetWidth

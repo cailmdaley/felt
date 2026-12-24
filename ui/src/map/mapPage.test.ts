@@ -677,6 +677,37 @@ describe('MapPage', () => {
     return { page, p, calls, answers, pin, type, press, dock }
   }
 
+  it('shows the questions of a place, opens one with all that was tried, and comes back to it from a note', async () => {
+    const { page, p, answers } = mountWorld()
+    const notes = (p.atlas as ReturnType<typeof layout>).plainFibers.map(f => f.id)
+    const [first, second] = [notes[0], notes.find(id => id.startsWith(notes[0].slice(0, notes[0].lastIndexOf('/') + 1)) && id !== notes[0])!]
+    const text = 'What leaves the excess at large scales?'
+    answers['/api/v1/map/findings'] = () =>
+      new Response(
+        JSON.stringify({
+          questions: [{ text, tried: [{ note: first, what: 'Widen the mask', answered: 'no' }, { note: second, what: 'Refit the PSF', answered: 'yes', how: 'It goes.' }], asks: [] }],
+          found: [{ note: first, at: Date.now(), says: 'The mask is wide enough.' }],
+        }),
+      )
+    p.live = true
+    p.visit = { at: Date.now() - 60_000, states: {} }
+    const titles = () => [...page.el.querySelectorAll('.map-surface .rd-section-title')].map(el => el.textContent)
+    const row = (words: string) => [...page.el.querySelectorAll<HTMLElement>('.map-surface .rd-row')].find(r => r.textContent!.includes(words))
+    ;(p.openNow as () => void).call(page)
+    await vi.waitFor(() => expect(row('The mask is wide enough.')).toBeTruthy())
+    ;(p.goTarget as (t: object) => void).call(page, { kind: 'question', id: text })
+    expect(page.el.querySelector('.map-surface .rd-title')!.textContent).toBe(text)
+    expect(titles()).toStrictEqual(['Answered it', 'Did not answer it'])
+    row('Refit the PSF')!.click()
+    expect(page.el.querySelector('.map-surface .rd-title')!.textContent).not.toBe(text)
+    page.el.querySelector<HTMLElement>('.map-surface .rd-btn.back')!.click()
+    expect(page.el.querySelector('.map-surface .rd-title')!.textContent).toBe(text)
+    page.el.querySelector<HTMLElement>('.map-surface .rd-btn.back')!.click()
+    expect(titles()).toContain('Questions')
+    row(text)!.click()
+    expect(page.el.querySelector('.map-surface .rd-title')!.textContent).toBe(text)
+  })
+
   it('answers a question where it is asked, keeps the box through a redraw, and offers the next thread that waits', async () => {
     const { page, p, calls, pin, type, dock } = mountWorld()
     pin('solstice/cross/mask-choice')

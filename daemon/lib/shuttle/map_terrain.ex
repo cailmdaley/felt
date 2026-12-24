@@ -24,12 +24,12 @@ defmodule Shuttle.MapTerrain do
   require Logger
 
   alias Shuttle.{Env, FeltStores, FS, Lifecycle, Lock, Poller, RemoteFiberRegistry}
-  alias Shuttle.MapTerrain.{Citations, Discovery, Wire}
+  alias Shuttle.MapTerrain.{Citations, Discovery, Findings, Wire}
 
   @table :shuttle_map_terrain_cache
-  @slots [:payload, :index, :body, :names]
+  @slots [:payload, :index, :body, :names, :findings]
   # Bump when the payload or index changes shape: an older file is then ignored.
-  @snapshot_version 2
+  @snapshot_version 3
   @ttl_ms 120_000
   @day_ms 86_400_000
   @ulid_re ~r/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/i
@@ -118,13 +118,18 @@ defmodule Shuttle.MapTerrain do
     end
   end
 
-  @doc "The id of every fiber on the map by its uid, and a token that moves when they do."
-  @spec uids(keyword()) :: {:ok, %{String.t() => String.t()}, term()} | {:error, term()}
+  @doc "The id of every fiber on the map by its uid."
+  @spec uids(keyword()) :: {:ok, %{String.t() => String.t()}} | {:error, term()}
   def uids(opts \\ []) do
     with {:ok, index, _state} <- fetch_cached(:index, opts) do
-      uids = for {id, %{uid: uid}} when is_binary(uid) <- index.fiber_meta, into: %{}, do: {uid, id}
-      {:ok, uids, :erlang.phash2(uids)}
+      {:ok, for({id, %{uid: uid}} when is_binary(uid) <- index.fiber_meta, into: %{}, do: {uid, id})}
     end
+  end
+
+  @doc "What the notes on the map found (`Shuttle.MapTerrain.Findings`), as it travels."
+  @spec findings(keyword()) :: {:ok, %{gzip: binary(), etag: String.t()}} | {:error, term()}
+  def findings(opts \\ []) do
+    with {:ok, body, _state} <- fetch_cached(:findings, opts), do: {:ok, body}
   end
 
   defp fetch_cached(slot, opts) when slot in @slots do
@@ -174,7 +179,8 @@ defmodule Shuttle.MapTerrain do
         payload: payload,
         index: index,
         body: Wire.body(payload, index),
-        names: Wire.names(payload, index)
+        names: Wire.names(payload, index),
+        findings: Wire.answer(index.findings)
       }
 
       put_cache(key, now, built)
@@ -349,7 +355,8 @@ defmodule Shuttle.MapTerrain do
 
     with {:ok, bytes} <- FS.read(snapshot_path()),
          {@snapshot_version, ^fingerprint,
-          %{payload: %{}, index: %{}, body: %{}, names: %{}} = built} <-
+          %{payload: %{}, index: %{}, body: %{}, names: %{}, findings: %{}} =
+            built} <-
            :erlang.binary_to_term(bytes, [:safe]) do
       {:ok, built}
     else
@@ -1125,7 +1132,8 @@ defmodule Shuttle.MapTerrain do
       nodes: tree_nodes,
       nodes_by_pre: List.to_tuple(tree_order),
       reverse_edges: final.reverse_edges,
-      fiber_meta: fiber_meta_with_citers
+      fiber_meta: fiber_meta_with_citers,
+      findings: Findings.read(Enum.map(active_allowed, & &1.row), now_ms)
     }
 
     {payload, citers_index}

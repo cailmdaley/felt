@@ -694,6 +694,15 @@ html.map-page body {
   white-space: nowrap;
 }
 
+/* It carries a place's name, of any length. */
+.pg-map .rd-actions .rd-btn.back {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 38px;
+}
+
 .pg-map .rd-actions .rd-btn {
   flex: 1 1 auto;
 }
@@ -892,6 +901,60 @@ html.map-page body {
 
 .pg-map .rd-row-dot.review {
   background: var(--map-review);
+}
+
+/* The end of a way on the ground, and the same mark beside its row. */
+.pg-map .map-way-marks {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.pg-map .map-way-marks .map-way-mark {
+  position: absolute;
+  top: 0;
+  left: 0;
+  visibility: hidden;
+}
+
+.pg-map .map-way-mark {
+  flex-shrink: 0;
+  min-width: 20px;
+  padding: 3px 5px;
+  border-radius: 10px;
+  font: 600 var(--type-meta)/var(--leading-solid) var(--font-mono);
+  text-align: center;
+  background: var(--slab);
+  color: var(--hud);
+  box-shadow: inset 0 0 0 1.5px var(--way, #c98f3c);
+}
+
+.pg-map .map-way-mark.yes {
+  background: #f2b544;
+  color: #2a1904;
+}
+
+.pg-map .map-way-mark.no {
+  --way: #c4502c;
+}
+
+.pg-map .map-way-mark.way {
+  max-width: min(200px, 42vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 3px 9px 4px;
+  font: italic 500 var(--type-label)/var(--leading-solid) var(--font-serif);
+  white-space: nowrap;
+}
+
+.pg-map .rd-row-text.whole .rd-row-name {
+  white-space: normal;
+  text-wrap: pretty;
+}
+
+.pg-map .rd-row-text.whole .rd-row-meta {
+  white-space: normal;
 }
 
 .pg-map .rd-row-locate {

@@ -60,6 +60,7 @@ defmodule ShuttleWeb.Router do
     post("/palette/focus", PaletteController, :focus)
     get("/map/terrain", MapTerrainController, :show)
     get("/map/names", MapTerrainController, :names)
+    get("/map/findings", MapTerrainController, :findings)
     get("/map/citers", MapTerrainController, :citers)
     get("/map/steps", StepsController, :map)
     post("/terminal/reveal", AttachController, :reveal)
@@ -203,7 +204,7 @@ defmodule ShuttleWeb.Router do
     get("/commits/composite", CommitsController, :composite)
     get("/commits", CommitsController, :show)
     # Where agents went from note to note on this host (~/.shuttle/visits.jsonl).
-    # `/map/steps` is the fleet's, on the ids of the map.
+    # `/map/steps` is the fleet's, from one place of the map outward.
     get("/steps", StepsController, :show)
     # Native transcript provenance: JSON receipt, with host routing selected
     # from the session ledger or an explicit `host` query parameter.

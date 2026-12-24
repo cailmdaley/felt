@@ -22,6 +22,8 @@ export type Target =
   | { kind: 'continent'; id: string }
   /** `over` names what its text is read over, which its back returns to. */
   | { kind: 'fiber'; id: string; name: string; status?: string; district: string; over?: { name: string; target: Target } }
+  /** A question the notes ask or tried, by its words. */
+  | { kind: 'question'; id: string }
   /** What needs the human and what is running, with nothing selected. */
   | { kind: 'now' }
 
@@ -40,6 +42,10 @@ export interface Row {
   state?: string
   /** A worker's own words, set under the name in full. */
   quote?: string
+  /** What stands for the row on the map as well, in place of a dot. */
+  mark?: { text: string; tone: string }
+  /** Its name is a sentence, shown in full. */
+  whole?: boolean
   /** How big the place is beside the others listed, and how much of it is untended, both 0 to 1. */
   bar?: { size: number; part: number }
   target: Target
@@ -117,9 +123,16 @@ export interface SelectionContext {
   armed?: string
   /** The untended notes of the place `id` names; null where there are none. */
   untended?(id: string): { section: Section; worthTidying: boolean } | null
+  /** The questions tried or left open at the place `id` names. */
+  questions?(id: string): Section[]
+  /** Where agents go from the selection. */
+  ways?: readonly Section[]
   /** The note picked up, while it looks for a new home. */
   carrying?: { name: string; fits(id: string): boolean }
 }
+
+/** What the notes and their readers say of a place: its questions, and where agents go from it. */
+const placeSections = (id: string, ctx: SelectionContext): Section[] => [...(ctx.questions?.(id) ?? []), ...(ctx.ways ?? [])]
 
 const START: Action = { kind: 'start', label: 'Start here' }
 
@@ -392,7 +405,7 @@ function threadView(city: PlacedCity, atlas: AtlasLayout, ctx: SelectionContext)
   }
 
   const open = (c: PlacedCity): boolean => c.state !== 'closed' && threadKey(c) !== threadKey(city)
-  const sections: Section[] = []
+  const sections: Section[] = placeSections(city.id, ctx)
   const listed = new Set<string>()
   if (city.channel) {
     const peers = atlas.fibers.filter(c => open(c) && c.channel === city.channel).sort(byRank)
@@ -456,6 +469,7 @@ function regionView(region: PlacedRegion, atlas: AtlasLayout, ctx: SelectionCont
       rows: childRegions.map(districtRow),
     })
   }
+  sections.push(...placeSections(region.id, ctx))
   if (threads.length) {
     sections.push({
       title: 'Threads',
@@ -499,6 +513,7 @@ function districtView(area: PlacedArea, continent: PlacedContinent, atlas: Atlas
   const own = ownFiber(area.id, area.name, { kind: 'district', id: area.id }, atlas, ctx)
   const sections: Section[] = []
   if (threads.length) sections.push({ title: 'Threads', rows: threads.map(c => threadRow(c, ctx, [stateWord(c), hostOf(c)].filter(Boolean).join(' · '))) })
+  sections.push(...placeSections(area.id, ctx))
   if (fibers.length || rest > 0) {
     sections.push({
       title: 'Fibers',
@@ -540,6 +555,7 @@ function continentView(continent: PlacedContinent, atlas: AtlasLayout, ctx: Sele
   }
   const districts = [...continent.areas].sort((a, b) => b.mass - a.mass)
   if (districts.length) sections.push({ title: 'Countries', rows: districts.map(districtRow) })
+  sections.push(...placeSections(continent.id, ctx))
   const untended = ctx.untended?.(continent.id) ?? null
   if (untended) sections.push(untended.section)
   const own = ownFiber(continent.id, continent.name, { kind: 'continent', id: continent.id }, atlas, ctx)
@@ -596,7 +612,8 @@ export function plainFiberView(fiber: PlacedPlainFiber, atlas: AtlasLayout, ctx?
         : []),
       ...noteActions(fiber.id, fiber.name, ctx),
     ],
-    sections: [],
+    // Its text follows, so the ways from here are named on the map alone.
+    sections: ctx?.questions?.(fiber.id) ?? [],
   }
 }
 

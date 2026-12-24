@@ -108,7 +108,7 @@ function rowsOf<T>(items: readonly T[], shown: number, row: (item: T) => Row, on
 export function nowView(
   atlas: AtlasLayout,
   ctx: SelectionContext,
-  { visit, started, now }: { visit: Visit | null; started: readonly StartedWork[]; now: number },
+  { visit, started, now, found = [] }: { visit: Visit | null; started: readonly StartedWork[]; now: number; /** What the notes found since the visit. */ found?: readonly Section[] },
 ): SelectionView {
   const needs = needsYou(atlas.fibers)
   const running = atlas.fibers
@@ -146,6 +146,7 @@ export function nowView(
       ...rowsOf(running, RUNNING_SHOWN, c => threadRow(c, ctx, meta(place(c), hostOf(c), c.phase === 'waiting' ? 'quiet' : '', since(c.phaseSince))), 'thread'),
     })
   }
+  sections.push(...found)
   if (changes.length && visit) {
     sections.push({
       title: `Since you looked, ${relativeAge(visit.at, now)}`,

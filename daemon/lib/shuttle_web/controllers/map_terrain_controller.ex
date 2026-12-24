@@ -4,6 +4,8 @@ defmodule ShuttleWeb.MapTerrainController do
   (`Shuttle.MapTerrain`), without the titles and uids of its leaves.
   `GET /api/v1/map/names?under=<id>` answers with those, for one place or, with
   no `under`, for the whole map.
+  `GET /api/v1/map/findings` answers with the questions the notes tried or ask,
+  and what the latest conclude (`Shuttle.MapTerrain.Findings`).
   `GET /api/v1/map/citers?id=<fiber or directory>` — returns external citing
   fibers counted by the same lineage-excluding predicate.
   """
@@ -44,6 +46,18 @@ defmodule ShuttleWeb.MapTerrainController do
         conn
         |> put_status(:service_unavailable)
         |> json(%{error: "map_names_failed", reason: inspect(reason)})
+    end
+  end
+
+  def findings(conn, _params) do
+    case Shuttle.MapTerrain.findings() do
+      {:ok, body} ->
+        send_validated(conn, body)
+
+      {:error, reason} ->
+        conn
+        |> put_status(:service_unavailable)
+        |> json(%{error: "map_findings_failed", reason: inspect(reason)})
     end
   end
 

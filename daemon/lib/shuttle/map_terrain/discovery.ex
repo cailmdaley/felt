@@ -10,7 +10,7 @@ defmodule Shuttle.MapTerrain.Discovery do
   alias Shuttle.MapTerrain.Gitignore
 
   @ls_timeout_ms 30_000
-  @json_fields "id,uid,name,status,tempered,shuttle,role,seat,created_at,touched_at,modified_at,untended,horizon,tags,report_path,inputs,depends_on"
+  @json_fields "id,uid,name,status,tempered,shuttle,role,seat,created_at,touched_at,modified_at,untended,horizon,tags,report_path,inputs,depends_on,tried,asks,outcome"
   @max_nested_substore_depth 4
 
   def load_map_config do
