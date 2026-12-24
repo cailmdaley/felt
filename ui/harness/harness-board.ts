@@ -1617,7 +1617,9 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (url.includes('/api/v1/map/findings') || url.includes('/api/v1/map/steps')) {
     const bundle = mapFixture()
     const notes = bundle.areas.flatMap(a => (a.fiberItems ?? []).map(f => f.id))
-    if (url.includes('/steps')) return json({ from: '', to: notes.filter((_, i) => i % 9 === 0).slice(0, 24).map((id, i) => [id, 24 - i, 24 - i, 40, Math.floor(now / 604_800_000)]) })
+    const from = new URL(url, 'http://harness.local').searchParams.get('from') ?? ''
+    const outside = (id: string): boolean => !`${id}/`.startsWith(`${from}/`) && !from.startsWith(`${id}/`)
+    if (url.includes('/steps')) return json({ from, to: notes.filter((id, i) => i % 9 === 0 && outside(id)).slice(0, 24).map((id, i) => [id, 24 - i, 24 - i, 40, Math.floor(now / 604_800_000)]) })
     const tried = [['Widen the mask', 'no', 'The excess stays at 3 sigma.'], ['Refit the PSF', 'partly', 'Half of it goes.'], ['Drop the edge pixels', 'yes', 'It is consistent with zero.']]
     return json({
       questions: [{ text: 'What leaves the excess at large scales?', tried: tried.map(([what, answered, how], i) => ({ note: notes[i], what, answered, how, at: `2026-11-0${i + 1}` })), asks: [notes[3]] }],
