@@ -58,6 +58,29 @@ describe('framing', () => {
     )
   })
 
+  it('goes close to a mountain, however steep, with its summit in view', () => {
+    // Stepping by how full the view is swings from far too near to far too far here.
+    const steep: Heights = (x, z) => 3 * alps(x, z)
+    const near = fc.record({ x: num(-6, 6), z: num(-6, 6) })
+    const filled: number[] = []
+    fc.assert(
+      fc.property(place, fc.array(near, { minLength: 4, maxLength: 4 }), scene, (c, around, s0) => {
+        const s = { ...s0, heights: steep, way: { turn: s0.way!.turn, tilt: 0 } }
+        const places = around.map(d => ({ x: c.x + d.x, z: c.z + d.z, y: steep(c.x + d.x, c.z + d.z) }))
+        const v = fitPlaces(places, s)!
+        if (v.dist <= s.limits.minDist * 1.01) return
+        for (const at of places) expect(shown(v, at, s)).toBe(true)
+        const r = visibleRect(s.vp, s.insets)!
+        const ps = places.map(at => tableToScreen(v, s.vp, at, at.y)!)
+        const across = (k: 'x' | 'y') => Math.max(...ps.map(p => p[k])) - Math.min(...ps.map(p => p[k]))
+        filled.push(Math.max(across('x') / (r.x1 - r.x0), across('y') / (r.y1 - r.y0)))
+      }),
+      opts,
+    )
+    // Nine in ten fill more than half of the map.
+    expect(filled.sort((a, b) => a - b)[Math.floor(filled.length / 10)]).toBeGreaterThan(0.5)
+  })
+
   it('shows the whole world from inside the farthest zoom', () => {
     fc.assert(
       fc.property(scene, s => {

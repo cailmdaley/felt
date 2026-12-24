@@ -79,17 +79,27 @@ export function fitPlaces(points: readonly Place[], s: Scene): TableView | null 
   const r = visibleRect(s.vp, s.insets)
   if (!r || !points.length) return null
   const way = wayIn(s)
-  const rim = outermost(points, way.turn)
+  // A summit in the middle of the others can still be outermost on the screen. A long coast is flat.
+  const rim = points.length > 24 ? outermost(points, way.turn) : points
   const across = (k: 'x' | 'z'): number => Math.max(...rim.map(p => p[k])) - Math.min(...rim.map(p => p[k]))
   const mean = (k: 'x' | 'y' | 'z'): number => rim.reduce((a, p) => a + p[k], 0) / rim.length
   const p = middle(r)
   const at: Place = { x: mean('x'), y: mean('y'), z: mean('z') }
   let v: TableView = { ...way, x: at.x, z: at.z, y: at.y, dist: clamp(2.5 * Math.max(across('x'), across('z')), s.limits.minDist, s.limits.maxDist) }
+  // Close to steep land a step nearer can change the view far more than it should. The next
+  // try stays between the nearest view that holds all the points and the farthest that doesn't.
+  let near = 0
+  let far = Infinity
+  let best: TableView | null = null
+  const tryFrom = (dist: number): void => {
+    v = { ...v, dist: clamp(dist > near && dist < far ? dist : Math.sqrt(near * far), s.limits.minDist, s.limits.maxDist) }
+  }
   for (let i = 0; i < ROUNDS; i++) {
     v = under(v, at, p, s.vp, s.heights)
     const seen = rim.map(q => tableToScreen(v, s.vp, q, q.y))
     if (seen.some(q => !q)) {
-      v = { ...v, dist: Math.min(v.dist * 1.6, s.limits.maxDist) }
+      near = Math.max(near, v.dist)
+      tryFrom(v.dist * 1.6)
       continue
     }
     const xs = seen.map(q => q!.x)
@@ -97,12 +107,17 @@ export function fitPlaces(points: readonly Place[], s: Scene): TableView | null 
     const box = { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) }
     const fills = Math.max((box.x1 - box.x0) / (r.x1 - r.x0), (box.y1 - box.y0) / (r.y1 - r.y0)) * FIT_PAD
     const all = box.x0 >= r.x0 && box.x1 <= r.x1 && box.y0 >= r.y0 && box.y1 <= r.y1
-    if (all && (fills > 0.96 || i > ROUNDS / 2 || v.dist <= s.limits.minDist)) return v
+    if (all) {
+      if (fills > 0.96 || v.dist <= s.limits.minDist) return v
+      if (!best || v.dist < best.dist) best = v
+      far = Math.min(far, v.dist)
+    } else if (fills > 1) near = Math.max(near, v.dist)
     const g = screenToTable(v, s.vp, middle(box), at.y)
     ;[at.x, at.z] = [g.x, g.z]
-    // Bumpy land can send a tight fit back and forth: in the end it only steps back.
-    v = { ...v, dist: clamp(v.dist * (i > ROUNDS / 2 ? Math.max(fills, 1.04) : fills), s.limits.minDist, s.limits.maxDist) }
+    // A box that is only off centre needs a step aside, and in the end a step back.
+    tryFrom(v.dist * (all ? fills : Math.max(fills, i > ROUNDS / 2 ? 1.04 : 1)))
   }
+  if (best) return best
   return under(v, at, p, s.vp, s.heights)
 }
 
