@@ -152,14 +152,14 @@ export class Voice {
     }
   }
   set(values: VoiceUpdate): Promise<void> {
-    // Let a phone start select its recorder; every later control stays there.
-    return this.write('/api/v1/voice', values, values.source === 'phone' && values.enabled)
+    // Let a fresh start (desktop or phone) select its recorder; every control on a live or targeted recorder stays there.
+    return this.write('/api/v1/voice', values, Boolean(values.enabled && (values.source === 'phone' || !this.status?.enabled)))
   }
   /** Ask the recording to transcribe what it holds from while muted; the words reach the board as a document, never a worker. */
   recover(): Promise<void> { return this.write('/api/v1/voice/recover', {}) }
   private write(path: string, values: object, anyRecorder = false): Promise<void> {
     const task = this.writes.then(async () => {
-      const recorder = anyRecorder || !this.status?.enabled ? undefined : this.status.recorder ?? this.recorder
+      const recorder = anyRecorder ? undefined : this.status?.recorder ?? this.recorder
       const status = await this.post(path, { ...values, ...(recorder ? { recorder } : {}) })
       this.revision++
       this.status = status
