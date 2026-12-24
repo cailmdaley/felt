@@ -58,10 +58,22 @@ function world(terrain: unknown): Charted {
   throw new Error('The map has no land')
 }
 
+/** What a scene may weigh as JSON, in bytes: a phone gives a widget 64 KB to remember, its own notes among them. */
+const WEIGHT = 56_000
+const weight = (scene: Scene): number => new TextEncoder().encode(JSON.stringify(scene)).length
+
 /** The scene of a view, opening where `ask.at` says when there is such a place. */
 export async function scene(ask: Ask, read: Read): Promise<Scene> {
   const drawn = await draw(ask, read)
-  return ask.at && drawn.views[ask.at] ? { ...drawn, first: ask.at } : drawn
+  return fitted(ask.at && drawn.views[ask.at] ? { ...drawn, first: ask.at } : drawn)
+}
+
+/** `drawn` within its weight. The latest pages are left out first, and a tap that leads to one asks for it (`Ask.at`). */
+function fitted(drawn: Scene): Scene {
+  const page = (name: string): number => Number(/\d+$/.exec(name)?.[0] ?? 0), views = { ...drawn.views }
+  const spare = Object.keys(views).filter(name => name !== drawn.first).sort((a, b) => page(a) - page(b))
+  while (spare.length && weight({ ...drawn, views }) > WEIGHT) delete views[spare.pop()!]
+  return { ...drawn, views }
 }
 
 async function draw(ask: Ask, read: Read): Promise<Scene> {

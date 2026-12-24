@@ -12,7 +12,7 @@ scene({ view, size, at?, zone?, now? }, read): Promise<Scene>
 
 ## What a scene is
 
-`scene.ts` is the whole format: plain data that says what to draw, in order (`Op`: shapes, text, light, a picture in cells), and what lies under a finger (`Tap`: `to` another view of the scene or a place to ask for, or `open` a fiber in Rex, as `<uid>@<origin>`). Views that share a ground name it (`over`), so a page of a list costs only its rows. A phone keeps 64 KB, and `widgets.test.ts` holds every scene of the harness's Desk and map below 56,000 characters.
+`scene.ts` is the whole format: plain data that says what to draw, in order (`Op`: shapes, text, light, a picture in cells), and what lies under a finger (`Tap`: `to` another view of the scene or a place to ask for, or `open` a fiber in Rex, as `<uid>@<origin>`). Views that share a ground name it (`over`), so a page of a list costs only its rows. A phone keeps 64 KB, so `scene` holds what it sends to 56,000 bytes: the latest pages are left out first, and a tap that leads to one asks for it (`Ask.at`).
 
 | File | Draws | From |
 |---|---|---|

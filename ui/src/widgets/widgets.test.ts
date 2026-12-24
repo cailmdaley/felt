@@ -15,9 +15,10 @@ const terrain = wireTerrain(mapTerrainFixture())
 // The harness's workspace reads its address; the module itself runs with no page at all.
 vi.stubGlobal('location', { search: '' })
 
-/** The daemon, answering from the harness's busy Desk and its map. */
-function daemon(now: number) {
+/** The daemon, answering from the harness's busy Desk and its map. With `wordy` every post is there a dozen times, long and in Greek. */
+function daemon(now: number, wordy = false) {
   const example = workspaceExample(now), channels = addDeskFixtures(example, now), feed = servedFeed(example.feed, now), asked: string[] = []
+  if (wordy) channels.board = channels.board.flatMap(record => Array.from({ length: 12 }, (_, k) => ({ ...record, id: `${record.id}-${k}`, timestamp: record.timestamp - k, text: `${k}: ${'κδ, κγ and κκ agree within 5%. '.repeat(20)}` })))
   const read = async (path: string): Promise<unknown> => {
     asked.push(path)
     if (path.startsWith('/api/v1/fibers/composite')) return feed
@@ -30,6 +31,7 @@ function daemon(now: number) {
 }
 const drawn = (ask: Ask, now = NOW): Promise<Scene> => scene({ zone: 'UTC', now, ...ask }, daemon(now).read)
 const words = (view: View): string[] => view.draw.flatMap(op => op[0] === 'text' ? [op[9]] : op[0] === 'caps' ? [op[7]] : op[0] === 'runs' ? op[4].map(run => run[3]) : [])
+const bytes = (s: Scene): number => new TextEncoder().encode(JSON.stringify(s)).length
 const opened = (view: View): string[] => view.taps.flatMap(tap => tap.open ?? [])
 const at = (id: string): string => `${id}@${WORKSPACE_HOST}`
 
@@ -87,7 +89,7 @@ describe('every scene', () => {
     const { w, h } = FRAMES[size]
     for (const now of [NOW, NIGHT]) {
       const s = await drawn({ view, size }, now)
-      expect(JSON.stringify(s).length).toBeLessThan(56_000)
+      expect(bytes(s)).toBeLessThanOrEqual(56_000)
       expect(s.views[s.first]).toBeDefined()
       expect(s.size).toBe(size)
       for (const [name, { taps, over, draw }] of Object.entries(s.views)) {
@@ -104,6 +106,19 @@ describe('every scene', () => {
       }
     }
   })
+})
+
+it('a crowded scene leaves out its last pages to fit a phone, and draws one when a tap asks for it', async () => {
+  const { read } = daemon(NOW, true), ask = (at?: string): Promise<Scene> => scene({ view: 'posts', size: 'extraLarge', zone: 'UTC', now: NOW, at }, read)
+  const s = await ask(), named = Object.values(s.views).flatMap(view => view.taps.flatMap(tap => tap.to ?? [])), gone = [...new Set(named)].filter(name => !s.views[name])
+  expect(bytes(s)).toBeLessThanOrEqual(56_000)
+  expect(gone.length).toBeGreaterThan(0)
+  for (const name of gone) {
+    const far = await ask(name)
+    expect(far.first).toBe(name)
+    expect(opened(far.views[name]).length).toBeGreaterThan(0)
+    expect(bytes(far)).toBeLessThanOrEqual(56_000)
+  }
 })
 
 it('a still shows the sea and the land apart, and the night darker than the day', async () => {
