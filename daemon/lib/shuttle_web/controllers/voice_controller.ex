@@ -134,12 +134,18 @@ defmodule ShuttleWeb.VoiceController do
   end
 
   defp route(conn, params, action, path) do
-    case RecorderRouter.select_start(Map.delete(params, "prefer")) do
+    unaddressed? = params["recorder"] in [nil, ""]
+    fresh? = action == :update and unaddressed? and params["enabled"] == true
+
+    case RecorderRouter.select_start(Map.delete(params, "prefer"), fresh: fresh?) do
       {:ok, :local} ->
         result = local(action, params)
 
         case result do
           {:ok, body} ->
+            if action in [:update, :toggle] and body[:enabled] == false,
+              do: RecorderRouter.invalidate_listener()
+
             json(conn, Map.put(body, :recorder, Shuttle.Poller.own_host_id()))
 
           {:error, :not_found} ->
@@ -159,6 +165,13 @@ defmodule ShuttleWeb.VoiceController do
                 params |> Map.take(~w(date fiber since)) |> Map.put("recorder", remote.name)
               ),
             else: RecorderRouter.forward_control(remote, path, params)
+
+        if status >= 500 or
+             (action in [:update, :toggle] and body["enabled"] == false) or
+             (action == :show and unaddressed? and body["enabled"] != true and
+                RecorderRouter.local_desktop?()) do
+          RecorderRouter.invalidate_listener()
+        end
 
         conn |> put_status(status) |> json(body)
 

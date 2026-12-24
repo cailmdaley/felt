@@ -211,32 +211,36 @@ describe('live voice', () => {
     expect(fetcher).toHaveBeenCalledTimes(2)
     voice.dispose()
   })
-  it('does not pin an unavailable recorder, so a later poll rediscovers a capable host', async () => {
+  it('only pins an enabled recorder, so an off board discovers whichever host starts listening', async () => {
     vi.useFakeTimers()
     const urls: string[] = []
-    let found = false
+    let stage = 0
     vi.stubGlobal('fetch', vi.fn(async (url: string) => {
       urls.push(url)
-      return {
-        ok: true,
-        json: async () => found
-          ? status({ enabled: false, state: 'off', available: true, recorder: 'mac-host', sources: ['desktop', 'phone'] })
-          : status({ enabled: false, state: 'off', available: false, recorder: 'hub-host', sources: [] }),
-      }
+      const body = stage === 0
+        ? status({ enabled: false, state: 'off', available: false, recorder: 'hub-host', sources: [] })
+        : stage === 1
+          ? status({ enabled: false, state: 'off', available: true, recorder: 'hub-host', sources: ['desktop', 'phone'] })
+          : status({ enabled: true, state: 'listening', available: true, recorder: 'mac-host', sources: ['desktop', 'phone'] })
+      return { ok: true, json: async () => body }
     }))
     const voice = new Voice('')
     voice.mount(); await settle()
     expect(urls).toEqual(['/api/v1/voice'])
     expect(voice.status?.available).toBe(false)
 
-    found = true
+    stage = 1
     await vi.advanceTimersByTimeAsync(15_000); await settle()
     expect(urls).toEqual(['/api/v1/voice', '/api/v1/voice'])
-    expect(voice.status?.available).toBe(true)
+    expect(voice.status?.recorder).toBe('hub-host')
+
+    stage = 2
+    await vi.advanceTimersByTimeAsync(15_000); await settle()
+    expect(urls).toEqual(['/api/v1/voice', '/api/v1/voice', '/api/v1/voice'])
     expect(voice.status?.recorder).toBe('mac-host')
 
-    await vi.advanceTimersByTimeAsync(15_000); await settle()
-    expect(urls[2]).toBe('/api/v1/voice?recorder=mac-host')
+    await vi.advanceTimersByTimeAsync(2_000); await settle()
+    expect(urls[3]).toBe('/api/v1/voice?recorder=mac-host')
     voice.dispose()
   })
   it('uses idle cadence on errors', () => {

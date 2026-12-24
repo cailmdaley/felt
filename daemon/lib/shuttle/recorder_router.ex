@@ -64,36 +64,90 @@ defmodule Shuttle.RecorderRouter do
   end
 
   @doc """
-  The recorder for voice reads and controls. Non-phone requests record here,
-  even when the agent lives on another host; a host that cannot hear answers
-  from the first remote whose desktop can, so a session on any host sees and
-  drives the human's recorder.
+  The recorder for voice reads and controls. An addressed recorder stays
+  addressed, and a host that is already listening answers for itself. When this
+  host is off, it prefers any reachable remote that is already listening; if
+  none is, a desktop-capable host answers locally and a host without desktop
+  audio routes to the first desktop-capable remote.
   """
   def select_start(params, opts \\ []) do
     params = Map.delete(params, "origin")
 
-    if params["recorder"] in [nil, ""] and params["source"] != "phone" and
-         not Keyword.get_lazy(opts, :hears, fn -> Shuttle.Voice.snapshot().available end),
-       do: listener(opts),
-       else: select(params, opts)
+    cond do
+      params["recorder_forwarded"] == true and
+          params["recorder"] != Keyword.get(opts, :own_host_id, Poller.own_host_id()) ->
+        {:error, "forwarded recorder request does not name this host"}
+
+      params["recorder"] not in [nil, ""] ->
+        addressed(params["recorder"], opts)
+
+      params["source"] == "phone" ->
+        desktop(opts)
+
+      local_active?(opts) ->
+        {:ok, :local}
+
+      true ->
+        listener(opts)
+    end
+  end
+
+  @doc "Drop the cached listener choice so the next unaddressed read or start probes fresh."
+  def invalidate_listener do
+    Shuttle.RuntimeCache.delete({__MODULE__, :listener})
+    :ok
   end
 
   # Bands poll every 150 ms to 5 s and a probe waits on the slowest remote,
-  # so a found recorder holds for 30 s while a miss retries sooner.
-  @listener_ms 30_000
+  # so a found remote recorder holds for 15 s while a local/miss retries sooner.
+  @listener_ms 15_000
   @listener_miss_ms 5_000
 
   defp listener(opts) do
     key = {__MODULE__, :listener}
 
-    case Shuttle.RuntimeCache.peek(key) do
-      {:ok, value} ->
-        value
+    if Keyword.get(opts, :fresh, false) do
+      probe_and_cache(key, opts)
+    else
+      case Shuttle.RuntimeCache.peek(key) do
+        {:ok, value} -> value
+        :miss -> probe_and_cache(key, opts)
+      end
+    end
+  end
 
-      :miss ->
-        value = desktop(opts)
-        ttl = if match?({:ok, {:remote, _}}, value), do: @listener_ms, else: @listener_miss_ms
-        Shuttle.RuntimeCache.put(key, value, ttl)
+  defp probe_and_cache(key, opts) do
+    value = pick_listener(opts)
+    ttl = if match?({:ok, {:remote, _}}, value), do: @listener_ms, else: @listener_miss_ms
+    Shuttle.RuntimeCache.put(key, value, ttl)
+  end
+
+  defp pick_listener(opts) do
+    remotes = answers(opts, &("/api/v1/voice?recorder=" <> URI.encode_www_form(&1.name)))
+
+    cond do
+      remote =
+          Enum.find_value(remotes, fn
+            {remote, %{"enabled" => true}} -> remote
+            _ -> nil
+          end) ->
+        {:ok, {:remote, remote}}
+
+      local_desktop?(opts) ->
+        {:ok, :local}
+
+      remote =
+          Enum.find_value(remotes, fn
+            {remote, %{"available" => true, "sources" => sources}} when is_list(sources) ->
+              if "desktop" in sources, do: remote
+
+            _ ->
+              nil
+          end) ->
+        {:ok, {:remote, remote}}
+
+      true ->
+        {:ok, :local}
     end
   end
 
@@ -126,7 +180,8 @@ defmodule Shuttle.RecorderRouter do
     end
   end
 
-  defp local_desktop?(opts) do
+  @doc false
+  def local_desktop?(opts \\ []) do
     case Keyword.fetch(opts, :local_desktop) do
       {:ok, value} ->
         value == true
@@ -135,6 +190,20 @@ defmodule Shuttle.RecorderRouter do
         try do
           snapshot = Shuttle.Voice.snapshot()
           snapshot[:available] == true and "desktop" in (snapshot[:sources] || [])
+        catch
+          :exit, _ -> false
+        end
+    end
+  end
+
+  defp local_active?(opts) do
+    case Keyword.fetch(opts, :local_active) do
+      {:ok, value} ->
+        value == true
+
+      :error ->
+        try do
+          Shuttle.Voice.snapshot()[:enabled] == true
         catch
           :exit, _ -> false
         end

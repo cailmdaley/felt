@@ -371,9 +371,9 @@ defmodule Shuttle.RexFocus do
       nil
     else
       targets =
-        for {sid, %{"windows" => windows}} <- views_by_session,
+        for {sid, %{"windows" => windows} = view} <- views_by_session,
             is_binary(sid) and is_list(windows),
-            %{"layers" => layers} <- windows,
+            %{"layers" => layers} <- active_windows(view, windows),
             is_list(layers),
             %{"blocks" => blocks} <- layers,
             is_list(blocks),
@@ -391,6 +391,16 @@ defmodule Shuttle.RexFocus do
   end
 
   def resolve_owned_target(_, _, _, _), do: nil
+
+  defp active_windows(%{"active_window_id" => wid}, windows)
+       when is_binary(wid) and wid != "" do
+    case Enum.filter(windows, &(&1["window_id"] == wid)) do
+      [_ | _] = active -> active
+      [] -> windows
+    end
+  end
+
+  defp active_windows(_view, windows), do: windows
 
   defp initial_phone_target(doc, fibers), do: initial_owner_target(doc, fibers, &Phone.clients/1)
 

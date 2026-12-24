@@ -100,7 +100,7 @@ export class Voice {
   constructor(base: string) { this.base = base; this.stream = boardStream(base) }
   subscribe(fn: () => void): () => void { this.listeners.add(fn); return () => this.listeners.delete(fn) }
   private notify(): void {
-    if (this.status) this.recorder = this.status.available ? (this.status.recorder ?? this.recorder) : undefined
+    if (this.status) this.recorder = this.status.enabled ? (this.status.recorder ?? this.recorder) : undefined
     if (this.mounted) this.stream.follow(this.recorder)
     this.listeners.forEach(fn => fn())
   }
@@ -159,7 +159,7 @@ export class Voice {
   recover(): Promise<void> { return this.write('/api/v1/voice/recover', {}) }
   private write(path: string, values: object, anyRecorder = false): Promise<void> {
     const task = this.writes.then(async () => {
-      const recorder = anyRecorder ? undefined : this.status?.recorder ?? this.recorder
+      const recorder = anyRecorder || !this.status?.enabled ? undefined : this.status.recorder ?? this.recorder
       const status = await this.post(path, { ...values, ...(recorder ? { recorder } : {}) })
       this.revision++
       this.status = status

@@ -1134,7 +1134,38 @@ defmodule Shuttle.RexFocusTest do
 
     assert nil == RexFocus.resolve_owned_target([app], desk_views, doc, all_fibers)
 
-    # Ambiguous multi-fiber ownership returns nil.
+    # Active window wins over stale block ownership on inactive tabs in the same session.
+    multi_tab_doc =
+      put_in(doc, ["bindings", "worker-a2"], %{
+        "session_id" => "session:a",
+        "window_id" => "window:a2",
+        "block_id" => "block:a2-chat",
+        "fiber" => "other/work",
+        "family" => "project/task"
+      })
+
+    multi_tab_views = %{
+      "session:a" => %{
+        "active_window_id" => "window:a2",
+        "windows" => [
+          %{
+            "window_id" => "window:a",
+            "layers" => [%{"blocks" => [%{"block_id" => "block:a-chat", "owner" => "client:ios"}]}]
+          },
+          %{
+            "window_id" => "window:a2",
+            "layers" => [
+              %{"blocks" => [%{"block_id" => "block:a2-chat", "owner" => "client:ios"}]}
+            ]
+          }
+        ]
+      }
+    }
+
+    assert %{"fiber_id" => "other/work", "origin" => "test-host", "name" => "Work"} =
+             RexFocus.resolve_owned_target([app], multi_tab_views, multi_tab_doc, all_fibers)
+
+    # Ambiguous multi-fiber ownership across sessions returns nil.
     ambiguous_views = %{
       "session:a" => view_with.([%{"block_id" => "block:a-chat", "owner" => "client:ios"}]),
       "session:b" => view_with.([%{"block_id" => "block:b-chat", "owner" => "client:ios"}])

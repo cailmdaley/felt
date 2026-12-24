@@ -37,8 +37,8 @@ defmodule Shuttle.RecorderRouterTest do
     :ok
   end
 
-  defp capability(sources, available \\ true),
-    do: {:ok, Jason.encode!(%{available: available, sources: sources})}
+  defp capability(sources, available \\ true, enabled \\ false),
+    do: {:ok, Jason.encode!(%{available: available, sources: sources, enabled: enabled})}
 
   defp probes do
     %{
@@ -51,9 +51,12 @@ defmodule Shuttle.RecorderRouterTest do
     }
   end
 
-  test "desktop defaults local, phone chooses a capable recorder, and an address always wins" do
+  test "active local answers immediately, phone chooses a capable recorder, and an address always wins" do
     RecorderClient.set(probes())
-    assert {:ok, :local} = RecorderRouter.select_start(%{"origin" => "agent-host"}, hears: true)
+
+    assert {:ok, :local} =
+             RecorderRouter.select_start(%{"origin" => "agent-host"}, local_active: true)
+
     assert RecorderClient.calls() == []
 
     assert {:ok, {:remote, %Remote{name: "mac-recorder"}}} =
@@ -71,6 +74,33 @@ defmodule Shuttle.RecorderRouterTest do
              RecorderRouter.select_start(%{"recorder" => "linux-recorder", "source" => "phone"})
 
     assert RecorderClient.calls() == []
+  end
+
+  test "an off desktop host prefers an already-listening remote and stays local when none listens" do
+    RecorderClient.set(probes())
+
+    assert {:ok, :local} =
+             RecorderRouter.select_start(%{}, local_active: false, local_desktop: true, fresh: true)
+
+    assert Enum.count(RecorderClient.calls()) == 3
+
+    RecorderClient.set(
+      Map.put(
+        probes(),
+        {:get, "http://mac-recorder.example/api/v1/voice?recorder=mac-recorder"},
+        capability(~w(desktop phone), true, true)
+      )
+    )
+
+    assert {:ok, {:remote, %Remote{name: "mac-recorder"}}} =
+             RecorderRouter.select_start(%{}, local_active: false, local_desktop: true, fresh: true)
+  end
+
+  test "a phone-only host without desktop audio routes unaddressed requests to a desktop remote" do
+    RecorderClient.set(probes())
+
+    assert {:ok, {:remote, %Remote{name: "mac-recorder"}}} =
+             RecorderRouter.select_start(%{}, local_active: false, local_desktop: false, fresh: true)
   end
 
   test "phone enabling forwards source, pin and flags in one non-replayable request" do
@@ -195,9 +225,65 @@ defmodule Shuttle.RecorderRouterTest do
              Enum.filter(calls, &match?({:post, _, _, _}, &1))
   end
 
-  test "a host that cannot hear and finds no desktop recorder answers for itself" do
+  @tag :tmp_dir
+  test "a phone-only host and an off desktop host forward to an active or desktop remote and invalidate on stop",
+       %{tmp_dir: root} do
+    Env.put_env("SHUTTLE_VOICE_FILE", Path.join(root, "voice.json"))
+    Env.put_env("SHUTTLE_DATA_DIR", root)
+    Env.put_app_env(:hark_dir, Path.join(root, "hark"))
+    observed = %{available: true, sources: ~w(desktop phone), capture: nil}
+
+    Env.start_scoped!(
+      {Shuttle.Voice,
+       name: Module.concat(__MODULE__, "D#{System.unique_integer([:positive])}"),
+       poll_ms: 60_000,
+       reconcile: fn _enabled, _opts -> {:ok, observed} end,
+       relay: fn _, _ -> :ok end,
+       monitor: fn _ -> %{pending: nil, last: nil} end}
+    )
+
+    {:ok, _} = Shuttle.Voice.update(%{})
+    url = "http://mac-recorder.example/api/v1/voice"
+
+    active_probes =
+      Map.put(
+        probes(),
+        {:get, url <> "?recorder=mac-recorder"},
+        capability(~w(desktop phone), true, true)
+      )
+
+    RecorderClient.set(
+      active_probes
+      |> Map.put(
+        {:get_file, url <> "?recorder=mac-recorder"},
+        {:ok, 200, "application/json",
+         ~s({"available":true,"enabled":true,"mode":"following","destination":{"fiber_id":"card"}})}
+      )
+      |> Map.put({:post, url}, {:ok, 200, ~s({"available":true,"enabled":false,"mode":"off"})})
+    )
+
+    assert %{
+             "recorder" => "mac-recorder",
+             "enabled" => true,
+             "destination" => %{"fiber_id" => "card"}
+           } = api_conn() |> get("/api/v1/voice") |> json_response(200)
+
+    # Stopping the remote invalidates the cached listener so the next read checks fresh.
+    assert %{"recorder" => "mac-recorder", "enabled" => false} =
+             api_conn() |> post("/api/v1/voice", ~s({"enabled":false})) |> json_response(200)
+
+    RecorderClient.set(probes())
+
+    assert %{"enabled" => false, "sources" => ["desktop", "phone"]} =
+             api_conn() |> get("/api/v1/voice") |> json_response(200)
+
+    # Without an active remote, the local desktop host answers for itself.
+    assert Enum.count(RecorderClient.calls(), &match?({:get, _, _, _}, &1)) == 3
+  end
+
+  test "a host without desktop audio and no desktop remote answers for itself" do
     RecorderClient.set(%{})
-    assert {:ok, :local} = RecorderRouter.select_start(%{}, hears: false)
+    assert {:ok, :local} = RecorderRouter.select_start(%{}, local_active: false, local_desktop: false)
     calls = RecorderClient.calls()
     assert Enum.count(calls) == 3
     assert Enum.all?(calls, fn {:get, _, _, timeout} -> timeout >= 2_500 end)
