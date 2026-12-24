@@ -2362,7 +2362,8 @@ export class MapPage {
       rect.x0 >= bounds.x0 + 4 && rect.x1 <= bounds.x1 - 4 && rect.y0 >= bounds.y0 + 4 && rect.y1 <= bounds.y1 - 4
 
     this.landscape?.aim(this.view, vp)
-    occupied.push(...this.wayMarks.place(this.view, vp, bounds, at => this.landscape?.hidden(at) ?? false))
+    const placeMarks = (): void => this.wayMarks.place(this.view, vp, bounds, occupied, at => this.landscape?.hidden(at) ?? false)
+    if (!this.wayMarks.yielding) placeMarks()
     const upp = this.upp()
     for (const { l, sel, want, far } of order) {
       if (!want) continue
@@ -2666,6 +2667,7 @@ export class MapPage {
         slot.entry.plain = undefined
       }
     }
+    if (this.wayMarks.yielding) placeMarks()
   }
 
   /** The plain notes on screen whose homes are seen no smaller than at `most` world units per px. */

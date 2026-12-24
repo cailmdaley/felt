@@ -700,7 +700,7 @@ html.map-page body {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  line-height: 38px;
+  align-content: center;
 }
 
 .pg-map .rd-actions .rd-btn {

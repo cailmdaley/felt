@@ -52,9 +52,13 @@ export class WayMarks {
     this.el.replaceChildren(...this.marks.map(m => m.el))
   }
 
-  /** Put every mark where its way ends; answers with the room they take. */
-  place(view: TableView, vp: Viewport, bounds: Rect, hidden: (at: Place) => boolean): Rect[] {
-    const taken: Rect[] = []
+  /** Whether these are signposts, which give way to the names on the map; numbers come before them. */
+  get yielding(): boolean {
+    return this.marks[0]?.mark.tone === 'way'
+  }
+
+  /** Put every mark where its way ends, clear of the room that is `taken`, to which theirs is added. */
+  place(view: TableView, vp: Viewport, bounds: Rect, taken: Rect[], hidden: (at: Place) => boolean): void {
     for (const m of this.marks) {
       m.w ||= m.el.offsetWidth
       m.h ||= m.el.offsetHeight
@@ -69,17 +73,15 @@ export class WayMarks {
       m.rect = hidden(m.mark.at) ? null : free(boxAt(m.mark.at))
       if (!m.rect && m.mark.route?.length && boxAt(m.mark.route[0])) {
         // As far along as the way can be followed from its start; ways that leave together stack their signs.
+        // One whose end is in view has a name standing there, or another sign.
         const gone = m.mark.route.findIndex(at => !boxAt(at))
-        const last = m.mark.route.slice(0, gone < 0 ? undefined : gone)
-        const post = last.at(-1)
-        if (post && last.length > 1) for (const n of [0, 1, -1, 2, -2, 3, -3]) if ((m.rect ??= free(boxAt(post, n * (m.h + 2))))) break
+        if (gone > 1) for (const n of [0, 1, -1, 2, -2, 3, -3]) if ((m.rect ??= free(boxAt(m.mark.route[gone - 1], n * (m.h + 2))))) break
       }
       m.el.style.visibility = m.rect ? 'visible' : 'hidden'
       if (!m.rect) continue
       taken.push(m.rect)
       m.el.style.transform = `translate(${m.rect.x0.toFixed(1)}px, ${m.rect.y0.toFixed(1)}px)`
     }
-    return taken
   }
 
   /** The mark under a finger or a mouse. */

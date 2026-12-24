@@ -5,7 +5,7 @@
 // The daemon gathers it from the notes themselves (`felt tried`, `felt asks`)
 // and from the notes each session opened.
 
-import { relativeAge } from '../sdk/civilDay.js'
+import { formatCivilDay, isoDayLocal, relativeAge } from '../sdk/civilDay.js'
 import { plural, regionChain, threadKey, type Row, type Section, type SelectionView, type Target } from './selection.js'
 import type { AtlasLayout, PlacedCity, PlacedPlainFiber, PlacedRegion } from './types.js'
 import type { Look } from './ways.js'
@@ -160,12 +160,8 @@ export function climbOf(t: Attempt, i: number, picked?: string): { share: number
   }
 }
 
-const day = (at: string | undefined, now: number): string => {
-  const ms = at ? Date.parse(`${at}T12:00`) : NaN
-  if (!Number.isFinite(ms)) return ''
-  const year = new Date(ms).getFullYear() === new Date(now).getFullYear() ? {} : { year: 'numeric' as const }
-  return new Date(ms).toLocaleDateString('en-US', { month: 'short', day: 'numeric', ...year })
-}
+const day = (at: string | undefined, now: number): string =>
+  formatCivilDay(at, { month: 'short', day: 'numeric', ...(at?.slice(0, 4) === isoDayLocal(now).slice(0, 4) ? {} : { year: 'numeric' }) }) ?? ''
 
 /** A question with all that was tried on it: what answered it first, and the latest first among those. */
 export function questionView(q: Question, homes: Homes, now: number): SelectionView {
