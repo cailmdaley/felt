@@ -27,10 +27,10 @@
     "wrapper": "pi"
   },
   "expect": {
-    "launch": "FIXTURE_TOKEN='it'\\''s here' pi --provider 'github-copilot' --model 'gpt-luna:max' 'Fiber: demo/task\nIt'\\''s your turn.'",
-    "launch_headless": "FIXTURE_TOKEN='it'\\''s here' pi --provider 'github-copilot' --model 'gpt-luna:max' 'Fiber: demo/task\nIt'\\''s your turn.'",
-    "resume": "FIXTURE_TOKEN='it'\\''s here' pi --provider 'github-copilot' --model 'gpt-luna:max' --session '0a1b2c3d-1111-4222-8333-444455556666' 'Fiber: demo/task\nIt'\\''s your turn.'",
-    "resume_quiet": "FIXTURE_TOKEN='it'\\''s here' pi --provider 'github-copilot' --model 'gpt-luna:max' --session '0a1b2c3d-1111-4222-8333-444455556666'"
+    "launch": "FIXTURE_TOKEN='it'\\''s here' pi --approve --provider 'github-copilot' --model 'gpt-luna:max' 'Fiber: demo/task\nIt'\\''s your turn.'",
+    "launch_headless": "FIXTURE_TOKEN='it'\\''s here' pi --approve --provider 'github-copilot' --model 'gpt-luna:max' 'Fiber: demo/task\nIt'\\''s your turn.'",
+    "resume": "FIXTURE_TOKEN='it'\\''s here' pi --approve --provider 'github-copilot' --model 'gpt-luna:max' --session '0a1b2c3d-1111-4222-8333-444455556666' 'Fiber: demo/task\nIt'\\''s your turn.'",
+    "resume_quiet": "FIXTURE_TOKEN='it'\\''s here' pi --approve --provider 'github-copilot' --model 'gpt-luna:max' --session '0a1b2c3d-1111-4222-8333-444455556666'"
   },
   "prompt": "Fiber: demo/task\nIt's your turn.",
   "session": "0a1b2c3d-1111-4222-8333-444455556666",
