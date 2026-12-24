@@ -56,7 +56,7 @@ import { MapHud, lensKey } from '../map/MapHud.js'
 import { pickAt, regionAt, type CityPoint, type PlacedLabel, type RegionLookup } from '../map/pick.js'
 import { SelectionSurface } from '../map/SelectionSurface.js'
 import { flightBetween, type Flight } from '../map/phone/arc.js'
-import { edgeBeacons } from '../map/phone/beacons.js'
+import { BEACON_INSET, edgeBeacons, type Beacon } from '../map/phone/beacons.js'
 import { Compass } from '../map/Compass.js'
 import { PhoneDock, type WalkState } from '../map/phone/PhoneDock.js'
 import { Walk, type Stop } from '../map/phone/walk.js'
@@ -677,13 +677,14 @@ export class MapPage {
     )
   }
 
-  private syncBeaconMarkers(): void {
+  /** The markers on the map's edge for the threads that ask and lie beyond it. */
+  private beacons(): Beacon[] {
     const r = this.visibleRect()
     // Markers stay clear of the Next tab over a sheet, and beside a panel of the compass and the tab above it.
     const next = this.dock.next.hidden ? 0 : NEXT_PX
     const open = r && { ...r, y1: r.y1 - (this.coarse ? next : 0) }
     const taken = this.coarse || !r ? null : { ...this.rose, y0: this.rose.y0 - next, x1: r.x1, y1: r.y1 }
-    this.dock.setBeacons(open && !this.searchOpen ? edgeBeacons(this.stops('ask'), this.view, this.vp(), open, taken) : [])
+    return open && !this.searchOpen ? edgeBeacons(this.stops('ask'), this.view, this.vp(), open, taken) : []
   }
 
   private readonly names = new NoteNames(
@@ -1195,7 +1196,7 @@ export class MapPage {
   private lights(): Light[] {
     const kinds: Partial<Record<PlacedCity['state'], LightKind>> = { working: 'working', ask: 'ask', review: 'review' }
     const pinned = this.pinned ? this.selectionKey(this.pinned) : ''
-    const stars = this.newlyFound().map((f): Light => ({ ...this.whereIs(f.note), kind: 'review', size: 2.4 }))
+    const stars = this.newlyFound().map((f): Light => ({ ...this.whereIs(f.note), kind: 'found', size: 2.4 }))
     return stars.concat((this.atlas?.fibers ?? []).flatMap((f): Light[] => {
       const kind = kinds[f.state]
       if (!kind) return []
@@ -2667,7 +2668,10 @@ export class MapPage {
         slot.entry.plain = undefined
       }
     }
-    if (this.wayMarks.yielding) placeMarks()
+    if (this.wayMarks.yielding) {
+      occupied.push(...this.beacons().map(({ p: { x, y } }) => ({ x0: x - BEACON_INSET, x1: x + BEACON_INSET, y0: y - BEACON_INSET, y1: y + BEACON_INSET })))
+      placeMarks()
+    }
   }
 
   /** The plain notes on screen whose homes are seen no smaller than at `most` world units per px. */
@@ -4335,7 +4339,7 @@ export class MapPage {
     if (labelsKey !== this.labelsKey) {
       this.labelsKey = labelsKey
       this.positionLabels()
-      this.syncBeaconMarkers()
+      this.dock.setBeacons(this.beacons())
     }
     const wait = this.landscape!.frame(now, this.view, moving)
     return stirring || moving ? 0 : wait

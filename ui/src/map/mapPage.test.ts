@@ -695,6 +695,7 @@ describe('MapPage', () => {
     const row = (words: string) => [...page.el.querySelectorAll<HTMLElement>('.map-surface .rd-row')].find(r => r.textContent!.includes(words))
     ;(p.openNow as () => void).call(page)
     await vi.waitFor(() => expect(row('The mask is wide enough.')).toBeTruthy())
+    expect((p.lights as () => Array<{ kind: string }>).call(page).filter(l => l.kind === 'found')).toHaveLength(1)
     ;(p.goTarget as (t: object) => void).call(page, { kind: 'question', id: text })
     expect(page.el.querySelector('.map-surface .rd-title')!.textContent).toBe(text)
     expect(titles()).toStrictEqual(['Answered it', 'Did not answer it'])

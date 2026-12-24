@@ -361,7 +361,7 @@ void main(){ vec2 q=vUV*2.-1.; vec3 d=normalize(uRx*q.x+uRy*q.y+uRz); vec3 c=mix
     vec2 g=d.xz/(1.+d.y)*190.; vec2 id=floor(g); float r=h21(id); vec2 f=fract(g)-.5-(vec2(h21(id+7.),h21(id+3.))-.5)*.6; c+=uNight*step(.955,r)*smoothstep(.13,.0,length(f))*(r-.95)*26.*(1.-k)*smoothstep(.0,.2,d.y); }
   o=vec4(c,1.); }`
 
-/** Threads that are lit. Ember: running. Beam: needs you. Star: waiting for review. */
+/** Threads that are lit. Ember: running. Beam: needs you. Star: waiting for review. Gold star: newly found. */
 export const LIGHT_VS =
   COMMON +
   `
@@ -372,7 +372,7 @@ void main(){ vec2 q=vec2(gl_VertexID&1,(gl_VertexID>>1)&1)*2.-1.; vec3 b=aP.xyz+
   vec3 p; bool beam=aK.x==1.&&gl_InstanceID>=0&&aK.y<0.;
   if(beam){ float w=clamp(.55,px*13.,px*42.), t=max(13.,px*230.); vec3 s=normalize(cross(vec3(0.,1.,0.),uEye-b)); p=b+s*q.x*w+vec3(0.,(q.y*.5+.5)*t,0.); }
   // never so large on screen that it hides the building it marks
-  else { float r=clamp(abs(aK.y),px*(aK.x==1.?30.:aK.x==0.?19.:15.),px*(aK.x==1.?64.:48.)); p=b+uRight*q.x*r+uUp*q.y*r+normalize(uEye-b)*min(r*.6,d*.3); }
+  else { float r=clamp(abs(aK.y),px*(aK.x==1.?30.:aK.x==4.?26.:aK.x==0.?19.:15.),px*(aK.x==1.?64.:48.)); p=b+uRight*q.x*r+uUp*q.y*r+normalize(uEye-b)*min(r*.6,d*.3); }
   vQ=q; vK=vec4(beam?3.:aK.x,aP.w,aK.z,aK.w); vF=d; gl_Position=uVP*vec4(p,1.); }`
 export const LIGHT_FS =
   COMMON +
@@ -383,6 +383,7 @@ void main(){ float r=length(vQ); vec3 c; float a; float day=mix(.62,1.,uNight)*m
   else { if(r>1.) discard; float core=exp(-r*r*60.), halo=exp(-r*r*7.)*(1.-r*r);
     if(vK.x==0.){ float b=.72+.28*sin(uTime*2.3+vK.y*40.)*sin(uTime*1.3+vK.y*17.); a=core*2.6+halo*.55*b; c=mix(vec3(1.,.42,.08),vec3(1.,.82,.45),core); }
     else if(vK.x==1.){ float w=fract(uTime*.33+vK.y), ring=exp(-pow((r-w)*22.,2.))*(1.-w)*.9; a=core*3.4+halo*.7+ring; c=mix(vec3(1.,.24,.36),vec3(1.,.80,.74),core); }
+    else if(vK.x==4.){ float ray=exp(-abs(vQ.x)*20.)*exp(-abs(vQ.y)*3.)+exp(-abs(vQ.y)*20.)*exp(-abs(vQ.x)*3.); a=core*3.+halo*.5+ray*1.5*(1.-r); c=mix(vec3(1.,.62,.10),vec3(1.,.90,.55),core); }
     else { float ray=exp(-abs(vQ.x)*26.)*exp(-abs(vQ.y)*4.)+exp(-abs(vQ.y)*26.)*exp(-abs(vQ.x)*4.); a=core*2.+halo*.28+ray*.42*(1.-r); c=mix(vec3(.50,.72,1.),vec3(.95,.98,1.),core); }
     if(vK.w>.5) a+=exp(-pow((r-.82)*26.,2.))*1.4; }
   o=vec4(c*a*vK.z*day*1.5,0.); }`

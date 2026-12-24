@@ -45,7 +45,7 @@ export interface Eye {
   y?: number
 }
 
-export type LightKind = 'working' | 'ask' | 'review'
+export type LightKind = 'working' | 'ask' | 'review' | 'found'
 export interface Light {
   x: number
   z: number
@@ -178,8 +178,8 @@ function borderOf({ x0, z0, size }: Land, own: Ground2[], others: Ground2[], cel
   }
   return o
 }
-const KIND: Record<LightKind, number> = { working: 0, ask: 1, review: 2 }
-const FIRELIGHT: Record<LightKind, Vec3> = { working: [1, 0.46, 0.12], ask: [1, 0.16, 0.22], review: [0.28, 0.42, 0.75] }
+const KIND: Record<LightKind, number> = { working: 0, ask: 1, review: 2, found: 4 }
+const FIRELIGHT: Record<LightKind, Vec3> = { working: [1, 0.46, 0.12], ask: [1, 0.16, 0.22], review: [0.28, 0.42, 0.75], found: [0.9, 0.62, 0.18] }
 
 export class Engine {
   readonly gl: Gl

@@ -327,7 +327,7 @@ export class Landscape {
   /** Whether the light of a thread at work, or of one that asks, shows: those breathe. */
   private lit(view: TableView): boolean {
     return this.lights.some(l => {
-      if (l.kind === 'review') return false
+      if (l.kind === 'review' || l.kind === 'found') return false
       const p = tableToScreen(view, this.vp, l, l.y ?? 0)
       return !!p && p.x > 0 && p.y > 0 && p.x < this.vp.w && p.y < this.vp.h
     })

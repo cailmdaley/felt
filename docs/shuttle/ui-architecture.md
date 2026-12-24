@@ -203,7 +203,7 @@ On the Fleet Map, picking a place draws the ways agents take from it, each with
 a signpost, and lists the questions its notes tried or leave open. A question
 opens on a mountain near the village that tried it most: one numbered way up for
 each attempt, gold to the summit where it answered the question, rust where it
-gave out. With Now open, what was found since the last visit shines as a star.
+gave out. With Now open, what was found since the last visit shines as a gold star.
 All of it comes from the notes (`felt tried`, `felt asks`) and from which notes
 sessions opened. It is fetched when a place is picked, Now or search opened, and
 worked out a few milliseconds at a time (`ui/src/map/findings.ts`, `ways.ts`,
