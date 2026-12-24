@@ -130,7 +130,11 @@ defmodule Shuttle.Poller.Migration do
              entry["direction"],
              state.runner
            ),
-         {:ok, _, _, _} <- Poller.persist_context_receiver(state, old, nil),
+         # The conversation lives on at its new fiber, so the vacated one keeps a
+         # worker identity without a conversation: with none, its unread lines
+         # would be carried to the vacated fiber's next worker.
+         {:ok, _, _, _} <-
+           Poller.persist_context_receiver(state, old, Map.put(old, :session_uuid, nil)),
          {:ok, epoch, harness, address} <- Poller.persist_context_receiver(state, new, new),
          :ok <- rebind_migration_watcher(new),
          :ok <-

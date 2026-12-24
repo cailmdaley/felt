@@ -174,6 +174,7 @@ Each line the human typed that they show queued, with no model reply since it wa
 Handoff, close, rest, a crash and a daemon that was down for any of them all pass through that transition.
 The id is a hash of the session, the time and the text, so a transition repeated after a death carries nothing twice; lines older than the 14-day retention are left out.
 Lines no person typed (`messaging.MachinePrompt`: task notifications, subagent hand-backs, anything headed `[from …]`) are not carried.
+`shuttle migrate` carries nothing: the conversation goes on at its new fiber and reads the line there.
 A line the daemon typed for the human, from the board, is carried like any other: its record says it was typed, and the transcript says it was not read.
 
 `shuttle close` and `shuttle rest` start no successor, so a worker leaving its own fiber by either is refused while such a line exists, and the refusal prints the line.
@@ -184,7 +185,7 @@ A handoff is not refused, since its successor starts at once.
 | Harness | What shows an unread line |
 |---|---|
 | Claude Code | A `queue-operation` `enqueue` in the transcript and no assistant row after its `remove` or `dequeue`. Typing during a command moves the command to the background and absorbs the line within seconds, so a session that ends there has the line in its transcript and never answered it. A message with an image or from Remote Control is recorded without its text; the entry then says only that something was queued |
-| Antigravity | A line in `history.jsonl`, written on submit, that no `USER_INPUT` step of the conversation contains, or none that a `PLANNER_RESPONSE` follows. agy's slash commands are ignored |
+| Antigravity | A line in `history.jsonl`, written on submit, that no `USER_INPUT` step of the conversation contains, or none that a `PLANNER_RESPONSE` follows. agy's slash commands are ignored, and a line over 8 KiB is recorded cut, which the entry says |
 | Codex, Pi | Nothing: the transcript gets a line only when a turn takes it, so an unread one is lost |
 
 ### Voice and pulses

@@ -555,6 +555,17 @@ defmodule Shuttle.MigrationTest do
        %{poller: poller} do
     old = Poller.worker_status(poller, "source")
 
+    # A line typed during the migrate, which the conversation reads at "dest".
+    File.write!(
+      Shuttle.Test.TranscriptHelpers.write_transcript("native-session"),
+      Jason.encode!(%{
+        type: "queue-operation",
+        operation: "enqueue",
+        timestamp: DateTime.to_iso8601(DateTime.utc_now()),
+        content: "one more thing"
+      }) <> "\n"
+    )
+
     conn =
       api_conn()
       |> post(
@@ -594,6 +605,11 @@ defmodule Shuttle.MigrationTest do
     assert Poller.session_uuid(poller, "dest") == "native-session"
     assert Poller.worker_status(poller, "source") == nil
     assert receiver(poller, "source") == {:error, :no_worker}
+
+    source_inbox = "fiber:" <> FiberUid.for("source")
+    assert {:ok, listed} = Shuttle.CLI.run(["inbox", "ls", source_inbox, "--json"], [])
+    assert Jason.decode!(listed) == []
+
     assert {:ok, "shuttle://test-host/claude/native-session", _} = receiver(poller, "dest")
     Env.put_app_env(:migration_pane_session, moved.session)
 

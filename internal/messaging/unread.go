@@ -225,6 +225,13 @@ func unreadAntigravity(root, id string) ([]UnreadLine, error) {
 		}
 		return nil, err
 	}
+	// agy cuts a line's history to 8 KiB, ending it with an ellipsis.
+	cut := func(s string) string {
+		if len(s) >= 8<<10 {
+			return strings.TrimSuffix(s, "…")
+		}
+		return s
+	}
 	flat := func(s string) string { return strings.Join(strings.Fields(s), " ") }
 	logs := filepath.Join(root, id, ".system_generated", "logs")
 	transcript := filepath.Join(logs, "transcript_full.jsonl")
@@ -254,14 +261,20 @@ func unreadAntigravity(root, id string) ([]UnreadLine, error) {
 		// Lines queued together enter as one step. created_at is in whole
 		// seconds and can precede the history's stamp by several.
 		typed = slices.DeleteFunc(typed, func(l UnreadLine) bool {
-			in := !step.CreatedAt.Add(10*time.Second).Before(l.At) && strings.Contains(content, flat(l.Text))
+			in := !step.CreatedAt.Add(10*time.Second).Before(l.At) && strings.Contains(content, flat(cut(l.Text)))
 			if in {
 				taken = append(taken, l)
 			}
 			return in
 		})
 	})
-	return append(taken, typed...), err
+	lines := append(taken, typed...)
+	for i, l := range lines {
+		if cut(l.Text) != l.Text {
+			lines[i].Text += "\n(agy keeps only the first 8 KiB of a line, so the rest is missing here; ask the human for it.)"
+		}
+	}
+	return lines, err
 }
 
 // eachLine calls fn with each complete line of a file, however long.

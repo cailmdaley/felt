@@ -104,14 +104,15 @@ func TestUnreadLinesCarriedWhenAWorkerEnds(t *testing.T) {
 		env.Set("SHUTTLE_ANTIGRAVITY_BRAIN_DIR", filepath.Join(root, "brain"))
 		dir, _ := newStore(t)
 		now := time.Now()
+		long := strings.Repeat("a pasted log ", 1000)
 		typed := func(at time.Time, conversation, text string) map[string]any {
 			return map[string]any{"display": text, "timestamp": at.UnixMilli(), "conversationId": conversation}
 		}
 		writeJSONLines(t, filepath.Join(root, "history.jsonl"),
-			typed(now.Add(-time.Hour), "s1", "yes"), typed(now, "s1", "/usage"), typed(now, "s2", "elsewhere"),
+			typed(now.Add(-time.Hour), "s1", "yes"), typed(now.Add(-time.Hour), "s1", long[:8<<10-3]+"…"), typed(now, "s1", "/usage"), typed(now, "s2", "elsewhere"),
 			typed(now, "s1", "[from shuttle]\nx"), typed(now, "s1", "yes"))
 		writeJSONLines(t, filepath.Join(root, "brain", "s1", ".system_generated", "logs", "transcript_full.jsonl"),
-			map[string]any{"type": "USER_INPUT", "created_at": now.Add(-time.Hour).UTC().Format(time.RFC3339), "content": "<USER_REQUEST>\nyes\n</USER_REQUEST>"},
+			map[string]any{"type": "USER_INPUT", "created_at": now.Add(-time.Hour).UTC().Format(time.RFC3339), "content": "<USER_REQUEST>\nyes\n" + long + "\n</USER_REQUEST>"},
 			map[string]any{"type": "PLANNER_RESPONSE", "created_at": now.Add(-time.Hour).UTC().Format(time.RFC3339)})
 		if got := carried(t, env, dir, "antigravity", "s1"); strings.Join(got, "|") != "yes" {
 			t.Fatalf("carried %q", got)
