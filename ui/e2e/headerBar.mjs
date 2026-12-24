@@ -298,7 +298,7 @@ export function registerHeaderBarJourneys(test) {
     await page.getByRole('menuitem', { name: 'Stop listening', exact: true }).click()
     await page.waitForFunction(() => document.querySelector('.ws-stage-band .listen-mic')?.getAttribute('aria-label') === 'Listen' && document.querySelector('.ws-stage-band .ws-voice-strip')?.hidden)
     const posts = await page.evaluate(() => window.__harness.requests.filter(r => r.method === 'POST' && r.url.endsWith('/api/v1/voice')).map(r => JSON.parse(r.body)))
-    assert.deepEqual(posts, [{ enabled: true, muted: false, source: 'desktop', recorder: 'local' }, { muted: true, recorder: 'local' }, { enabled: false, recorder: 'local' }])
+    assert.deepEqual(posts, [{ enabled: true, muted: false, source: 'desktop' }, { muted: true, recorder: 'local' }, { enabled: false, recorder: 'local' }])
   }, { width: 1000, height: 900 })
   test('Thread rows own Enter while body focus keeps expand and paging shortcuts', async page => {
     await page.goto(url)

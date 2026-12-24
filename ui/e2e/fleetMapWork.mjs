@@ -125,7 +125,7 @@ try {
     assert.match(start.prompt, /^Measure the cache\n[^]*`pelagic\/engine`/)
     assert.equal(start.origin, chosen[0])
     assert.equal(start.project_dir, '/work/pelagic')
-    assert.ok(start.agent, 'the agent chosen goes with it')
+    assert.ok(!start.agent, 'the agent is left to Shuttle')
     await p.locator('.map-now-btn').click()
     await p.locator('.map-surface .rd-section-title', { hasText: 'Just started' }).waitFor()
 

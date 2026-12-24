@@ -223,6 +223,7 @@ export async function loadAgentPicker(opts: AgentPickerOptions): Promise<((axes:
   if (current.agent && !base.some((a) => a.id === current.agent)) {
     agentSelect.prepend(new Option(`${current.agent} (custom)`, current.agent, true, true))
   }
+  agentSelect.value = current.agent
 
   const recordFor = (id: string): AgentEntry | undefined => (id ? records.find((a) => a.id === id) : unset)
   const selectedAgent = (): string => agentSelect.value

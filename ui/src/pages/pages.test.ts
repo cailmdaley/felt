@@ -855,6 +855,12 @@ describe('the thread page', () => {
     const facts = panel.querySelector<HTMLElement>('.ws-header-facts')!
     expect([...agentSelect.options].map(o => o.value)).toContain('claude-opus')
     expect([...agentSelect.options].map(o => o.value)).toContain('codex-5')
+    // An agent the registry does not know keeps its name and offers no effort.
+    expect(agentSelect.value).toBe('codex-sol')
+    expect(effortSelect.hidden).toBe(true)
+    agentSelect.value = 'claude-opus'
+    agentSelect.dispatchEvent(new Event('change', { bubbles: true }))
+    await settle(); await settle()
     expect([...effortSelect.options].map(o => o.value)).toStrictEqual(['low', 'medium', 'high'])
     expect(facts.textContent).toContain(WORKSPACE_HOST)
 

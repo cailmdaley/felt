@@ -151,7 +151,8 @@ try {
     const asked = await p.evaluate(() => window.__harness.requests.filter(r => /\/api\/v1\/capture$/.test(r.url)).map(r => JSON.parse(r.body)))
     assert.equal(asked.length, 1)
     assert.equal(asked[0].prompt, 'Compare the two calibration runs')
-    assert.ok(asked[0].agent && asked[0].origin && asked[0].project_dir, 'the form names the agent, the host and the project')
+    assert.ok(asked[0].origin && asked[0].project_dir, 'the form names the host and the project')
+    assert.ok(!asked[0].agent, 'and leaves the agent to Shuttle')
     assert.equal(asked[0].platform, touch ? 'ios' : undefined, 'a phone asks its own Rex to move there')
     await p.locator('.pg-said').filter({ hasText: 'Started a new thread' }).waitFor()
 
