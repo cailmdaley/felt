@@ -56,6 +56,7 @@ own, structured ones included.`,
 
 			bodyOverwritten := false
 			bodyCleared := false
+			concluded := false
 
 			f, err := storage.Update(target.ID, func(f *felt.Felt) error {
 				if cmd.Flags().Changed("name") {
@@ -76,6 +77,7 @@ own, structured ones included.`,
 					f.Body = editBody
 				}
 				if cmd.Flags().Changed("outcome") {
+					concluded = editOutcome != "" && editOutcome != f.Outcome
 					f.SetOutcome(editOutcome, time.Now())
 				}
 				if cmd.Flags().Changed("role") {
@@ -136,6 +138,9 @@ own, structured ones included.`,
 				fmt.Fprintf(a.env.Stdout, "Updated %s%s (body overwritten)\n", f.ID, target.Location())
 			default:
 				fmt.Fprintf(a.env.Stdout, "Updated %s%s\n", f.ID, target.Location())
+			}
+			if concluded {
+				a.remindLines(storage, f, args[0])
 			}
 			return nil
 		},

@@ -21,6 +21,8 @@ Anywhere a verb accepts a fiber id, `store:path` targets a [named store](../conc
 | `felt init` | Create or repair `.felt/` and `.felt/.gitignore` (`*.md.lock`, `.*.tmp`, `.move-pending.json*`) |
 | `felt add <slug> <name>` | Create a fiber (`-b` body, `-o` outcome, `-s` status, `-t` tag, `-D` due, `-R` role defaulting for open work to `git config felt.person`, `--top-level`, `--namespace`, `--uid`). Enforces [the slug convention](../concepts/fibers.md#the-slug-convention) |
 | `felt edit <id>` | Edit native fields (`--name`, `-o`, `-s`, `-t`/`--untag`, `-b`, `-D`, `-R`, `--set`/`--unset` for opaque scalars) |
+| `felt tried <id> "<question>" "<what>"` | File one thing the note tried on a question (`--answered yes\|partly\|no`, `--how` in a sentence, `--at` a past date), and name the notes that ask it ([questions](../concepts/fibers.md#questions-tried-and-asked)) |
+| `felt asks <id> "<question>"` | File a question the note leaves open. Both refuse a near copy of a question on file and show it; `--new` files it anyway |
 | `felt show <id>[#<heading>]` | Show a fiber, or one section of it (`-d summary` lists the headings and their word counts). Flags: `-d name\|compact\|summary\|full`, `--body`, `--citations`, `--consumers`, `--field`, `--exact`, `--path-hint` |
 | `felt rm <id>` | Delete a fiber file and name the fibers whose links that breaks (leaving nested children in place; refuses guessed ids) |
 | `felt sync [--push]` | Fetch and merge the store's upstream (never stages, stashes, or force-pushes), then sync each symlinked git mount (`--peers` includes all named stores; `--fetch-timeout`, default `2m`). Reports unparseable fibers and exits non-zero if any exist |
@@ -33,6 +35,7 @@ Anywhere a verb accepts a fiber id, `store:path` targets a [named store](../conc
 | `felt roles` | List role charters across the store, mounts, and named stores ([where a charter lives](../concepts/roles.md#where-a-charter-lives)) |
 | `felt stores` | List [named stores](../concepts/cross-project.md#named-stores) (`git config felt.store.<name>`) |
 | `felt find [query]` | Search across the local view, enclosing store, and all named stores (same filter flags as `ls`) |
+| `felt questions ["words"]` | List the questions the notes ask and have tried, or everything tried on one (`--open`, `--limit`, `--json`); `--rename "old" "new"` changes a question's words in every note, merging two that then read alike |
 | `felt session` | Print the SessionStart fiber summary as plain text |
 | `felt tree [id]` | Show the containment tree across all statuses (`-L`/`--depth`) |
 

@@ -128,7 +128,7 @@ scalars one per line, anything else as YAML, and nothing for a missing key.`,
 				if err != nil {
 					return err
 				}
-				fmt.Fprint(out, renderFelt(f, nil, detail, nil, nil, storage.ExternalRefs()))
+				fmt.Fprint(out, renderFelt(f, nil, detail, nil, nil, storage.ExternalRefs(), nil))
 				return nil
 			}
 
@@ -198,7 +198,7 @@ scalars one per line, anything else as YAML, and nothing for a missing key.`,
 				}
 			}
 
-			fmt.Fprint(out, renderFelt(f, graph, detail, citations, consumers, storage.ExternalRefs()))
+			fmt.Fprint(out, renderFelt(f, graph, detail, citations, consumers, storage.ExternalRefs(), homesOf(storage, f)))
 			return nil
 		},
 	}
@@ -215,6 +215,32 @@ scalars one per line, anything else as YAML, and nothing for a missing key.`,
 		command.Example = strings.ReplaceAll(command.Example, "felt show", view.commandName("show"))
 	}
 	return command
+}
+
+// homesOf finds the attempt that got furthest with each question f asks, among
+// those that helped. Only a note that asks something costs the search.
+func homesOf(storage *felt.Storage, f *felt.Felt) answerHomes {
+	asks := f.Asks()
+	if len(asks) == 0 {
+		return nil
+	}
+	questions, err := storage.Questions()
+	if err != nil {
+		return nil
+	}
+	homes := answerHomes{}
+	for _, q := range questions {
+		best := q.Answered()
+		if best == "" || best == felt.AnsweredNo {
+			continue
+		}
+		for _, t := range q.Tried {
+			if t.Answered == best && t.Note.Path != f.Path {
+				homes[felt.QuestionKey(q.Text)] = t
+			}
+		}
+	}
+	return homes
 }
 
 // Graph is a resolved set of felts keyed by ID, used to render a fiber's references

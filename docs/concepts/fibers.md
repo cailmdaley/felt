@@ -48,6 +48,41 @@ The body describes the present state, not the journey. Chronology lives in the
 git log of the file — fibers are ordinary text files, so version control does
 that job already.
 
+## Questions, tried and asked
+
+An outcome says what a note concludes. Two more facts let the next reader find
+it from the other side, starting from a question:
+
+- **tried** — which question the work was on, what was tried, and what that did
+  for the question. One line for each thing tried, failures included.
+- **asks** — a question the note leaves open.
+
+```bash
+felt questions "noisy covariance"
+felt tried damping-prior "Why is the covariance noisy at large scales?" \
+  "More jackknife patches" --answered partly --how "The scatter fell from 9% to 4% with 200 patches."
+felt asks damping-prior "Does the mask change the covariance below 10 arcmin?"
+```
+
+A question is its own words. Notes that use the same words mean the same
+question, and there is no list of questions anywhere else: `felt questions`
+gathers them from the notes of every store `felt find` searches. To keep one
+question from being filed twice in different words, `tried` and `asks` show a
+near copy already on file and file nothing until you use its words or pass
+`--new`. `felt questions --rename "old" "new"` changes the words everywhere, and
+merges two questions when the new words are already on file.
+
+`--answered` says what an attempt did for its question: `yes` when it is
+answered, `partly` when a part is settled or ruled out, `no` when it stands as
+before. When an attempt helps with a question other notes ask, `felt tried`
+names those notes and the live work that keeps them (the nearest open or active
+fiber at or above each, or the `orchestrator` directly under one). `felt show`
+on a note that asks prints the attempt that got furthest.
+
+`felt add` and `felt edit -o` print the two commands on stderr, with the
+questions on file nearest to the note. Filing a line leaves `updated-at` alone:
+the line carries its own date.
+
 ## Addressing a fiber
 
 Address a fiber by its slug path. Nested fibers use `/`:

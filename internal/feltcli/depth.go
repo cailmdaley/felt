@@ -3,6 +3,7 @@ package feltcli
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/cailmdaley/felt/internal/felt"
@@ -30,16 +31,16 @@ func validateDepth(d string) error {
 }
 
 // renderFelt renders a felt at the given depth level.
-func renderFelt(f *felt.Felt, g *Graph, depth string, citations []felt.Citation, consumers []felt.DataFlowConsumer, external *felt.ExternalRefs) string {
+func renderFelt(f *felt.Felt, g *Graph, depth string, citations []felt.Citation, consumers []felt.DataFlowConsumer, external *felt.ExternalRefs, homes answerHomes) string {
 	switch depth {
 	case DepthName:
 		return renderName(f)
 	case DepthCompact:
 		return renderCompact(f)
 	case DepthSummary:
-		return renderSummary(f, g, citations, consumers, external)
+		return renderSummary(f, g, citations, consumers, external, homes)
 	default:
-		return renderFull(f, g, citations, consumers, external)
+		return renderFull(f, g, citations, consumers, external, homes)
 	}
 }
 
@@ -77,7 +78,7 @@ func renderCompact(f *felt.Felt) string {
 	return sb.String()
 }
 
-func renderSummary(f *felt.Felt, g *Graph, citations []felt.Citation, consumers []felt.DataFlowConsumer, external *felt.ExternalRefs) string {
+func renderSummary(f *felt.Felt, g *Graph, citations []felt.Citation, consumers []felt.DataFlowConsumer, external *felt.ExternalRefs, homes answerHomes) string {
 	var sb strings.Builder
 	writeHeader(&sb, f)
 	if f.Due != nil {
@@ -86,6 +87,7 @@ func renderSummary(f *felt.Felt, g *Graph, citations []felt.Citation, consumers 
 	if f.Outcome != "" {
 		fmt.Fprintf(&sb, "Outcome:  %s\n", f.Outcome)
 	}
+	writeLines(&sb, f, homes)
 	writeRefs(&sb, f, g, external)
 	writeCitations(&sb, citations)
 	writeConsumers(&sb, consumers)
@@ -147,7 +149,7 @@ func renderSection(f *felt.Felt, heading string) (string, error) {
 	return sb.String(), nil
 }
 
-func renderFull(f *felt.Felt, g *Graph, citations []felt.Citation, consumers []felt.DataFlowConsumer, external *felt.ExternalRefs) string {
+func renderFull(f *felt.Felt, g *Graph, citations []felt.Citation, consumers []felt.DataFlowConsumer, external *felt.ExternalRefs, homes answerHomes) string {
 	var sb strings.Builder
 	writeHeader(&sb, f)
 	writeRefs(&sb, f, g, external)
@@ -163,6 +165,7 @@ func renderFull(f *felt.Felt, g *Graph, citations []felt.Citation, consumers []f
 	if f.Outcome != "" {
 		fmt.Fprintf(&sb, "Outcome:  %s\n", f.Outcome)
 	}
+	writeLines(&sb, f, homes)
 	writeExtraFrontmatter(&sb, f)
 	if f.Body != "" {
 		fmt.Fprintf(&sb, "\n%s\n", f.Body)
@@ -199,8 +202,35 @@ func writeExtraFieldKeys(sb *strings.Builder, f *felt.Felt) {
 	fmt.Fprintf(sb, "Frontmatter: %s\n", strings.Join(keys, ", "))
 }
 
+// answerHomes is, for each question a note asks, by its QuestionKey, the best
+// attempt that helped with it.
+type answerHomes map[string]felt.TriedLine
+
+// writeLines prints a line for each thing the note tried and each question it
+// leaves open, and under a question the attempt that got furthest with it.
+func writeLines(sb *strings.Builder, f *felt.Felt, homes answerHomes) {
+	for _, a := range f.Tried() {
+		fmt.Fprintf(sb, "Tried:    %s  %s\n", a.Question, attemptLine(a, ""))
+	}
+	for _, question := range f.Asks() {
+		fmt.Fprintf(sb, "Asks:     %s\n", question)
+		if home, ok := homes[felt.QuestionKey(question)]; ok {
+			fmt.Fprintf(sb, "          %s: %s\n", home.Note.Address, attemptLine(home.Attempt, home.Note.Outcome))
+		}
+	}
+}
+
 func writeExtraFrontmatter(sb *strings.Builder, f *felt.Felt) {
-	raw := strings.TrimSpace(f.ExtraFieldsYAML())
+	rest := *f
+	rest.ExtraFields = maps.Clone(f.ExtraFields)
+	// writeLines has printed these, unless an entry of theirs doesn't read.
+	if node := rest.ExtraFields[felt.TriedKey]; node != nil && len(node.Content) == len(f.Tried()) {
+		delete(rest.ExtraFields, felt.TriedKey)
+	}
+	if node := rest.ExtraFields[felt.AsksKey]; node != nil && len(node.Content) == len(f.Asks()) {
+		delete(rest.ExtraFields, felt.AsksKey)
+	}
+	raw := strings.TrimSpace(rest.ExtraFieldsYAML())
 	if raw == "" {
 		return
 	}

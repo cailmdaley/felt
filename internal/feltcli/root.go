@@ -79,6 +79,9 @@ a command or a [[pando:cmbx/covariance]] link.
 Common paths:
   felt add analysis/covariance "Covariance method" -o "one-line outcome"
   felt edit analysis/covariance -o "what was learned" -s closed
+  felt tried analysis/covariance "Why is it noisy at large scales?" "More patches" --answered partly
+  felt asks analysis/covariance "Does the mask change it?"
+  felt questions "noisy"            what has been asked, and what was tried on it
   felt ls                           your open and active fibers in this view
   felt roles                        the offices and their charters
   felt ls "query"                   search; closed matches are counted, not shown
@@ -166,11 +169,14 @@ func (a *app) rootCmd() *cobra.Command {
 	root.AddCommand(
 		a.addCmd(),
 		a.editCmd(),
+		a.triedCmd(),
+		a.asksCmd(),
 		NewShowCmd(a.env, view),
 		a.rmCmd(),
 		NewLsCmd(a.env, view),
 		a.treeCmd(),
 		a.findCmd(),
+		a.questionsCmd(),
 		NewRolesCmd(a.env, view),
 		a.checkCmd(),
 		a.initCmd(),

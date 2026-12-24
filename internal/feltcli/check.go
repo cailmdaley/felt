@@ -29,7 +29,9 @@ func (a *app) checkCmd() *cobra.Command {
   - two entries in one directory whose names differ only by case, on disk or
     in the git index (a case-insensitive filesystem can check out only one)
   - a fiber whose slug is outside the slug convention, lowercase letters and
-    digits joined by single hyphens (a warning, naming the conforming form)`,
+    digits joined by single hyphens (a warning, naming the conforming form)
+  - an entry of tried or asks that names no question, or whose answered is not
+    yes, partly or no (a warning)`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			storage, _, err := felt.RequireStore(a.env, a.dir)
@@ -69,6 +71,7 @@ func (a *app) checkCmd() *cobra.Command {
 			}
 			issues = append(issues, caseIssues...)
 			issues = append(issues, felt.CheckSlugConvention(felts)...)
+			issues = append(issues, felt.CheckLines(felts)...)
 			errors := 0
 			for _, issue := range issues {
 				if issue.Level == felt.CheckLevelError {

@@ -42,6 +42,7 @@ func TestRootCommandSurfaceIsConsolidated(t *testing.T) {
 	// Shuttle commands are exposed by the separate shuttle binary.
 	expectedVisible := []string{
 		"add",
+		"asks",
 		"backfill-ids",
 		"check",
 		"edit",
@@ -51,6 +52,7 @@ func TestRootCommandSurfaceIsConsolidated(t *testing.T) {
 		"ls",
 		"migrate",
 		"nest",
+		"questions",
 		"recover-move",
 		"rename",
 		"rm",
@@ -61,6 +63,7 @@ func TestRootCommandSurfaceIsConsolidated(t *testing.T) {
 		"stores",
 		"sync",
 		"tree",
+		"tried",
 		"uninstall",
 		"unnest",
 		"update",

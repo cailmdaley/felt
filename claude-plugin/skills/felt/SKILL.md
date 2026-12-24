@@ -69,6 +69,9 @@ felt find "word"                            # does a fiber on this exist? whole 
 felt tree -L 1                              # orient
 felt add <parent>/<slug> "name" -o "outcome" [-t tag] [-s open]
 felt edit <id> -s closed -o "what was learned"
+felt tried <id> "<question>" "<what>" --answered yes|partly|no --how "<one sentence>"   # one thing you tried
+felt asks <id> "<question>"                 # a question the note leaves open
+felt questions "words"                      # what has been asked, what was tried on it, who waits for it
 felt ls [-t tag]                            # open and active work, role as @<role> (--person <name>: one person's)
 felt ls --since 7d                          # touched this week, closed included; --before 90d: longer ago
 felt ls --untended                          # loose ends: not closed, nothing links to them, untouched for 60 days (or since --before)
@@ -87,6 +90,8 @@ Plain queries search bodies by default, placing name/slug hits before metadata h
 **Search before you file — and check the source.** Fibers are a hot cache and orientation; transcripts are ground truth. When a fiber already holds the concern, extend it rather than splitting its history. Before trusting a fiber's rule or claim that looks old, surprising, or incomplete, check whether newer evidence exists: when Shuttle is installed, `shuttle find "<words>"` searches fibers and session transcripts together, and transcripts hold the exact commands, reasoning and prior attempts a fiber summarizes. When recording a rule, decision, or finding that came from a conversation, cite the session address (e.g. `4d5bce8a:1093`) so a later reader can see its age and verify the context. Resolve a `felt add` warning about changed links on the spot: use full-path links or rename the new fiber.
 
 **File while it's fresh.** When a decision, finding or correction from the user lands, file it under its parent then, without asking — reconstructed later, it has drifted. No empty stubs.
+
+**Say what you tried and what you leave open.** Before you try something, `felt questions "words"` shows what others tried on that question. When you file a result, add one `felt tried` line for each thing you tried, failures included, and one `felt asks` for each question left open: a plain question a person in the field would ask, in the words already on file if it is there. `--answered` is what the attempt did for the question, so a check that ran well and settled nothing is a `no`. When felt names a note that was waiting for your answer, tell whoever keeps it.
 
 **Correct, don't append.** A body says what is true now. When understanding moves, rewrite the sentences it moved, outcome first; git holds the history. No "Update:" paragraphs or "v2" markers.
 

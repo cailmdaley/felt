@@ -43,6 +43,22 @@ leading tab or newline, control characters) are double-quoted with escapes.
 felt restyles a value only when it writes that value; a hand-written quoted
 outcome stays as it is until the outcome changes.
 
+## Lines about questions
+
+`felt tried` and `felt asks` write two lists, which any felt preserves and which
+you may also edit in the file ([Questions, tried and asked](fibers.md#questions-tried-and-asked)):
+
+```yaml
+tried:
+  - question: Why is the covariance noisy at large scales?
+    what: More jackknife patches
+    answered: partly          # yes, partly or no
+    how: The scatter fell from 9% to 4% with 200 patches.
+    at: "2026-10-26"
+asks:
+  - Does the mask change the covariance below 10 arcmin?
+```
+
 ## Project-owned fields
 
 felt treats every other top-level YAML key as **opaque**. It preserves the key

@@ -168,6 +168,10 @@ start with a dot, with or without --uid.`,
 			}
 			a.printReferenceChanges(changes)
 			fmt.Fprintln(a.env.Stdout, printed(f.ID))
+			// Open work with no outcome has tried nothing yet.
+			if f.Outcome != "" || !(f.IsOpen() || f.IsActive()) {
+				a.remindLines(storage, f, printed(f.ID))
+			}
 			return nil
 		},
 	}

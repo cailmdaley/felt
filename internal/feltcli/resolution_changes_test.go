@@ -61,7 +61,7 @@ func TestAddDoesNotWarnForADeadLinkBecomingValid(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, stderr, err := executeCLI(t, dir, "add", "future", "Future")
-	if err != nil || stderr != "" {
+	if err != nil || strings.Contains(stderr, "future]]") {
 		t.Fatalf("add: %v, stderr=%s", err, stderr)
 	}
 }
