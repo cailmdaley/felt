@@ -1254,10 +1254,7 @@ export class MapPage {
     const village = question && this.homes && villageOf(question, this.homes)
     const place = village && (village.depth ? this.districtSelection(village.id) : this.continentSelection(village.id))
     if (!question || !place) return
-    this.pinSelection(place)
-    this.question = question
-    this.renderSelection()
-    void this.layWays()
+    this.pinSelection(place, null, question)
     const hill = this.hillOf(question)
     if (!hill) return
     // From the camp's side, with all of the climb in the open map: the camp, the marks on the summit, and room for the ways between.
@@ -3678,7 +3675,7 @@ export class MapPage {
     void this.layWays()
   }
 
-  private pinSelection(item: PinSelectionItem | null, worldPos: { x?: number; y?: number; z?: number } | null = null): void {
+  private pinSelection(item: PinSelectionItem | null, worldPos: { x?: number; y?: number; z?: number } | null = null, question: Question | null = null): void {
     if (!item) {
       this.clearPin()
       return
@@ -3688,7 +3685,7 @@ export class MapPage {
     this.note = null
     this.citersState = null
     this.citersReqSeq++
-    this.question = null
+    this.question = question
     this.drawerTab = 'thread'
     const home = item.isContinent || item.isTile ? null : this.standing(item)
     const px = worldPos?.x ?? home?.x ?? item.x ?? 0

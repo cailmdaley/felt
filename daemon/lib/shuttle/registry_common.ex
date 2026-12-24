@@ -173,7 +173,8 @@ defmodule Shuttle.RegistryCommon do
 
   @doc """
   `GET url` with `If-None-Match: etag` when the client implements the optional
-  `get/3`, normalized to `{:ok, status, headers, body}`.
+  `get/3`, normalized to `{:ok, status, headers, body}`. The body is asked for
+  gzipped: a feed is megabytes, and a hub may hang on a phone's hotspot.
   """
   @spec conditional_get(module(), String.t(), String.t() | nil, non_neg_integer()) ::
           {:ok, non_neg_integer(), list(), binary()} | {:error, term()}
@@ -182,7 +183,11 @@ defmodule Shuttle.RegistryCommon do
 
     if function_exported?(client, :get, 3) do
       headers = if is_binary(etag), do: [{"if-none-match", etag}], else: []
-      client.get(url, headers, timeout_ms)
+
+      with {:ok, status, headers, body} <-
+             client.get(url, [{"accept-encoding", "gzip"} | headers], timeout_ms),
+           {:ok, body} <- unzip(header_value(headers, "content-encoding"), body),
+           do: {:ok, status, headers, body}
     else
       # get/2 has no status/headers: normalize its {:ok, body} to a 200 tuple.
       case client.get(url, timeout_ms) do
@@ -191,6 +196,14 @@ defmodule Shuttle.RegistryCommon do
       end
     end
   end
+
+  defp unzip("gzip", body) when body != "" do
+    {:ok, :zlib.gunzip(body)}
+  rescue
+    ErlangError -> {:error, :malformed_gzip}
+  end
+
+  defp unzip(_encoding, body), do: {:ok, body}
 
   @doc "First value for `key` in a response header list, or `nil`."
   @spec header_value(list(), String.t()) :: String.t() | nil

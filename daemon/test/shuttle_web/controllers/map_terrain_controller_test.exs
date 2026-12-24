@@ -128,7 +128,7 @@ defmodule ShuttleWeb.MapTerrainControllerTest do
     assert known.resp_body == ""
   end
 
-  test "GET /api/v1/map/steps leads from a place by this host's steps and a remote's", %{
+  test "GET /api/v1/map/steps leads from a place by this host's steps and a slow remote's", %{
     tmp_dir: dir
   } do
     alias Shuttle.Test.Ledgers
@@ -143,9 +143,13 @@ defmodule ShuttleWeb.MapTerrainControllerTest do
     ])
 
     defmodule StepsClient do
-      def get("http://far/api/v1/steps", _timeout) do
+      def get("http://far/api/v1/steps", headers, _timeout) do
+        # Longer than a request waits for it: the first count is made without it.
+        Process.sleep(200)
+        {_, "gzip"} = List.keyfind(headers, "accept-encoding", 0)
         steps = [[FiberUid.for("atlas/n1"), FiberUid.for("atlas/n2"), 2]]
-        {:ok, Jason.encode!(%{host: "far", weeks: [%{week: 1, steps: steps}]})}
+        body = Jason.encode!(%{host: "far", weeks: [%{week: 1, steps: steps}]})
+        {:ok, 200, [{"content-encoding", "gzip"}], :zlib.gzip(body)}
       end
     end
 
@@ -154,12 +158,16 @@ defmodule ShuttleWeb.MapTerrainControllerTest do
        name: nil,
        remotes: [%Shuttle.Remote{name: "far", url: "http://far"}],
        client: StepsClient,
-       store_dir: dir},
+       store_dir: dir,
+       wait_ms: 1},
       Shuttle.RemoteTemporalRegistry
     )
 
-    body = json_response(get(api_conn(), "/api/v1/map/steps?from=atlas/n1"), 200)
-    assert %{"from" => "atlas/n1", "to" => [["atlas/n2", 3, worn, worn, 1]]} = body
+    ways = fn -> json_response(get(api_conn(), "/api/v1/map/steps?from=atlas/n1"), 200) end
+    assert %{"to" => [["atlas/n2", 1, _, _, 1]]} = ways.()
+
+    assert Shuttle.Test.PollerCase.wait_until(fn -> match?(%{"to" => [[_, 3 | _]]}, ways.()) end)
+    assert %{"from" => "atlas/n1", "to" => [["atlas/n2", 3, worn, worn, 1]]} = ways.()
     assert json_response(get(api_conn(), "/api/v1/map/steps"), 400)
 
     own = json_response(get(api_conn(), "/api/v1/steps"), 200)

@@ -11,7 +11,8 @@ defmodule ShuttleWeb.StepsController do
 
       {"from": "pando/felt", "to": [["pando/unions/psf", 41, 12.5, 60.0, 2972]]}
 
-  Counting the fleet's visits takes seconds, so the count is kept for an hour.
+  Counting the fleet's visits takes seconds, so the count is kept for an hour,
+  once every host has answered for the first time or failed to.
   """
 
   use Phoenix.Controller, formats: [:json]
@@ -22,6 +23,8 @@ defmodule ShuttleWeb.StepsController do
   alias ShuttleWeb.TemporalComposite, as: Composite
 
   @kept_ms 3_600_000
+  # Times the registry's own wait that a host's first answer is worth.
+  @first_waits 4
 
   def show(conn, _params) do
     json_with_validator(conn, tokens(), fn ->
@@ -50,14 +53,26 @@ defmodule ShuttleWeb.StepsController do
       Lock.transaction(Env.scope_key(__MODULE__), fn ->
         with :miss <- RuntimeCache.peek(__MODULE__),
              {:ok, uids} <- MapTerrain.uids() do
-          remote = Enum.flat_map(Composite.remote_entries(:steps), fn {_name, e} -> e.items end)
-
-          {:ok,
-           RuntimeCache.put(__MODULE__, Visits.place(Visits.weeks() ++ remote, uids), @kept_ms)}
+          remotes = remotes(@first_waits)
+          count = Visits.place(Visits.weeks() ++ Enum.flat_map(remotes, & &1.items), uids)
+          if Enum.any?(remotes, &unheard?/1), do: {:ok, count}, else: {:ok, keep(count)}
         end
       end)
     end
   end
+
+  defp keep(count), do: RuntimeCache.put(__MODULE__, count, @kept_ms)
+
+  defp remotes(waits) do
+    remotes = Map.values(Composite.remote_entries(:steps))
+
+    if waits > 1 and Enum.any?(remotes, &unheard?/1),
+      do: remotes(waits - 1),
+      else: remotes
+  end
+
+  # Its first answer is still on the way.
+  defp unheard?(remote), do: is_nil(remote.last_polled_at) and is_nil(remote.last_error)
 
   defp tokens, do: rotating_file_tokens(Visits.default_path())
 end

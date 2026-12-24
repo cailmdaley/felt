@@ -342,8 +342,8 @@ defmodule Shuttle.RemoteRegistryTest do
     assert second.recovery.state == :healthy
 
     assert ConditionalClient.requests() == [
-             {Remote.state_url(remote), []},
-             {Remote.state_url(remote), [{"if-none-match", etag}]}
+             {Remote.state_url(remote), [{"accept-encoding", "gzip"}]},
+             {Remote.state_url(remote), [{"accept-encoding", "gzip"}, {"if-none-match", etag}]}
            ]
   end
 
