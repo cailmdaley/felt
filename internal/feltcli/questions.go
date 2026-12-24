@@ -120,13 +120,14 @@ that worked.
 --answered says what the attempt did for the question. yes: it is answered, or
 the problem solved. partly: a part is settled or ruled out. no: it stands as it
 did before; a check that ran well and left the question where it was is a no.
---how says how far it got in one plain sentence, with the number that shows it.
+--how says how far it got in one sentence, with the number that shows it.
 It may be left out when the note's outcome says so already.
 
 A good question is one a person would ask out loud, that several pieces of work
 could try to answer. It need not be a task, or have a method yet. It asks one
-thing, in plain words, and ends in a question mark. When one close to it is on file, felt shows that one and
-files nothing: use its words if it is the same question, or pass --new.
+thing, in the field's own terms, and ends in a question mark. When one close to
+it is on file, felt shows that one and files nothing: use its words if it is the
+same question, or pass --new.
 
 When the attempt helps with a question other notes ask, felt names them and who
 keeps them: tell them. The same question and what again corrects that line.`,
@@ -192,7 +193,7 @@ func (a *app) asksCmd() *cobra.Command {
 		Long: `Adds a question to the note's asks list. felt prints what has been tried on it
 already, and whoever answers it later is told that this note asks.
 
-The words follow the rules of felt tried: one plain question, ending in a
+The words follow the rules of felt tried: one question, ending in a
 question mark. When one close to it is on file, felt shows that one and files
 nothing: use its words if it is the same question, or pass --new.`,
 		Example: `  felt asks analysis/covariance "Does the mask change the covariance below 10 arcmin?"`,
@@ -261,7 +262,7 @@ func (a *app) lineOn(id, text string, isNew bool) (target felt.Ref, questions []
 func questionText(text string) (string, error) {
 	text = felt.OneLine(text)
 	if felt.QuestionKey(text) == "" || !strings.HasSuffix(text, "?") {
-		return "", fmt.Errorf("%q is not a question: ask one plain thing, ending in a question mark", text)
+		return "", fmt.Errorf("%q is not a question: ask one thing, ending in a question mark", text)
 	}
 	return text, nil
 }

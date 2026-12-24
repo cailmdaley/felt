@@ -247,7 +247,7 @@ Open on what the change produces, how it will be used and what most needs the hu
 Use the overview, flags and chapter narratives in the PR body, keeping one account in agreement across both surfaces.
 Mermaid diagrams carry relationships and handoffs using the same source in the reader and GitHub.
 
-Aim for a five-minute reading in plain language.
+Aim for a five-minute reading, in the terms the field already uses and none coined during the work.
 Use a stop only where the code itself is the thing to look at, usually fewer than 40 lines, and say why.
 Never stop on documentation or a README; explain that material in the story.
 A chapter can have no stops.
