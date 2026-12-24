@@ -32,6 +32,7 @@ try do
         "SHUTTLE_AGENTS_FILE" => root <> "/agents.json",
         "SHUTTLE_SESSIONS_FILE" => root <> "/sessions.jsonl",
         "SHUTTLE_COMMITS_FILE" => root <> "/commits.jsonl",
+        "SHUTTLE_VISITS_FILE" => root <> "/visits.jsonl",
         "SHUTTLE_EVENTS_FILE" => root <> "/events.jsonl",
         "CODEX_HOME" => root <> "/codex",
         "CLAUDE_CONFIG_DIR" => root <> "/claude",

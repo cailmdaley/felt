@@ -118,6 +118,15 @@ defmodule Shuttle.MapTerrain do
     end
   end
 
+  @doc "The id of every fiber on the map by its uid, and a token that moves when they do."
+  @spec uids(keyword()) :: {:ok, %{String.t() => String.t()}, term()} | {:error, term()}
+  def uids(opts \\ []) do
+    with {:ok, index, _state} <- fetch_cached(:index, opts) do
+      uids = for {id, %{uid: uid}} when is_binary(uid) <- index.fiber_meta, into: %{}, do: {uid, id}
+      {:ok, uids, :erlang.phash2(uids)}
+    end
+  end
+
   defp fetch_cached(slot, opts) when slot in @slots do
     key = cache_key()
     ttl_ms = Keyword.get(opts, :ttl_ms, @ttl_ms)

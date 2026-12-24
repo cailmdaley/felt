@@ -122,6 +122,48 @@ defmodule ShuttleWeb.MapTerrainControllerTest do
     assert known.resp_body == ""
   end
 
+  test "GET /api/v1/map/steps places this host's and a remote's steps on the map", %{tmp_dir: dir} do
+    alias Shuttle.Test.Ledgers
+
+    path = Ledgers.ledger_setup!("SHUTTLE_VISITS_FILE", "shuttle_visits_ctrl")
+    week = 604_800_000
+
+    Ledgers.write_jsonl!(path, [
+      %{"at" => week, "session" => "s", "note" => FiberUid.for("atlas/n2")},
+      %{"at" => week + 1, "session" => "s", "ref" => "n1"},
+      %{"at" => week + 2, "session" => "s", "ref" => "nowhere"}
+    ])
+
+    defmodule StepsClient do
+      def get("http://far/api/v1/steps", _timeout) do
+        steps = [[FiberUid.for("atlas/n1"), FiberUid.for("atlas/n2"), 2]]
+        {:ok, Jason.encode!(%{host: "far", weeks: [%{week: 1, steps: steps}]})}
+      end
+    end
+
+    Env.start_scoped!(
+      {Shuttle.RemoteTemporalRegistry,
+       name: nil,
+       remotes: [%Shuttle.Remote{name: "far", url: "http://far"}],
+       client: StepsClient,
+       store_dir: dir},
+      Shuttle.RemoteTemporalRegistry
+    )
+
+    conn = get(api_conn(), "/api/v1/map/steps")
+    body = json_response(conn, 200)
+    assert body["notes"] == ["atlas/n1", "atlas/n2"]
+    assert body["steps"] == [[1, 0, 1, 3]]
+    assert Map.keys(body["origins"]) |> Enum.sort() == ["far", "test-host"]
+
+    [etag] = Plug.Conn.get_resp_header(conn, "etag")
+    again = api_conn() |> Plug.Conn.put_req_header("if-none-match", etag)
+    assert get(again, "/api/v1/map/steps").status == 304
+
+    own = json_response(get(api_conn(), "/api/v1/steps"), 200)
+    assert [%{"week" => 1, "steps" => [[_, _, 1], [_, _, 1]]}] = own["weeks"]
+  end
+
   test "GET /api/v1/map/names returns the titles the terrain leaves out for a place or the whole map" do
     rows = fn path -> Jason.decode!(get(api_conn(), path).resp_body)["tree"] end
 

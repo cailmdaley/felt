@@ -88,6 +88,7 @@ func TestStatePathFixtureParity(t *testing.T) {
 		"SHUTTLE_EVENTS_FILE":   EventsFile,
 		"SHUTTLE_SESSIONS_FILE": SessionsFile,
 		"SHUTTLE_COMMITS_FILE":  CommitsFile,
+		"SHUTTLE_VISITS_FILE":   VisitsFile,
 	}
 	for _, file := range sf.Files {
 		resolve := resolvers[file.EnvVar]

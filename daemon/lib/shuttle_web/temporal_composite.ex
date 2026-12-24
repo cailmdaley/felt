@@ -2,7 +2,7 @@ defmodule ShuttleWeb.TemporalComposite do
   @moduledoc """
   Shared assembly for the cross-host temporal composites
   (`/sessions/composite`, `/commits/composite`, `/sent-files/all/composite`,
-  `/board/composite`).
+  `/board/composite`), and by `/map/steps`.
 
   Each composite is the same shape as the kanban's
   `GET /api/v1/fibers/composite`: this host's live local read, concatenated

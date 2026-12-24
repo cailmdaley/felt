@@ -488,7 +488,7 @@ func runPostToolHook(stdin io.Reader, stdout io.Writer) error {
 	if !filepath.IsAbs(fp) && input.CWD != "" {
 		fp = filepath.Join(input.CWD, fp)
 	}
-	root, id, ok := fiberFromEditedPath(fp)
+	root, id, ok := felt.FiberOfPath(fp)
 	if !ok {
 		return nil
 	}
@@ -526,37 +526,6 @@ func runPostToolHook(stdin io.Reader, stdout io.Writer) error {
 		return nil
 	})
 	return nil
-}
-
-// fiberFromEditedPath maps an edited file path to the felt store root and the
-// fiber id that owns it, or ok=false when the path is not inside a fiber.
-// Accepts both the fiber's own `<slug>.md` and any companion file at any depth
-// below its directory (tapestry.html, figures/plot.png) — editing any is work
-// on the fiber. The store boundary is the nearest enclosing `.felt/`; the owner
-// is the nearest directory above the file that carries its `<slug>.md`.
-func fiberFromEditedPath(absPath string) (root, id string, ok bool) {
-	marker := string(filepath.Separator) + ".felt" + string(filepath.Separator)
-	idx := strings.LastIndex(absPath, marker)
-	if idx < 0 {
-		return "", "", false
-	}
-	root = absPath[:idx]
-	rel := absPath[idx+len(marker):]
-	dir := filepath.Dir(rel)
-	if dir == "." {
-		// A bare `.felt/<slug>.md` — the project's entry-point fiber.
-		base := filepath.Base(rel)
-		if !strings.HasSuffix(base, ".md") {
-			return "", "", false
-		}
-		return root, strings.TrimSuffix(base, ".md"), true
-	}
-	for ; dir != "."; dir = filepath.Dir(dir) {
-		if _, err := os.Stat(filepath.Join(root, ".felt", dir, filepath.Base(dir)+".md")); err == nil {
-			return root, dir, true
-		}
-	}
-	return "", "", false
 }
 
 // gitOperationInProgress reports whether the repository containing dir is in

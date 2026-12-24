@@ -85,19 +85,26 @@ func (a *app) commitDirs(command, cwd string) []string {
 	var dirs []string
 	matches := commitDirPattern.FindAllStringSubmatch(command, -1)
 	for i := len(matches) - 1; i >= 0; i-- {
-		dir := strings.Trim(matches[i][1], `"'`)
-		switch {
-		case dir == "~" || strings.HasPrefix(dir, "~/"):
-			dir = home + dir[1:]
-		case strings.HasPrefix(dir, "$HOME"):
-			dir = home + strings.TrimPrefix(dir, "$HOME")
-		}
-		if !filepath.IsAbs(dir) {
-			dir = filepath.Join(cwd, dir)
-		}
+		dir := shellDir(matches[i][1], cwd, home)
 		dirs = append(dirs, dir)
 	}
 	return append(dirs, cwd)
+}
+
+// shellDir is the directory a shell word names from cwd, its quotes removed
+// and a leading ~ or $HOME expanded.
+func shellDir(word, cwd, home string) string {
+	dir := strings.Trim(word, `"'`)
+	for _, prefix := range []string{"~", "$HOME", "${HOME}"} {
+		if rest, ok := strings.CutPrefix(dir, prefix); ok && (rest == "" || rest[0] == '/') {
+			dir = home + rest
+			break
+		}
+	}
+	if !filepath.IsAbs(dir) {
+		dir = filepath.Join(cwd, dir)
+	}
+	return dir
 }
 
 // madeCommit reports whether the call made the commit now at HEAD. git's

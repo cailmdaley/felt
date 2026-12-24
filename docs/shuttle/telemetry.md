@@ -1,18 +1,19 @@
 # Telemetry and the ledgers
 
 The Desk needs only fibers and tmux. Channels, session history, and board marks need a record of what happened, and
-that record is three append-only JSONL files in the daemon's state directory.
+that record is four append-only JSONL files in the daemon's state directory.
 
 | File | Written by | Carries |
 |---|---|---|
 | `~/.shuttle/events.jsonl` | `shuttle hook event`, from your agent harness (the coding-agent CLI you're running — Claude Code, Codex, …) | one line per harness hook event |
 | `~/.shuttle/sessions.jsonl` | the daemon, at dispatch / claim / resume | one line per session: which fiber it belonged to |
 | `~/.shuttle/commits.jsonl` | `shuttle hook event` (PostToolUse Bash calls in Claude Code/Codex) and the Pi extension (`shuttle hook commit`) | one line per commit: sha, subject, repo, `--shortstat` counts, and the session that made it |
+| `~/.shuttle/visits.jsonl` | `shuttle hook event` (every harness's tool calls) | one line per fiber a call opens: its uid, the session, and what opened it |
 
-All three resolve against `$SHUTTLE_DATA_DIR` (default `~/.shuttle`; the value
+All four resolve against `$SHUTTLE_DATA_DIR` (default `~/.shuttle`; the value
 is trimmed and a leading `~` expands to your home), and each has its own
 override: `SHUTTLE_EVENTS_FILE`, `SHUTTLE_SESSIONS_FILE`,
-`SHUTTLE_COMMITS_FILE` (trimmed, blank counting as unset, otherwise taken as
+`SHUTTLE_COMMITS_FILE`, `SHUTTLE_VISITS_FILE` (trimmed, blank counting as unset, otherwise taken as
 written).
 
 They are host-local by design. Every file records what happened on the machine
@@ -108,6 +109,27 @@ To grow one yourself, append a line per commit with at least:
 must be the harness session UUID, the same value the session ledger records. A
 malformed line is skipped, never raised.
 
+## The visits
+
+`~/.shuttle/visits.jsonl` says which session opened which fiber, in order:
+
+```json
+{"at":1798098610347,"session":"0883ade1-…","agent":"a41…",
+ "note":"01KTCA2CG0FB27BDJX3K8G21FP","via":"show"}
+```
+
+`shuttle hook event` writes it from the whole tool call: a felt or shuttle verb
+on a fiber, a path under a `.felt` in a shell command, or a file tool on one
+(`via` is the verb, `shell`, or the tool). The verbs come from the two CLIs' own
+command trees, so a new or renamed one is followed as it is. `agent` names a
+subagent. A fiber that could not be placed without listing a store has `ref`,
+the name the call gave it, in place of `note`; the reader settles it. A call
+that opens more than 25 fibers is a sweep and is not recorded.
+
+Two fibers opened one after the other by one agent are a step.
+`/api/v1/steps` counts them by week, in sessions, and `/api/v1/map/steps` puts
+the fleet's on the ids of the Fleet Map, which draws them as paths.
+
 ## When a ledger is missing
 
 Every temporal feed is optional, and every failure path resolves to an empty
@@ -128,6 +150,7 @@ disconnected host grays out rather than silently dropping history.
 |---|---|---|
 | `/api/v1/sessions` | session ledger | fiber↔session pairings |
 | `/api/v1/commits` | commit ledger | commit↔session pairings |
+| `/api/v1/steps` | visits | sessions that went between two fibers, by week (`/api/v1/map/steps` merges the fleet) |
 | `/api/v1/sent-files/all` | events | `SendUserFile` pushes |
 
 **Nothing is fetched until someone looks.** A hub does not poll its remotes'

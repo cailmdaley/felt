@@ -274,6 +274,10 @@ defmodule Shuttle.Remote do
   @spec commits_url(t()) :: String.t()
   def commits_url(%__MODULE__{url: url}), do: base(url) <> "/api/v1/commits?since_ms=0"
 
+  @doc "The host-local steps between notes, every week."
+  @spec steps_url(t()) :: String.t()
+  def steps_url(%__MODULE__{url: url}), do: base(url) <> "/api/v1/steps"
+
   @doc "The host-local board feed, with its full retained window."
   @spec board_url(t()) :: String.t()
   def board_url(%__MODULE__{url: url}), do: base(url) <> "/api/v1/board?since_ms=0"

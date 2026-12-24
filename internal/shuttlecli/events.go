@@ -13,11 +13,11 @@ import (
 )
 
 // This file is the writer's half of the host-local state contract: when the
-// hook stream and the commit ledger may be written, and how the stream is
-// bounded. shuttle.EventsFile and shuttle.CommitsFile name the files; the
-// daemon reads them (daemon/lib/shuttle/event_stream.ex,
-// daemon/lib/shuttle/commit_ledger.ex), and `shuttle hook event` and
-// `shuttle hook commit` write them.
+// hook stream, the commit ledger and the visits may be written, and how the
+// stream is bounded. shuttle.EventsFile, shuttle.CommitsFile and
+// shuttle.VisitsFile name the files; the daemon reads them
+// (daemon/lib/shuttle/event_stream.ex, commit_ledger.ex, visits.ex), and
+// `shuttle hook event` and `shuttle hook commit` write them.
 
 const (
 	// eventsDefaultMaxBytes bounds the live stream. On rollover the file is
@@ -75,6 +75,11 @@ func (a *app) eventsSink() (string, bool) {
 // a host without ~/.shuttle acquires no file.
 func (a *app) commitsSink() (string, bool) {
 	return shuttleSink(shuttle.CommitsFile(a.env))
+}
+
+// visitsSink resolves the visits file under the same gate.
+func (a *app) visitsSink() (string, bool) {
+	return shuttleSink(shuttle.VisitsFile(a.env))
 }
 
 // eventsMaxBytes is the rollover threshold, overridable by

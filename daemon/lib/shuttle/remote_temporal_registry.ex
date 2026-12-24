@@ -1,7 +1,7 @@
 defmodule Shuttle.RemoteTemporalRegistry do
   @moduledoc """
-  Holds each configured remote Shuttle daemon's four **temporal** feeds —
-  `/sessions`, `/commits`, `/sent-files/all`, `/board` — fetching them on
+  Holds each configured remote Shuttle daemon's five **temporal** feeds —
+  `/sessions`, `/commits`, `/sent-files/all`, `/board`, `/steps` — fetching them on
   demand, and persists each to disk so the hub's memory of a remote survives
   both a disconnect and a daemon restart.
 
@@ -63,7 +63,7 @@ defmodule Shuttle.RemoteTemporalRegistry do
   ## Feed windows
 
   Every feed holds the owner's whole ledger; the composite applies the
-  request's window. Commits, sent files and board are fetched whole
+  request's window. Commits, sent files, board and steps are fetched whole
   (`since_ms=0`): a line added now may be dated long ago, as an amended commit
   keeps its author date, or an old one may have changed.
 
@@ -98,14 +98,14 @@ defmodule Shuttle.RemoteTemporalRegistry do
   # See the moduledoc's staleness note.
   @stale_after_gates 10
 
-  @feeds [:sessions, :commits, :sent_files, :board]
+  @feeds [:sessions, :commits, :sent_files, :board, :steps]
 
   # See the moduledoc's note on feed windows.
   @whole_every_ms 86_400_000
   @overlap_ms 86_400_000
 
   @typedoc "The feeds a composite can ask for."
-  @type feed :: :sessions | :commits | :sent_files | :board
+  @type feed :: :sessions | :commits | :sent_files | :board | :steps
 
   @typedoc """
   One remote's view of one feed, as `entries/2` returns it.
@@ -462,6 +462,7 @@ defmodule Shuttle.RemoteTemporalRegistry do
   defp url(remote, :commits, _since), do: Remote.commits_url(remote)
   defp url(remote, :sent_files, _since), do: Remote.sent_files_all_url(remote)
   defp url(remote, :board, _since), do: Remote.board_url(remote)
+  defp url(remote, :steps, _since), do: Remote.steps_url(remote)
 
   # 0 asks for the whole ledger.
   defp since_ms(:sessions, %{whole_at: %DateTime{} = whole_at}, now) do
@@ -476,6 +477,7 @@ defmodule Shuttle.RemoteTemporalRegistry do
   defp list_key(:commits), do: "records"
   defp list_key(:sent_files), do: "files"
   defp list_key(:board), do: "records"
+  defp list_key(:steps), do: "weeks"
 
   # Conditional fetch, same contract as the fiber registry's: a 304 is SUCCESS
   # with unchanged data, a 200 carries the list and a fresh etag, anything else

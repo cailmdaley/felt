@@ -20,6 +20,7 @@
     "files": [
       {"env_var": "SHUTTLE_EVENTS_FILE", "leaf": "events.jsonl"},
       {"env_var": "SHUTTLE_COMMITS_FILE", "leaf": "commits.jsonl"},
+      {"env_var": "SHUTTLE_VISITS_FILE", "leaf": "visits.jsonl"},
       {"env_var": "SHUTTLE_SESSIONS_FILE", "leaf": "sessions.jsonl"}
     ],
     "cases": [

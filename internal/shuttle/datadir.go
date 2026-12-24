@@ -65,3 +65,8 @@ func SessionsFile(env *sysenv.Env) (string, bool) {
 func CommitsFile(env *sysenv.Env) (string, bool) {
 	return StatePath(env, "SHUTTLE_COMMITS_FILE", "commits.jsonl")
 }
+
+// VisitsFile is the record of which session opened which fiber, visits.jsonl.
+func VisitsFile(env *sysenv.Env) (string, bool) {
+	return StatePath(env, "SHUTTLE_VISITS_FILE", "visits.jsonl")
+}

@@ -278,8 +278,8 @@ host's stream.
 
 ## The two ledgers
 
-Beside the event stream sit two append-only ledgers, both read by the temporal
-views as **join rung 0** — the structural pairing that replaces an inference.
+Beside the event stream sit three append-only ledgers. The temporal views read the
+first two as **join rung 0** — the structural pairing that replaces an inference.
 
 - `~/.shuttle/sessions.jsonl` (`daemon/lib/shuttle/session_ledger.ex`) pairs a fiber
   with the harness session dispatched against it. **The daemon writes it**, at
@@ -307,6 +307,11 @@ views as **join rung 0** — the structural pairing that replaces an inference.
   are absent — and there is **no fallback**. Only recorded, joined commits are
   ever drawn, so a day with no ledger has no prose rather than a guessed one.
 
-Both are served host-scoped (`/api/v1/sessions`, `/api/v1/commits`) with a
-cross-host `/composite` sibling. `Shuttle.RemoteTemporalRegistry` fetches a
+- `~/.shuttle/visits.jsonl` (`daemon/lib/shuttle/visits.ex`) says which session
+  opened which fiber, in order. `shuttle hook event` writes it on PreToolUse
+  (`internal/shuttlecli/hook_visit.go`), from the whole input, since this stream
+  trims long ones and rolls over. The daemon counts the steps between fibers.
+
+The first two are served host-scoped (`/api/v1/sessions`, `/api/v1/commits`) with a
+cross-host `/composite` sibling; the visits as `/api/v1/steps`, merged by `/api/v1/map/steps`. `Shuttle.RemoteTemporalRegistry` fetches a
 remote's copy when a composite asks for it, never on a timer.

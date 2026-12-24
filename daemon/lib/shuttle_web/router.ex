@@ -61,6 +61,7 @@ defmodule ShuttleWeb.Router do
     get("/map/terrain", MapTerrainController, :show)
     get("/map/names", MapTerrainController, :names)
     get("/map/citers", MapTerrainController, :citers)
+    get("/map/steps", StepsController, :map)
     post("/terminal/reveal", AttachController, :reveal)
     # Start (or find) the tmux session resuming a past harness session on THIS
     # host — the leg /attach forwards to the host that ran it.
@@ -201,6 +202,9 @@ defmodule ShuttleWeb.Router do
     # the commit strip. Host-scoped like /sessions.
     get("/commits/composite", CommitsController, :composite)
     get("/commits", CommitsController, :show)
+    # Where agents went from note to note on this host (~/.shuttle/visits.jsonl).
+    # `/map/steps` is the fleet's, on the ids of the map.
+    get("/steps", StepsController, :show)
     # Native transcript provenance: JSON receipt, with host routing selected
     # from the session ledger or an explicit `host` query parameter.
     get("/transcript", TranscriptController, :show)

@@ -116,6 +116,7 @@ With `~/.config/shuttle/people.json` active ([Who may call the daemon](../shuttl
 | `GET /map/terrain` | local + composite | Aggregated Fleet Map terrain graph, live overlay, DFS fiber `tree`, and `treeLinks`. A leaf's title and uid are left out, and a closed thread is its row in `tree` (`at`) with what the row does not say (cached 120s with stale-while-revalidate, across restarts too; gzip and `ETag`/304; `X-Shuttle-Cache: stale` while a newer map is being built; respects `.gitignore` and `map.json`, whose `quiet` lists continents where an ask shows as resting because it is someone else's to answer) |
 | `GET /map/names` | local (cached) | The titles and uids of every fiber in the place at `?under=<path>`, or of the whole map without it: `{tree: [[parent, segment, title, uid], …]}`, whose first row is the place (gzip and `ETag`/304) |
 | `GET /map/citers` | local + composite | External citing fibers for `?id=<path>` (`&scope=fiber` for directory index fiber alone) |
+| `GET /map/steps` | local + remote caches | Where agents went between fibers, by week: `{notes: [id, …], steps: [[week, a, b, sessions], …], origins}`, `a` and `b` being positions in `notes` (`ETag`/304) |
 | `POST /felt-edit` | owner-routed | Shell `felt edit` on the owning host |
 | `POST /felt-nest` | owner-routed | Shell `felt nest` on the owning host |
 | `GET /search` | local | Search constitution bodies in configured stores |
@@ -208,6 +209,7 @@ Composites refresh remotes on demand (1-minute cache, 5s fetch timeout, disk fal
 | --- | --- | --- |
 | `GET /sessions` | `sessions.jsonl` | Fiber/session pairings (`uid=` filter) |
 | `GET /commits` | `commits.jsonl` | Session-attributed commits with `--shortstat` counts |
+| `GET /steps` | `visits.jsonl` | Sessions that went between two fibers, by week |
 | `GET /sent-files/all` | `events.jsonl` | All sent-file events on this host |
 | `GET /board` | `events.jsonl` | Host-local board records since `since_ms` (`ETag`/`304`) |
 | `GET /board/family` | local + remote board feeds | Family board (`fiber` or `session` or `all=true`, `since_ms`, `viewer`) returning `{family, viewer, records, reach_ms, waiting}` |
