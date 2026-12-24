@@ -73,14 +73,15 @@ func TestUnreadLinesCarriedWhenAWorkerEnds(t *testing.T) {
 		rows []map[string]any
 		want []string
 	}{
-		"queued at the end":           {[]map[string]any{reply, queueRow("enqueue", "why?")}, []string{"why?"}},
-		"said twice, read once":       {[]map[string]any{queueRow("enqueue", "yes"), queueRow("remove", "yes"), queueRow("enqueue", "yes")}, []string{"yes"}},
-		"dequeued after a notice":     {[]map[string]any{queueRow("enqueue", notice), queueRow("enqueue", "hi"), queueRow("dequeue", ""), user([]any{map[string]any{"type": "text", "text": "hi"}}), reply}, nil},
-		"a command read as a wrapper": {[]map[string]any{queueRow("enqueue", notice), queueRow("enqueue", "/goal x"), queueRow("dequeue", ""), user("<command-name>/goal</command-name>"), reply}, nil},
-		"taken back into the editor":  {[]map[string]any{queueRow("enqueue", "draft"), queueRow("popAll", "draft")}, nil},
-		"past the inbox's retention":  {[]map[string]any{old}, nil},
-		"queued without its text":     {[]map[string]any{queueRow("enqueue", "")}, []string{"(The transcript records that a message was queued, but not its text, as for one sent from the Claude app or with an image. If it may matter, ask the human what it said.)"}},
-		"only machine lines":          {[]map[string]any{queueRow("enqueue", notice), queueRow("enqueue", "[from shuttle]\nx")}, nil},
+		"queued at the end":            {[]map[string]any{reply, queueRow("enqueue", "why?")}, []string{"why?"}},
+		"said twice, read once":        {[]map[string]any{queueRow("enqueue", "yes"), queueRow("remove", "yes"), reply, queueRow("enqueue", "yes")}, []string{"yes"}},
+		"absorbed as the session ends": {[]map[string]any{reply, queueRow("enqueue", "why?"), queueRow("remove", "why?"), queueRow("enqueue", notice)}, []string{"why?"}},
+		"dequeued after a notice":      {[]map[string]any{queueRow("enqueue", notice), queueRow("enqueue", "hi"), queueRow("dequeue", ""), user([]any{map[string]any{"type": "text", "text": "hi"}}), reply}, nil},
+		"a command read as a wrapper":  {[]map[string]any{queueRow("enqueue", notice), queueRow("enqueue", "/goal x"), queueRow("dequeue", ""), user("<command-name>/goal</command-name>"), reply}, nil},
+		"taken back into the editor":   {[]map[string]any{queueRow("enqueue", "draft"), queueRow("popAll", "draft")}, nil},
+		"past the inbox's retention":   {[]map[string]any{old}, nil},
+		"queued without its text":      {[]map[string]any{queueRow("enqueue", "")}, []string{"(The transcript records that a message was queued, but not its text, as for one sent from the Claude app or with an image. If it may matter, ask the human what it said.)"}},
+		"only machine lines":           {[]map[string]any{queueRow("enqueue", notice), queueRow("enqueue", "[from shuttle]\nx")}, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -110,7 +111,8 @@ func TestUnreadLinesCarriedWhenAWorkerEnds(t *testing.T) {
 			typed(now.Add(-time.Hour), "s1", "yes"), typed(now, "s1", "/usage"), typed(now, "s2", "elsewhere"),
 			typed(now, "s1", "[from shuttle]\nx"), typed(now, "s1", "yes"))
 		writeJSONLines(t, filepath.Join(root, "brain", "s1", ".system_generated", "logs", "transcript_full.jsonl"),
-			map[string]any{"type": "USER_INPUT", "created_at": now.Add(-time.Hour).UTC().Format(time.RFC3339), "content": "<USER_REQUEST>\nyes\n</USER_REQUEST>"})
+			map[string]any{"type": "USER_INPUT", "created_at": now.Add(-time.Hour).UTC().Format(time.RFC3339), "content": "<USER_REQUEST>\nyes\n</USER_REQUEST>"},
+			map[string]any{"type": "PLANNER_RESPONSE", "created_at": now.Add(-time.Hour).UTC().Format(time.RFC3339)})
 		if got := carried(t, env, dir, "antigravity", "s1"); strings.Join(got, "|") != "yes" {
 			t.Fatalf("carried %q", got)
 		}

@@ -19,7 +19,7 @@ import (
 )
 
 // UnreadLine is a line the human typed while a session was mid-turn, which the
-// harness queued and the session has not taken in. Text is empty when the
+// harness queued and the model has not replied since taking in. Text is empty when the
 // harness queued a message without recording its text, as Claude Code does for
 // one with an image or from Remote Control.
 type UnreadLine struct {
@@ -80,7 +80,7 @@ func MachinePrompt(prompt string) bool {
 }
 
 // UnreadLines reads which of the human's lines a session's own records show
-// queued and never taken in, oldest first. Lines older than the inbox's
+// queued and no model reply followed, oldest first. Lines older than the inbox's
 // retention are left out, since the inbox no longer knows whether it carried
 // them. Codex and Pi keep their queues out of their transcripts, so a session
 // of theirs answers none.
@@ -108,26 +108,29 @@ func UnreadLines(env *sysenv.Env, harnessName, id string) ([]UnreadLine, error) 
 // the content a running turn absorbed. A `dequeue` names nothing: what it took
 // is the user row that follows, or, when the text changed on the way in (a
 // slash command), the oldest typed line, which Claude Code takes ahead of
-// notifications.
+// notifications. Taking a line in only puts it before the next model call, so
+// it stays unread until the model replies: typing during a command moves the
+// command to the background and absorbs the line at once, and the session can
+// end there.
 func unreadClaude(root, id string) ([]UnreadLine, error) {
 	paths, err := filepath.Glob(filepath.Join(root, "*", id+".jsonl"))
 	if err != nil {
 		return nil, err
 	}
-	var queue []UnreadLine
+	var queue, taken []UnreadLine
 	take := func(match func(UnreadLine) bool) bool {
 		i := slices.IndexFunc(queue, match)
 		if i >= 0 {
+			taken = append(taken, queue[i])
 			queue = slices.Delete(queue, i, i+1)
 		}
 		return i >= 0
 	}
-	any := func(UnreadLine) bool { return true }
 	typed := func(l UnreadLine) bool { return !MachinePrompt(l.Text) }
 	for _, path := range paths {
 		dequeued := 0
 		err := eachLine(path, func(line []byte) {
-			if !bytes.Contains(line, []byte(`"queue-operation"`)) && (dequeued == 0 || !bytes.Contains(line, []byte(`"message"`))) {
+			if !bytes.Contains(line, []byte(`"queue-operation"`)) && (dequeued+len(taken) == 0 || !bytes.Contains(line, []byte(`"message"`))) {
 				return
 			}
 			var row struct {
@@ -136,7 +139,9 @@ func unreadClaude(root, id string) ([]UnreadLine, error) {
 				Content     string    `json:"content"`
 				Timestamp   time.Time `json:"timestamp"`
 				IsSidechain bool      `json:"isSidechain"`
+				IsAPIError  bool      `json:"isApiErrorMessage"`
 				Message     struct {
+					Model   string          `json:"model"`
 					Content json.RawMessage `json:"content"`
 				} `json:"message"`
 			}
@@ -159,23 +164,24 @@ func unreadClaude(root, id string) ([]UnreadLine, error) {
 					dequeued--
 				}
 			case "assistant/":
+				if row.IsAPIError || row.Message.Model == "<synthetic>" {
+					return
+				}
 				for ; dequeued > 0; dequeued-- {
 					if !take(typed) {
-						take(any)
+						take(func(UnreadLine) bool { return true })
 					}
 				}
+				taken = nil
 			}
 		})
 		if err != nil {
 			return nil, err
 		}
-		for ; dequeued > 0; dequeued-- {
-			if !take(typed) {
-				take(any)
-			}
-		}
 	}
-	return queue, nil
+	lines := append(taken, queue...)
+	slices.SortStableFunc(lines, func(a, b UnreadLine) int { return a.At.Compare(b.At) })
+	return lines, nil
 }
 
 // messageText is a transcript message's text, given as a string or as blocks.
@@ -199,7 +205,7 @@ func messageText(raw json.RawMessage) string {
 
 // unreadAntigravity compares agy's prompt history, written as each line is
 // submitted, with the conversation's transcript, which a queued line enters
-// only when its turn starts. agy's own slash commands never enter it.
+// only when its turn starts, and is read once the model responds. agy's own slash commands never enter it.
 func unreadAntigravity(root, id string) ([]UnreadLine, error) {
 	var typed []UnreadLine
 	err := eachLine(filepath.Join(filepath.Dir(root), "history.jsonl"), func(line []byte) {
@@ -225,8 +231,9 @@ func unreadAntigravity(root, id string) ([]UnreadLine, error) {
 	if _, err := os.Stat(transcript); errors.Is(err, os.ErrNotExist) {
 		transcript = filepath.Join(logs, "transcript.jsonl")
 	}
+	var taken []UnreadLine
 	err = eachLine(transcript, func(line []byte) {
-		if !bytes.Contains(line, []byte(`"USER_INPUT"`)) {
+		if !bytes.Contains(line, []byte(`"USER_INPUT"`)) && !bytes.Contains(line, []byte(`"PLANNER_RESPONSE"`)) {
 			return
 		}
 		var step struct {
@@ -234,18 +241,27 @@ func unreadAntigravity(root, id string) ([]UnreadLine, error) {
 			Content   string    `json:"content"`
 			CreatedAt time.Time `json:"created_at"`
 		}
-		if json.Unmarshal(line, &step) != nil || step.Type != "USER_INPUT" {
+		if json.Unmarshal(line, &step) != nil {
+			return
+		}
+		if step.Type == "PLANNER_RESPONSE" {
+			taken = nil
+		}
+		if step.Type != "USER_INPUT" {
 			return
 		}
 		content := flat(step.Content)
-		// created_at is in whole seconds, and may precede the history's stamp.
-		if i := slices.IndexFunc(typed, func(l UnreadLine) bool {
-			return !step.CreatedAt.Add(time.Minute).Before(l.At) && strings.Contains(content, flat(l.Text))
-		}); i >= 0 {
-			typed = slices.Delete(typed, i, i+1)
-		}
+		// Lines queued together enter as one step. created_at is in whole
+		// seconds and can precede the history's stamp by several.
+		typed = slices.DeleteFunc(typed, func(l UnreadLine) bool {
+			in := !step.CreatedAt.Add(10*time.Second).Before(l.At) && strings.Contains(content, flat(l.Text))
+			if in {
+				taken = append(taken, l)
+			}
+			return in
+		})
 	})
-	return typed, err
+	return append(taken, typed...), err
 }
 
 // eachLine calls fn with each complete line of a file, however long.

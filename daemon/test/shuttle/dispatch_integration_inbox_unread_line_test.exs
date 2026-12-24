@@ -1,12 +1,12 @@
 defmodule Shuttle.DispatchIntegrationInboxUnreadLineTest do
   # A line the human types while a worker is inside `shuttle handoff`, from
-  # the outside: Claude Code queues it and records only its `enqueue`, the
-  # terminal closes, and the real hook of the next session is offered it.
+  # the outside: Claude Code queues it and absorbs it into the running turn,
+  # the terminal closes before the model replies, and the real hook of the next session is offered it.
   # What the ended worker did read, and what no person typed, stay behind.
   use Shuttle.Test.DispatchIntegrationCase, async: true
   import Shuttle.Test.TranscriptHelpers
 
-  test "a line still queued when a worker hands off reaches the next worker once", %{host: host} do
+  test "a line unanswered when a worker hands off reaches the next worker once", %{host: host} do
     id = armed(host, "tests/unread-line")
     serve_api!(host)
     poller = poller!(host)
@@ -38,6 +38,7 @@ defmodule Shuttle.DispatchIntegrationInboxUnreadLineTest do
       %{type: "assistant", message: %{role: "assistant", content: []}},
       queue.("enqueue", %{content: "[from life/vizier]\nan agent's message"}),
       queue.("enqueue", %{content: line}),
+      queue.("remove", %{content: line, reason: "absorbed_mid_turn"}),
       queue.("enqueue", %{content: notice})
     ]
 

@@ -170,7 +170,7 @@ The board reports such a repeat as sent only when it was delivered; for `unknown
 ### Lines an ended worker never read
 
 When a worker is removed, or its conversation is replaced after ending, the receiver transition (`TransitionFiberReceiver`) reads the old conversation's own records before it writes the new receiver.
-Each line the human typed that they show queued and never taken in becomes an entry in the fiber's inbox: source `human`, turn `ask`, its text verbatim, its sender naming the previous session and when it was typed.
+Each line the human typed that they show queued, with no model reply since it was taken in, becomes an entry in the fiber's inbox: source `human`, turn `ask`, its text verbatim, its sender naming the previous session and when it was typed.
 Handoff, close, rest, a crash and a daemon that was down for any of them all pass through that transition.
 The id is a hash of the session, the time and the text, so a transition repeated after a death carries nothing twice; lines older than the 14-day retention are left out.
 Lines no person typed (`messaging.MachinePrompt`: task notifications, subagent hand-backs, anything headed `[from …]`) are not carried.
@@ -183,8 +183,8 @@ A handoff is not refused, since its successor starts at once.
 
 | Harness | What shows an unread line |
 |---|---|
-| Claude Code | A `queue-operation` `enqueue` in the transcript with no later `remove` or `dequeue`. A message with an image or from Remote Control is recorded without its text; the entry then says only that something was queued |
-| Antigravity | A line in `history.jsonl`, written on submit, that no `USER_INPUT` step of the conversation contains. agy's slash commands are ignored |
+| Claude Code | A `queue-operation` `enqueue` in the transcript and no assistant row after its `remove` or `dequeue`. Typing during a command moves the command to the background and absorbs the line within seconds, so a session that ends there has the line in its transcript and never answered it. A message with an image or from Remote Control is recorded without its text; the entry then says only that something was queued |
+| Antigravity | A line in `history.jsonl`, written on submit, that no `USER_INPUT` step of the conversation contains, or none that a `PLANNER_RESPONSE` follows. agy's slash commands are ignored |
 | Codex, Pi | Nothing: the transcript gets a line only when a turn takes it, so an unread one is lost |
 
 ### Voice and pulses
