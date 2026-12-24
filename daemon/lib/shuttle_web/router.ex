@@ -50,6 +50,8 @@ defmodule ShuttleWeb.Router do
     post("/attach", AttachController, :create)
     # Move Rex (macOS or iOS) to a fiber's live worker (owner-routed); a page's one verb.
     post("/go", GoController, :create)
+    # The same place as a rex:// link, for a device whose Rex is not attached (owner-routed).
+    post("/go/link", GoController, :link)
     # Rex iOS page-holder pane swipe/tap notification (local host only).
     post("/rex/page-focus", RexPageFocusController, :create)
     # Fleet-wide items and focused-thread lifecycle actions for Rex's native palette.

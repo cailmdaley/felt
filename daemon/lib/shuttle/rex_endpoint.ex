@@ -62,6 +62,24 @@ defmodule Shuttle.RexEndpoint do
   end
 
   @doc """
+  The `rex://` link that opens a session, or one tab of it, of this host's Rex
+  server in any Rex app that has the server among its hosts. `binding` names
+  the session and, for a tab, the window, as `Shuttle.Terminal.Rex` records
+  them. Nil while the server has no address another machine can add.
+  """
+  @spec link(map()) :: String.t() | nil
+  def link(%{"session_id" => session} = binding) when is_binary(session) do
+    with %{url: url} when is_binary(url) <- report() do
+      tab = if is_binary(binding["window_id"]), do: [tab: binding["window_id"]], else: []
+      "rex://session?" <> URI.encode_query([host: url, session: session] ++ tab)
+    else
+      _ -> nil
+    end
+  end
+
+  def link(_), do: nil
+
+  @doc """
   Observe the present server, whose `whoami` is `identity`, when the last
   observation is a minute old.
   """

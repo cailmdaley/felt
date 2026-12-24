@@ -18,6 +18,10 @@ defmodule ShuttleWeb.GoController do
   `POST /api/v1/go {target}` goes to a global page's tab instead: `"desk"`,
   `"map"` or `"channels"` (`Shuttle.Go.surface/1`), answering `place` with the
   target, or `"none"` when Rex holds no Desk; 400 for any other target.
+
+  `POST /api/v1/go/link {fiber_id, origin}`, or `{target}`: the same place as a
+  `rex://` link, moving no app (`Shuttle.Go.link/2`). 200 `{url, place}`, `url`
+  null when no link can lead there; the refusals are those of `go`.
   """
 
   use Phoenix.Controller, formats: [:json]
@@ -25,7 +29,7 @@ defmodule ShuttleWeb.GoController do
   import ShuttleWeb.RelayHelpers, only: [relay_json: 3]
 
   def create(conn, %{"target" => target} = params) when is_binary(target) do
-    kind = Enum.find(Shuttle.Terminal.RexPages.surface_kinds(), &(Atom.to_string(&1) == target))
+    kind = surface(target)
 
     case Shuttle.Go.asker(params) do
       {:ok, asker} when kind != nil -> answer(conn, Shuttle.Go.surface(kind, asker))
@@ -45,6 +49,21 @@ defmodule ShuttleWeb.GoController do
   end
 
   def create(conn, _params), do: conn |> put_status(400) |> json(%{error: "fiber_id is required"})
+
+  def link(conn, %{"target" => target}) when is_binary(target) do
+    case surface(target) do
+      nil -> refuse(conn, 400, "unknown target: #{target}")
+      kind -> answer(conn, Shuttle.Go.surface_link(kind))
+    end
+  end
+
+  def link(conn, %{"fiber_id" => fiber_id} = params) when is_binary(fiber_id) and fiber_id != "",
+    do: answer(conn, Shuttle.Go.link(fiber_id, params["origin"]))
+
+  def link(conn, params), do: create(conn, Map.take(params, []))
+
+  defp surface(target),
+    do: Enum.find(Shuttle.Terminal.RexPages.surface_kinds(), &(Atom.to_string(&1) == target))
 
   defp answer(conn, {:ok, answer}), do: json(conn, answer)
 

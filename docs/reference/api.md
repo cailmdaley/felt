@@ -109,6 +109,7 @@ With `~/.config/shuttle/people.json` active ([Who may call the daemon](../shuttl
 | `POST /transition` | owner-routed | Verdict write (tempered, discarded, awaiting review) |
 | `POST /attach` | local | Open a live worker or past-session viewer in local Rex/SSH tmux (`select_only: true` focuses an existing Rex window without launching/raising) |
 | `POST /go` | owner-routed | Show a fiber's live worker or view-only Rex place (`{fiber_id, origin, platform?, live_only?}`), or open a global Rex tab (`{"target": "desk"\|"map"\|"channels"}`). The Mac's app moves unless `platform` is `"ios"` or `client_id` names the Rex app that asked |
+| `POST /go/link` | owner-routed | The same place as a link, moving no app (`{fiber_id, origin}` or `{"target": …}` → `{url, place}`). `url` is the `rex://session` link to the owner's Rex server, session and tab, or null when no link can lead there |
 | `POST /rex/page-focus` | local | iOS `page-holder.sh` Focus-In/tap hook opening loopback URLs in Rex's in-app browser and bouncing worker splits back to Chat |
 | `GET /palette` | local (cached) | Entries and contextual lifecycle actions for Rex's `⌘P` palette (`session_id`, `window_id`, `block_id`); `show` is `open`, `finished` or `focused` for a part of it |
 | `GET /now` | local (cached) | What waits on the human, what runs and what just ended across the fleet, one row a thread with the words to read (`items`), and the agents recent threads ran (`starts`), for Rex's **Shuttle: Now…** |

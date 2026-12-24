@@ -118,6 +118,23 @@ defmodule ShuttleWeb.GoControllerTest do
 
   defp go(body), do: post(api_conn(), "/api/v1/go", Jason.encode!(body))
 
+  defp link(body), do: post(api_conn(), "/api/v1/go/link", Jason.encode!(body))
+
+  # This host's Rex server as another machine's app reaches it.
+  defp reachable! do
+    status = %{
+      "tailscale" => %{
+        "state" => "running",
+        "https" => %{"state" => "available", "url" => "https://box-rex.example.test"}
+      }
+    }
+
+    FakeRex.reply("server.status", {Jason.encode!(status), 0})
+    :ok = Shuttle.RexEndpoint.refresh(FakeRex, %{})
+  end
+
+  defp query(url), do: url |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query()
+
   defp requests(method),
     do: for({_, _, opts} <- FakeRex.calls(), r = decoded(opts), r && r["method"] == method, do: r)
 
@@ -323,6 +340,75 @@ defmodule ShuttleWeb.GoControllerTest do
     Env.put_app_env(:forward_response, {:error, :econnrefused})
     assert %{"error" => error} = go(%{fiber_id: "far", origin: "remote-a"}) |> json_response(502)
     assert error =~ "remote-a"
+  end
+
+  test "a live worker's link names its server, session and tab, and moves no app" do
+    assert :ok = Rex.launch(FakeRex, @name, "/tmp", "worker.sh", [])
+
+    assert %{"url" => nil, "place" => "live"} =
+             link(%{fiber_id: uid("live")}) |> json_response(200)
+
+    reachable!()
+
+    assert %{"url" => "rex://session?" <> _ = url, "place" => "live"} =
+             link(%{fiber_id: uid("live"), origin: "test-host"}) |> json_response(200)
+
+    assert {:ok, %{"bindings" => %{@name => binding}}} = Shuttle.Terminal.RexBindings.read()
+
+    assert query(url) == %{
+             "host" => "https://box-rex.example.test",
+             "session" => binding["session_id"],
+             "tab" => binding["window_id"]
+           }
+
+    assert requests("client.perform") == []
+    refute activated?()
+  end
+
+  test "a quiet fiber's link leads to its view-only place, and a page's to its tab", %{
+    tmp_dir: dir
+  } do
+    reachable!()
+
+    # With pages off there is no place to lead to.
+    assert %{"url" => nil, "place" => "none"} =
+             link(%{fiber_id: uid("quiet")}) |> json_response(200)
+
+    assert %{"url" => nil, "place" => "none"} = link(%{target: "map"}) |> json_response(200)
+
+    host = Path.join(dir, "host.json")
+    File.write!(host, ~s({"pages":{"enabled":true,"base":"http://hub.test:4000","desk":true}}))
+    Env.put_env("SHUTTLE_HOST_CONFIG_FILE", host)
+
+    assert %{"url" => url, "place" => "view"} =
+             link(%{fiber_id: uid("quiet")}) |> json_response(200)
+
+    assert %{"url" => map, "place" => "map"} = link(%{target: "map"}) |> json_response(200)
+    assert {:ok, doc} = Shuttle.Terminal.RexBindings.read()
+
+    for {url, place} <- [{url, doc["places"][uid("quiet")]}, {map, doc["map"]}] do
+      assert %{"session" => session, "tab" => tab} = query(url)
+      assert {session, tab} == {place["session_id"], place["window_id"]}
+    end
+
+    assert requests("client.perform") == []
+    refute activated?()
+  end
+
+  test "an owner makes the link to its own worker; what cannot be linked is refused as go refuses it" do
+    answer = ~s({"url":"rex://session?host=x&session=s","place":"live"})
+    Env.put_app_env(:forward_response, {:ok, 200, answer})
+
+    assert %{"url" => "rex://session?host=x&session=s"} =
+             link(%{fiber_id: "far", origin: "remote-a"}) |> json_response(200)
+
+    assert_received {:forward, "http://worker.example.test:4000/api/v1/go/link",
+                     %{"fiber_id" => "far"}}
+
+    assert link(%{fiber_id: "nowhere"}) |> json_response(404)
+    assert link(%{fiber_id: "live", origin: "missing-owner"}) |> json_response(400)
+    assert link(%{target: "garden"}) |> json_response(400)
+    assert link(%{origin: "test-host"}) |> json_response(400)
   end
 
   test "an unknown origin is refused before any local read; a body without a fiber is a 400" do

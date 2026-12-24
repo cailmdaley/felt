@@ -19,9 +19,23 @@ defmodule Shuttle.Go do
   whether the fiber has a live worker or a view-only place; `went: false` with
   place `live` or `view` means Rex could not show it (that app is not attached
   to the worker's Rex server, or no terminal holds it).
+
+  `link` answers the same place as a link instead of moving an app
+  (`POST /api/v1/go/link`), for a device whose Rex is closed or is asked from
+  outside Rex: a phone's Home Screen, a message.
   """
 
-  alias Shuttle.{Env, FiberDocuments, OpenTrace, OriginRouter, Poller, Remote, Terminal}
+  alias Shuttle.{
+    Env,
+    FiberDocuments,
+    OpenTrace,
+    OriginRouter,
+    Poller,
+    Remote,
+    RexEndpoint,
+    Terminal
+  }
+
   alias Shuttle.Terminal.{Rex, RexLayout, RexPageFocus}
 
   @none %{went: false, place: "none"}
@@ -105,7 +119,7 @@ defmodule Shuttle.Go do
   """
   @spec surface(atom(), keyword()) :: {:ok, answer()} | {:error, term()}
   def surface(kind, opts \\ []) do
-    if Terminal.primary() == Rex and match?({:ok, %{desk: true}}, Shuttle.Host.pages()) do
+    if desk?() do
       {found, app} = beside_app(opts, fn -> RexLayout.ensure_surface(runner(), kind) end)
 
       with {:ok, entry} <- found, {:ok, moved} <- move(entry, app, opts) do
@@ -122,6 +136,65 @@ defmodule Shuttle.Go do
     if Terminal.primary() == Rex,
       do: show(name, Keyword.put(opts, :live_only, true)),
       else: {:ok, @unshown}
+  end
+
+  @doc """
+  The place of `fiber_id`, owned by `origin`, as a link that opens it in Rex on
+  whatever device follows it (`RexEndpoint.link/1`). No app is moved. The place
+  is the one `go/3` shows: a live worker's window, or a view-only place, made
+  where the fiber has none.
+
+  `{:ok, %{url: url, place: place}}`, with `url` nil when no link can lead
+  there: this host's Rex has no address of its own, no Rex terminal holds the
+  worker, or pages are off. An owner's answer is relayed verbatim.
+  """
+  @spec link(String.t(), String.t() | nil) ::
+          {:ok, %{url: String.t() | nil, place: String.t()}}
+          | {:forwarded, non_neg_integer(), String.t()}
+          | {:error, term()}
+  def link(fiber_id, origin) do
+    case OriginRouter.route(origin) do
+      {:error, _} = error ->
+        error
+
+      :local ->
+        with {:ok, fiber} <- fiber(fiber_id), do: linked(fiber, fiber_id)
+
+      {:remote, %Remote{} = remote} ->
+        OriginRouter.forward(remote, "/api/v1/go/link", %{"fiber_id" => fiber_id},
+          forward_timeout_ms: @owner_ms
+        )
+    end
+  end
+
+  @doc "The tab of a global page, as a link (`surface/2`, `link/2`)."
+  @spec surface_link(atom()) ::
+          {:ok, %{url: String.t() | nil, place: String.t()}} | {:error, term()}
+  def surface_link(kind) do
+    if desk?() do
+      with {:ok, entry} <- RexLayout.ensure_surface(runner(), kind),
+           do: {:ok, %{url: RexEndpoint.link(entry), place: Atom.to_string(kind)}}
+    else
+      {:ok, %{url: nil, place: "none"}}
+    end
+  end
+
+  defp linked(fiber, fiber_id) do
+    case Poller.live_worker(fiber["uid"] || fiber_id) do
+      nil ->
+        if pages?() do
+          with {:ok, place} <- RexLayout.ensure_place(runner(), fiber),
+               do: {:ok, %{url: RexEndpoint.link(place), place: "view"}}
+        else
+          {:ok, %{url: nil, place: "none"}}
+        end
+
+      worker ->
+        case Terminal.locate_target(runner(), worker.session) do
+          {Rex, binding} -> {:ok, %{url: RexEndpoint.link(binding), place: "live"}}
+          _ -> {:ok, %{url: nil, place: "live"}}
+        end
+    end
   end
 
   @doc "The HTTP status and words for a refused go."
@@ -147,7 +220,7 @@ defmodule Shuttle.Go do
   end
 
   defp show_place(fiber, opts) do
-    if Terminal.primary() == Rex and match?({:ok, _}, Shuttle.Host.pages()) do
+    if pages?() do
       {found, app} =
         beside_app(opts, fn ->
           OpenTrace.step(:place, fn -> RexLayout.ensure_place(runner(), fiber) end)
@@ -260,6 +333,11 @@ defmodule Shuttle.Go do
   defp opened(:ok), do: {:ok, @live}
   defp opened({:error, {:absent, _}}), do: {:ok, @unshown}
   defp opened({:error, _} = error), do: error
+
+  defp pages?, do: Terminal.primary() == Rex and match?({:ok, _}, Shuttle.Host.pages())
+
+  defp desk?,
+    do: Terminal.primary() == Rex and match?({:ok, %{desk: true}}, Shuttle.Host.pages())
 
   defp opener, do: Env.app(:opener_impl, Shuttle.Opener)
   defp runner, do: Env.app(:rex_runner, Shuttle.Runner.Default)
