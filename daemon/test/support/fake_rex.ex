@@ -196,12 +196,9 @@ defmodule Shuttle.Test.FakeRex do
     without = Enum.reject(windows, &(&1["window_id"] == wid))
 
     windows =
-      case params["index"] do
-        idx when is_integer(idx) ->
-          List.insert_at(without, max(0, min(idx, length(without))), window)
-
-        _ ->
-          without ++ [window]
+      case Enum.find_index(without, &(&1["window_id"] == params["before_window_id"])) do
+        nil -> without ++ [window]
+        index -> List.insert_at(without, index, window)
       end
 
     {%{}, put_in(state, [:sessions, sid], Map.put(session, :windows, windows))}

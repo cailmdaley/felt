@@ -29,6 +29,17 @@ defmodule Shuttle.Terminal.RexRealPagesTest do
     split
   end
 
+  test "a root launched after its threads takes the family's first tab", %{root: root} do
+    Env.put_app_env(:terminal_backend, Backend)
+    pages_on(root)
+    family = "work/late-root"
+    Shuttle.Test.RexFamilyStore.write(root, [family, family <> "/a", family <> "/b"])
+    for leaf <- ["/a", "/b"], do: launch(root, family <> leaf)
+    {_, b} = launch(root, family)
+    assert {:ok, windows} = Rex.windows(@runner, b["session_id"])
+    assert Enum.map(windows, & &1["label"]) == ["late-root", "└ a", "└ b"]
+  end
+
   test "a real launch splits the window and the holder titles its block with the page URL",
        %{root: root} do
     Env.put_app_env(:terminal_backend, Backend)

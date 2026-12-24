@@ -1408,7 +1408,7 @@ defmodule Shuttle.Terminal.RexLayout do
   end
 
   defp move_window_first(runner, sid, wid) do
-    case Rex.move_window(runner, sid, wid, 0) do
+    case Rex.move_window_first(runner, sid, wid) do
       {:ok, _} -> :ok
       {:error, :not_found} -> :ok
       error -> Logger.warning("Cannot move family view window #{wid} to Tab 1: #{inspect(error)}")

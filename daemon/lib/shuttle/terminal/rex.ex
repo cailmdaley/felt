@@ -488,7 +488,7 @@ defmodule Shuttle.Terminal.Rex do
                 with {:ok, reply} <- Rex.new_window(runner, sid, window, rex_opts),
                      {:ok, b} <- window_binding(sid, reply) do
                   if pages_enabled?() and family != nil and family.fiber == root do
-                    _ = Rex.move_window(runner, sid, b["window_id"], 0)
+                    _ = Rex.move_window_first(runner, sid, b["window_id"])
                   end
 
                   {:ok, b, false}

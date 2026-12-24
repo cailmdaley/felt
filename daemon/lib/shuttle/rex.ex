@@ -190,8 +190,21 @@ defmodule Shuttle.Rex do
   def close_window(runner, sid, wid),
     do: call(runner, "session.close_window", %{"window_id" => wid}, session: sid)
 
-  def move_window(runner, sid, wid, index) when is_integer(index),
-    do: call(runner, "session.move_window", %{"window_id" => wid, "index" => index}, session: sid)
+  @doc "Make `wid` its session's first window."
+  def move_window_first(runner, sid, wid) do
+    case windows(runner, sid) do
+      {:ok, [%{"window_id" => first} | _]} when first != wid ->
+        call(runner, "session.move_window", %{"window_id" => wid, "before_window_id" => first},
+          session: sid
+        )
+
+      {:ok, _} ->
+        {:ok, %{}}
+
+      error ->
+        error
+    end
+  end
 
   def destroy(runner, sid), do: call(runner, "session.destroy", %{}, session: sid)
 
