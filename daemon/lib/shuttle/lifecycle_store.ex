@@ -10,7 +10,8 @@ defmodule Shuttle.LifecycleStore do
   Conclude the observed standing run whose worker exited without handing off:
   `shuttle conclude-run` stamps `handed_off_at` under the document lock and
   leaves the constitution armed for its next tick. A newer run, a handoff, or a
-  human pause or retirement is left as it stands.
+  human pause or retirement is left as it stands. `:unserved_due`, the occurrence
+  of a scheduled run that began no conversation, leaves that occurrence due.
   """
   def conclude(fiber_id, opts \\ []) do
     with {:ok, path, _, fm, _} <- FiberDoc.read(fiber_id) do
@@ -23,7 +24,8 @@ defmodule Shuttle.LifecycleStore do
         "host" => Keyword.get(opts, :own_host_id, Shuttle.Env.get("SHUTTLE_HOST")),
         "dispatched_at" => Map.get(runtime, "dispatched_at", ""),
         "run_id" => Map.get(runtime, "run_id", ""),
-        "recovery" => Keyword.get(opts, :recovery, false)
+        "recovery" => Keyword.get(opts, :recovery, false),
+        "unserved_due" => Keyword.get(opts, :unserved_due, "")
       }
 
       case Shuttle.CLI.run(["conclude-run", "--request-json", Jason.encode!(request)],

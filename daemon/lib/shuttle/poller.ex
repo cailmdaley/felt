@@ -4076,7 +4076,8 @@ defmodule Shuttle.Poller do
   # The harness came up and began no conversation, so nothing is lost by
   # stopping it: it gets one second try with the same launch message. When that
   # one does not begin either, the card says so, whoever answers for the work is
-  # told, and the poll tries again after the preflight cooldown.
+  # told, and the poll tries again after the preflight cooldown: a schedule's
+  # occurrence is due again, and only an ad-hoc run waits for whoever started it.
   defp retry_unbegun_worker(state, fiber_id, worker, token) do
     runtime_key = running_key(state, fiber_id)
     name = worker.agent_id || worker.context_harness
@@ -4090,13 +4091,17 @@ defmodule Shuttle.Poller do
       {{{:ok, _}, state}, true} ->
         text =
           "#{name} opened twice and never began a conversation. Google's service may be " <>
-            "down, or agy may be signed out on this host. Shuttle tries again in a few minutes."
+            "down, or agy may be signed out on this host. " <>
+            if(StandingRole.ad_hoc_run?(worker[:run_id]),
+              do: "Start it again once that is settled.",
+              else: "Shuttle tries again in a few minutes."
+            )
 
         Logger.warning("#{fiber_address(worker)}: #{text}")
         state = record_dispatch_failure(state, worker, {:never_began, text})
         {entries, _live, _reachable} = cached_thread_inputs(state)
         Shuttle.Threads.Results.report_unbegun(worker, text, entries)
-        conclude_worker_exit(state, runtime_key, worker)
+        conclude_worker_exit(state, runtime_key, Map.put(worker, :unbegun, true))
 
       {{{:ok, _}, state}, _} ->
         case fetch_fiber_full(fiber_id, state) do
@@ -4106,7 +4111,7 @@ defmodule Shuttle.Poller do
             elem(Launch.do_dispatch_fiber(state, fiber, opts), 0)
 
           _ ->
-            conclude_worker_exit(state, runtime_key, worker)
+            conclude_worker_exit(state, runtime_key, Map.put(worker, :unbegun, true))
         end
     end
   end
@@ -4154,10 +4159,13 @@ defmodule Shuttle.Poller do
             state
 
           standing?(fiber) ->
-            StandingRoles.conclude_standing_run(fiber_id,
-              observed: Map.get(meta, :run_observation, fiber),
-              runner: state.runner,
-              own_host_id: state.own_host_id
+            StandingRoles.conclude_standing_run(
+              fiber_id,
+              [
+                observed: Map.get(meta, :run_observation, fiber),
+                runner: state.runner,
+                own_host_id: state.own_host_id
+              ] ++ if(meta[:unbegun], do: StandingRoles.unserved(fiber, meta), else: [])
             )
 
             if StandingRole.inbox_run?(Map.get(meta, :run_id)),

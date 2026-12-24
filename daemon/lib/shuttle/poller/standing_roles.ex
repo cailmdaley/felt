@@ -204,6 +204,18 @@ defmodule Shuttle.Poller.StandingRoles do
     end
   end
 
+  # How a run that began no conversation concludes: it served nothing, so the
+  # occurrence that started it stays due, and one that elapsed during an
+  # unscheduled run still fires.
+  def unserved(fiber, meta) do
+    with false <- StandingRole.unscheduled_run?(meta[:run_id]),
+         {:ok, %StandingRole{prev_due: %DateTime{} = due}} <- standing_role_from_fiber(fiber) do
+      [unserved_due: DateTime.to_iso8601(due)]
+    else
+      _ -> [recovery: true]
+    end
+  end
+
   # Parse the standing constitutions straight from the candidate documents. The role's
   # display next_due is computed
   # from cron in `standing_role_snapshots`, and paused/retired are document

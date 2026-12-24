@@ -193,6 +193,10 @@ defmodule Shuttle.StandingRole do
     "inbox-#{DateTime.to_unix(now, :millisecond)}"
   end
 
+  @doc "Whether `run_id` names a run someone started (`ad_hoc_run_id/1`)."
+  @spec ad_hoc_run?(term()) :: boolean()
+  def ad_hoc_run?(run_id), do: is_binary(run_id) and String.starts_with?(run_id, "adhoc-")
+
   @doc "Whether `run_id` names a run started for messages (`inbox_run_id/1`)."
   @spec inbox_run?(String.t() | nil) :: boolean()
   def inbox_run?(run_id), do: is_binary(run_id) and String.starts_with?(run_id, "inbox-")

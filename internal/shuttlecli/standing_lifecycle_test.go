@@ -131,6 +131,20 @@ func TestConcludeStandingRun(t *testing.T) {
 			t.Fatalf("recovery stamp %v, want %v", got, want)
 		}
 	})
+	t.Run("a run that began nothing is taken back, leaving its occurrence due", func(t *testing.T) {
+		t.Parallel()
+		st, req := seedConclude(t, felt.StatusActive, run())
+		due := time.Date(2026, 1, 2, 8, 59, 30, 0, time.UTC)
+		req.UnservedDue = due.Format(time.RFC3339)
+		if _, err := concludeStandingRun(req); err != nil {
+			t.Fatal(err)
+		}
+		got := mustRead(t, st, "role")
+		runtime := shuttleRuntimeMap(t, got)
+		if !handedOffAt(t, got).Before(due) || runtime["dispatched_at"] != nil || runtime["run_id"] != nil {
+			t.Fatalf("the occurrence must stay due: %v", runtime)
+		}
+	})
 	for name, tc := range map[string]struct {
 		status  string
 		runtime map[string]any

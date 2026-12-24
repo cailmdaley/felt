@@ -17,6 +17,7 @@ type standingTransitionRequest struct {
 	DispatchedAt string `json:"dispatched_at"`
 	RunID        string `json:"run_id"`
 	Recovery     bool   `json:"recovery"`
+	UnservedDue  string `json:"unserved_due"`
 }
 
 type standingTransitionResult struct {
@@ -50,7 +51,9 @@ func sameDispatchInstant(observed, current string) bool {
 // conclusion is stamped at the run's dispatch instant, so an occurrence that
 // elapsed during the run still fires: the daemon asks for one for a run whose
 // worker exited while it was down, and for an idle ad-hoc or inbox run that a
-// due occurrence supersedes.
+// due occurrence supersedes. UnservedDue names the occurrence of a scheduled
+// run that began no conversation: the run is taken back, stamped just before
+// that occurrence and without its dispatch, so the occurrence is due again.
 func concludeStandingRun(req standingTransitionRequest) (standingTransitionResult, error) {
 	result := standingTransitionResult{}
 	if req.Host == "" {
@@ -75,6 +78,17 @@ func concludeStandingRun(req standingTransitionRequest) (standingTransitionResul
 		at := time.Now().UTC()
 		if req.Recovery {
 			at = dispatch.UTC()
+		}
+		if req.UnservedDue != "" {
+			due := shuttle.RuntimeTimestamp(req.UnservedDue)
+			if due.IsZero() {
+				return fmt.Errorf("unreadable occurrence %q", req.UnservedDue)
+			}
+			at = due.Add(-time.Second).UTC()
+			runtime := felt.MappingValueNode(f.ExtraFields["shuttle"], "runtime")
+			for _, key := range []string{"dispatched_at", "session_uuid", "run_id"} {
+				felt.RemoveMappingKey(runtime, key)
+			}
 		}
 		if err := shuttle.SetRuntimeField(f, "handed_off_at", at.Format(time.RFC3339Nano)); err != nil {
 			return err

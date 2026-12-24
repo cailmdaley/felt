@@ -1859,6 +1859,57 @@ defmodule Shuttle.PollerIdentityTest do
         assert Enum.any?(said, &(&1 =~ "context-mailbox put" and &1 =~ "Read Henry's DM"))
       end)
     end
+
+    # The vizier's 15:00 post on dapmcw68, 24 December: agy opened twice without
+    # a conversation, and the day's occurrence was gone.
+    @tag :timing
+    test "leaves the occurrence it was started for due", context do
+      id = "tests/agy-never-began-standing"
+      Env.put_app_env(:felt_runner, MockRunner)
+      now = DateTime.utc_now()
+      due = DateTime.add(now, -60, :second)
+      MockRunner.set_fiber(id, make_fiber(id))
+
+      MockRunner.set_shuttle(id, """
+      kind: standing
+      agent: agy-neon
+      project_dir: #{context.root}
+      schedule:
+        expr: "0 15 * * *"
+        tz: Europe/Paris
+      runtime:
+        dispatched_at: #{DateTime.to_iso8601(DateTime.add(now, -86_400, :second))}
+        handed_off_at: #{DateTime.to_iso8601(DateTime.add(now, -86_000, :second))}
+      resolved:
+        prev_due: #{DateTime.to_iso8601(due)}
+        next_due: #{DateTime.to_iso8601(DateTime.add(due, 86_400, :second))}
+      """)
+
+      {:ok, poller} =
+        start_poller!(
+          runner: UnbegunAgyRunner,
+          own_host_id: "test-host",
+          poll_interval_ms: 60_000,
+          max_concurrent_workers: 5,
+          felt_stores: [context.root]
+        )
+
+      settle_poller!(poller)
+
+      assert_eventually(fn ->
+        assert length(File.ls!(Path.join(context.proc, "launches"))) == 2
+        assert :sys.get_state(poller).running == %{}
+        runtime = get_in(MockRunner.fiber(id), ["shuttle", "runtime"])
+        refute runtime["dispatched_at"]
+      end)
+
+      fiber = MockRunner.fiber(id)
+      assert Shuttle.Poller.StandingRoles.standing_role_due?(fiber)
+
+      # The cooldown, not the schedule, holds the next try.
+      sync_poll_cycle!(poller)
+      assert length(File.ls!(Path.join(context.proc, "launches"))) == 2
+    end
   end
 
   defp adopt_agy!(context, id, conversation) do
