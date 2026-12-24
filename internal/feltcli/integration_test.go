@@ -48,12 +48,17 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// felt runs the binary in dir with args, returns stdout+stderr.
+// felt runs the binary in dir with args. It returns what a script would capture,
+// stdout alone, or stdout+stderr when the command failed.
 func felt(dir string, args ...string) (string, error) {
 	cmd := exec.Command(binaryPath, args...)
 	cmd.Dir = dir
-	out, err := cmd.CombinedOutput()
-	return string(out), err
+	var stdout, stderr strings.Builder
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		return stdout.String() + stderr.String(), err
+	}
+	return stdout.String(), nil
 }
 
 // mustFelt runs felt and fails the test on error.
