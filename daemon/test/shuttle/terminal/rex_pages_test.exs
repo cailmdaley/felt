@@ -53,7 +53,7 @@ defmodule Shuttle.Terminal.RexPagesTest do
     assert ["--autostart=false", "--timeout", "5s" | _] = args
 
     assert spec == %{
-             "label" => "design/family",
+             "label" => "family",
              "initial_windows" => [
                %{
                  "window_label" => "└ a",

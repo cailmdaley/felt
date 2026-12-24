@@ -68,30 +68,202 @@ defmodule Shuttle.Terminal.RexTree do
     Map.put(family(path, rows), :uid, row && row["uid"])
   end
 
-  def session_label(root), do: root |> String.split("/") |> Enum.take(-2) |> Enum.join("/")
+  # Leaves that say what kind of thread this is and not which one.
+  @generic_leaves ["orchestrator"]
+
+  @doc """
+  The name Rex shows for each of the fiber paths `paths`, no two alike: the
+  shortest end of the path that no other one ends in. A generic leaf gives way
+  to its parent (`unions/shapes/orchestrator` is `shapes`) unless another path
+  could be read that way, and then takes a parent segment along
+  (`shapes/orchestrator`).
+  """
+  def names(paths) do
+    paths = Enum.uniq(paths)
+    parents = paths |> Enum.map(&generic_parent/1) |> Enum.reject(&is_nil/1)
+    ends = paths |> Enum.flat_map(&ends/1) |> Enum.frequencies()
+    parent_ends = parents |> Enum.flat_map(&ends/1) |> Enum.frequencies()
+
+    Map.new(paths, fn path ->
+      own = Enum.filter(ends(path), &(ends[&1] == 1))
+
+      name =
+        case generic_parent(path) do
+          nil ->
+            List.first(own)
+
+          parent ->
+            Enum.find(ends(parent), &(ends[&1] == nil and parent_ends[&1] == 1)) ||
+              Enum.find(own, &String.contains?(&1, "/"))
+        end
+
+      {path, name || path}
+    end)
+  end
+
+  @doc "Every name `names/1` could give `path`, whatever else is live."
+  def readings(path) do
+    parent = generic_parent(path)
+    ends(path) ++ if(parent, do: ends(parent), else: [])
+  end
+
+  # The ends of a path, shortest first.
+  defp ends(path) do
+    path
+    |> String.split("/")
+    |> Enum.reverse()
+    |> Enum.scan(fn segment, tail -> segment <> "/" <> tail end)
+  end
+
+  defp generic_parent(path) do
+    case path |> String.split("/") |> Enum.split(-1) do
+      {[_ | _] = parent, [leaf]} when leaf in @generic_leaves -> Enum.join(parent, "/")
+      _ -> nil
+    end
+  end
+
+  @doc "The fiber paths `rex.json` holds: its workers, viewers and places, and the families they stand in."
+  def live_paths(doc) do
+    entries =
+      for kind <- ["bindings", "viewers", "places"], {_, b} <- doc[kind] || %{}, do: b["fiber"]
+
+    (entries ++ Map.keys(doc["families"] || %{}) ++ Map.keys(doc["views"] || %{}))
+    |> Enum.filter(&(is_binary(&1) and &1 != ""))
+    |> Enum.uniq()
+  end
 
   @doc "The Rex session label a worker's family session carries, or nil when it has no family binding."
   def worker_session_label(name) do
     case Bindings.read() do
-      {:ok, %{"bindings" => %{^name => %{"family" => family}}}} when is_binary(family) ->
-        session_label(family)
+      {:ok, %{"bindings" => %{^name => %{"family" => family}}} = doc} when is_binary(family) ->
+        names([family | live_paths(doc)])[family]
 
       _ ->
         nil
     end
   end
 
-  @doc "Order tabs by fiber path, with deterministic ties; label by constitution depth."
-  def layout(entries) do
+  @doc """
+  Move `rex.json` to where the fiber tree holds its fibers now, matched by uid:
+  a renamed or moved fiber's worker, viewer, place and view take its new path,
+  and a renamed family root takes its session along. A fiber moved out of its
+  family keeps the family it was launched in. `true` when anything moved.
+  """
+  def follow(rows \\ cached_rows()) do
+    with [_ | _] <- rows,
+         {:ok, doc} <- Bindings.read(),
+         false <- followed(doc, rows) == doc,
+         :ok <- Bindings.rewrite(&followed(&1, rows)) do
+      true
+    else
+      _ -> false
+    end
+  end
+
+  defp followed(doc, rows) do
+    paths =
+      for row <- rows,
+          uid = row["uid"],
+          path = row["slug"] || row["id"],
+          is_binary(uid) and is_binary(path),
+          reduce: %{},
+          do: (acc -> Map.update(acc, uid, [path], &[path | &1]))
+
+    now = fn uid, path ->
+      case paths[uid] do
+        [first | _] = held -> if path in held, do: path, else: first
+        nil -> path
+      end
+    end
+
+    entries =
+      for kind <- ["bindings", "viewers", "places"],
+          {key, b} <- doc[kind] || %{},
+          is_binary(b["fiber"]),
+          do: {kind, key, b, entry_uid(kind, key, b, doc)}
+
+    root_uids =
+      Map.merge(
+        for(
+          {_, _, %{"fiber" => path, "family" => path}, uid} <- entries,
+          into: %{},
+          do: {path, uid}
+        ),
+        for({root, %{"uid" => uid}} <- doc["views"] || %{}, into: %{}, do: {root, uid})
+      )
+
+    families = doc["families"] || %{}
+
+    renamed =
+      for {root, uid} <- root_uids,
+          new = now.(uid, root),
+          new != root and not Map.has_key?(families, new) and family(new, rows).family == new,
+          into: %{},
+          do: {root, new}
+
+    root_of = &Map.get(renamed, &1, &1)
+    rekey = &Map.new(&1, fn {root, value} -> {root_of.(root), value} end)
+
+    doc =
+      Enum.reduce(entries, doc, fn {kind, key, b, uid}, doc ->
+        moved = move(b, now.(uid, b["fiber"]), root_of.(b["family"]), rows)
+        if moved == b, do: doc, else: put_in(doc, [kind, key], moved)
+      end)
+
+    if renamed == %{} do
+      doc
+    else
+      views =
+        for {root, view} <- doc["views"] || %{},
+            new = root_of.(root),
+            into: %{},
+            do: {new, if(new == root, do: view, else: %{view | "fiber" => new, "family" => new})}
+
+      Map.merge(doc, %{"families" => rekey.(families), "views" => views})
+    end
+  end
+
+  defp move(%{"fiber" => fiber, "family" => root} = b, fiber, root, _rows), do: b
+
+  defp move(b, fiber, root, rows) do
+    b = Map.put(b, "fiber", fiber)
+
+    case family(fiber, rows) do
+      %{family: ^root, depth: depth} -> Map.merge(b, %{"family" => root, "depth" => depth})
+      _ when is_binary(root) -> Map.put(b, "family", root)
+      _ -> b
+    end
+  end
+
+  defp entry_uid("places", uid, _, _), do: uid
+
+  defp entry_uid(_, name, b, doc) do
+    Shuttle.ULID.from_tmux(name |> String.split("@") |> hd()) || b["page_uid"] ||
+      Enum.find_value(doc["places"] || %{}, fn {uid, place} ->
+        if is_binary(b["window_id"]) and
+             {place["session_id"], place["window_id"]} == {b["session_id"], b["window_id"]},
+           do: uid
+      end)
+  end
+
+  @doc """
+  Order tabs by fiber path, with deterministic ties; label each by its name in
+  `names` (`names/1` over every live path), indented by constitution depth.
+  """
+  def layout(entries, names) do
     entries
     |> Enum.sort_by(
       &{String.split(&1.fiber, "/"), Map.get(&1, :suffix, ""), Map.get(&1, :window_id, "")}
     )
     |> Enum.map(fn entry ->
       depth = Map.get(entry, :depth, 0)
-      leaf = entry.fiber |> String.split("/") |> List.last()
       prefix = if depth == 0, do: "", else: String.duplicate("\u2003", depth - 1) <> "└ "
-      Map.put(entry, :label, prefix <> leaf <> Map.get(entry, :suffix, ""))
+
+      Map.put(
+        entry,
+        :label,
+        prefix <> Map.fetch!(names, entry.fiber) <> Map.get(entry, :suffix, "")
+      )
     end)
   end
 
@@ -122,18 +294,21 @@ defmodule Shuttle.Terminal.RexTree do
   end
 
   @doc """
-  Retire empty family sessions, relabel Rex's sessions and windows to the fiber
-  tree, and ask `Shuttle.RexView` to reconcile the workers' pages. Display
+  Follow the fibers to their current paths, retire empty family sessions,
+  relabel Rex's sessions and windows to the fiber tree, and ask `Shuttle.RexView` to reconcile the workers' pages. Display
   only: a failed projection cannot invalidate a successful terminal mutation.
   """
   def refresh(runner) do
     result =
       Terminal.with_lock({__MODULE__, :projection}, fn ->
+        follow()
+
         with :ok <- Shuttle.Terminal.Rex.sweep(runner),
              {:ok, doc} <- Bindings.read(),
              {:ok, sessions} <- Rex.sessions(runner),
              {:ok, entries} <- live_entries(runner, doc, sessions) do
-          project(runner, layout(entries), sessions)
+          names = names(Enum.map(entries, & &1.fiber) ++ live_paths(doc))
+          project(runner, doc, layout(entries, names), names, sessions)
         end
       end)
 
@@ -218,27 +393,28 @@ defmodule Shuttle.Terminal.RexTree do
     fiber
   end
 
-  defp project(runner, entries, sessions) do
+  defp project(runner, doc, entries, names, sessions) do
     labels = Map.new(sessions, &{&1["session_id"], &1["label"]})
 
     entries
     |> Enum.group_by(& &1.session_id)
     |> Enum.reduce_while(:ok, fn {sid, windows}, :ok ->
-      # A binding without a family keeps its physical placement and uses its
-      # fiber's last two segments for its per-worker session display.
-      root = hd(windows).family
-      label = display_label(session_label(root || hd(windows).fiber))
+      # A binding without a family keeps its physical placement; its session
+      # shows its fiber's name.
+      label = display_label(names[hd(windows).family || hd(windows).fiber])
 
       pages_on? = match?({:ok, _}, Shuttle.Host.pages())
 
       result =
         with {:ok, view} <- Rex.windows(runner, sid),
+             seen = Map.new(view, &{&1["window_id"], &1["label"]}),
+             {:ok, named} <- Bindings.see_labels(doc, sid, Map.put(seen, sid, labels[sid])),
              {:ok, _} <-
-               if(pages_on? or label == labels[sid],
+               if(pages_on? or label == labels[sid] or sid in named,
                  do: {:ok, %{}},
-                 else: Rex.call(runner, "session.set_label", %{"label" => label}, session: sid)
+                 else: set_label(runner, sid, sid, label, labels[sid])
                ),
-             :ok <- relabel_windows(runner, sid, windows, view),
+             :ok <- relabel_windows(runner, sid, windows, seen, named),
              :ok <- relabel_blocks(runner, sid, windows) do
           if pages_on? do
             :ok
@@ -280,22 +456,30 @@ defmodule Shuttle.Terminal.RexTree do
     end)
   end
 
-  defp relabel_windows(runner, sid, entries, view) do
-    labels = Map.new(view, &{&1["window_id"], &1["label"]})
-
+  defp relabel_windows(runner, sid, entries, labels, named) do
     each(Enum.filter(entries, &is_binary(&1.window_id)), fn e ->
       label = display_label(e.label, e.suffix)
 
-      if labels[e.window_id] == label,
+      if labels[e.window_id] == label or e.window_id in named,
         do: {:ok, %{}},
+        else: set_label(runner, sid, e.window_id, label, labels[e.window_id])
+    end)
+  end
+
+  @doc """
+  Give a session (`id` is `sid`) or one of its windows its label. `rex.json`
+  records it first, beside the label it replaces, so a name neither of them
+  explains is a person's (`RexBindings.see_labels/3`).
+  """
+  def set_label(runner, sid, id, label, replaced) do
+    with :ok <- Bindings.give_label(sid, id, label, replaced) do
+      if id == sid,
+        do: Rex.call(runner, "session.set_label", %{"label" => label}, session: sid),
         else:
-          Rex.call(
-            runner,
-            "session.set_window_label",
-            %{"window_id" => e.window_id, "label" => label},
+          Rex.call(runner, "session.set_window_label", %{"window_id" => id, "label" => label},
             session: sid
           )
-    end)
+    end
   end
 
   def display_label(label, suffix \\ "") do

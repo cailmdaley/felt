@@ -519,27 +519,28 @@ defmodule Shuttle.RexFocus do
         path = fiber["slug"] || fiber["id"]
 
         is_binary(host) and host != own_host and is_binary(path) and
-          String.contains?(
-            title,
-            path |> String.split("/") |> List.last() |> String.slice(0, 100)
-          )
+          Enum.any?(RexTree.readings(path), &String.contains?(title, String.slice(&1, 0, 100)))
       end)
       |> Enum.uniq_by(&{&1["uid"] || &1["id"], &1["shuttle"]["host"]})
       |> Enum.filter(fn fiber ->
-        {window, session} = remote_labels(fiber, fibers)
-        window <> " - " <> session == title
+        title in remote_titles(fiber, fibers)
       end)
 
-    # Copies of one fiber on two hosts share a title; its live copy is the worker.
-    case matches do
-      [fiber] ->
-        fiber_target(fiber["uid"] || fiber["id"], [fiber])
+    # Copies of one fiber on two hosts share a title; its live copy is the
+    # worker. Of two live fibers a title fits, it names the one whose path ends
+    # that way: a generic leaf is dropped only where no live path does.
+    active = Enum.filter(matches, &(&1["status"] == "active"))
+    [window | _] = String.split(title, " - ", parts: 2)
 
-      many ->
-        case Enum.filter(many, &(&1["status"] == "active")) do
-          [fiber] -> fiber_target(fiber["uid"] || fiber["id"], [fiber])
-          _ -> nil
-        end
+    ending =
+      Enum.filter(
+        active,
+        &String.ends_with?("/" <> (&1["slug"] || &1["id"]), "/" <> bare(window))
+      )
+
+    case Enum.find([matches, active, ending], &match?([_], &1)) do
+      [fiber] -> fiber_target(fiber["uid"] || fiber["id"], [fiber])
+      nil -> nil
     end
   end
 
@@ -550,7 +551,7 @@ defmodule Shuttle.RexFocus do
     binding_entries =
       for {_, %{"fiber" => fiber, "family" => family} = b} <- doc["bindings"] || %{},
           is_binary(fiber) and is_binary(family) do
-        %{id: fiber, fiber: fiber, family: family, depth: b["depth"] || 0}
+        title_entry(b, fiber, fiber, family, b["depth"] || 0)
       end
 
     place_entries =
@@ -559,7 +560,7 @@ defmodule Shuttle.RexFocus do
           fiber = p["fiber"] || fiber_path(uid, fibers),
           is_binary(fiber) do
         depth = p["depth"] || RexTree.family(fiber, fibers).depth
-        %{id: uid, fiber: fiber, family: family, depth: depth}
+        title_entry(p, uid, fiber, family, depth)
       end
 
     view_entries =
@@ -567,19 +568,41 @@ defmodule Shuttle.RexFocus do
           is_binary(root) and is_map(v) do
         family = v["family"] || root
         fiber = v["fiber"] || root
-        %{id: v["uid"] || fiber, fiber: fiber, family: family, depth: 0}
+        title_entry(v, v["uid"] || fiber, fiber, family, 0)
       end
 
-    (binding_entries ++ place_entries ++ view_entries)
-    |> RexTree.layout()
+    entries = binding_entries ++ place_entries ++ view_entries
+
+    names =
+      RexTree.names(Enum.flat_map(entries, &[&1.fiber, &1.family]) ++ RexTree.live_paths(doc))
+
+    # What Rex shows, a person's name included, else the name it is about to show.
+    shown = fn entry, id, label ->
+      get_in(doc, ["labels", entry.session_id || "", id || "", "shown"]) ||
+        RexTree.display_label(label)
+    end
+
+    entries
+    |> RexTree.layout(names)
     |> Enum.filter(fn entry ->
-      window = RexTree.display_label(entry.label)
-      session = RexTree.display_label(RexTree.session_label(entry.family))
+      window = shown.(entry, entry.window_id, entry.label)
+      session = shown.(entry, entry.session_id, names[entry.family])
       norm == normalize_title(window <> " - " <> session)
     end)
   end
 
   defp title_entries(_, _, _), do: []
+
+  defp title_entry(recorded, id, fiber, family, depth) do
+    %{
+      id: id,
+      fiber: fiber,
+      family: family,
+      depth: depth,
+      session_id: recorded["session_id"],
+      window_id: recorded["window_id"]
+    }
+  end
 
   defp fiber_path(uid, fibers) do
     case Enum.find(fibers, &(uid in [&1["uid"], &1["id"], &1["slug"]])) do
@@ -588,16 +611,21 @@ defmodule Shuttle.RexFocus do
     end
   end
 
-  # The window and session labels a worker's own daemon projects for it,
-  # normalized as titles are.
-  defp remote_labels(fiber, fibers) do
+  # Every title a worker's own daemon could give its window, normalized as
+  # titles are: which name it shows depends on what else is live there.
+  defp remote_titles(fiber, fibers) do
     alias Shuttle.Terminal.RexTree
     family = RexTree.family(fiber["slug"] || fiber["id"], fibers)
-    [%{label: label}] = RexTree.layout([family])
 
-    {normalize_title(RexTree.display_label(label)),
-     normalize_title(RexTree.display_label(RexTree.session_label(family.family)))}
+    for name <- RexTree.readings(family.fiber),
+        [%{label: label}] = RexTree.layout([family], %{family.fiber => name}),
+        session <- RexTree.readings(family.family),
+        do:
+          normalize_title(RexTree.display_label(label)) <>
+            " - " <> normalize_title(RexTree.display_label(session))
   end
+
+  defp bare(window), do: String.replace(window, ~r/^[\s└]+/u, "")
 
   defp normalize_title(title) do
     title

@@ -43,7 +43,10 @@ defmodule Shuttle.Terminal.RexTreeTest do
               %{suffix: suffix, session_id: "session:family", window_id: path <> suffix}
             )
 
-    assert Enum.map(RexTree.layout(entries), &{&1.fiber, &1.label}) == [
+    assert Enum.map(
+             RexTree.layout(entries, RexTree.names(Enum.map(entries, fn e -> e.fiber end))),
+             &{&1.fiber, &1.label}
+           ) == [
              {"other/alone", "alone"},
              {"work/design/rex", "rex"},
              {"work/design/rex/thread", "└ thread"},
@@ -53,7 +56,11 @@ defmodule Shuttle.Terminal.RexTreeTest do
              {"work/design/rex-other", "rex-other"}
            ]
 
-    assert [%{label: "leaf"}] = RexTree.layout([%{fiber: "a/deep/leaf", session_id: "s"}])
+    assert [%{label: "leaf"}] =
+             RexTree.layout(
+               [%{fiber: "a/deep/leaf", session_id: "s"}],
+               RexTree.names(["a/deep/leaf"])
+             )
   end
 
   defmodule CachedPoller do
@@ -124,7 +131,7 @@ defmodule Shuttle.Terminal.RexTreeTest do
     thread = doc["bindings"]["thread-worker"]
     assert {:ok, sessions} = Rex.sessions(FakeRex)
     assert parent["session_id"] == thread["session_id"]
-    assert Enum.map(sessions, & &1["label"]) == ["human", "design/rex"]
+    assert Enum.map(sessions, & &1["label"]) == ["human", "rex"]
 
     assert {:ok, [%{"label" => "rex"}, %{"label" => "└ thread"}]} =
              Rex.windows(FakeRex, parent["session_id"])
@@ -169,7 +176,7 @@ defmodule Shuttle.Terminal.RexTreeTest do
 
     assert :absent = Backend.probe(FakeRex, "claimed-parent")
     assert {:ok, sessions} = Rex.sessions(FakeRex)
-    assert Enum.map(sessions, & &1["label"]) == ["human", "design/rex"]
+    assert Enum.map(sessions, & &1["label"]) == ["human", "rex"]
     assert {:ok, [%{"label" => "└ thread"}]} = Rex.windows(FakeRex, thread["session_id"])
 
     refute Enum.any?(FakeRex.calls(), fn {_, args, _} ->
@@ -228,7 +235,7 @@ defmodule Shuttle.Terminal.RexTreeTest do
 
     File.rm!(Path.join(dir, "sessions.jsonl"))
     RexTree.refresh(FakeRex)
-    assert {:ok, [%{"label" => "work/fork"}]} = Rex.sessions(FakeRex)
+    assert {:ok, [%{"label" => "fork"}]} = Rex.sessions(FakeRex)
   end
 
   test "Rex I/O during refresh does not hold the bindings lock" do
@@ -269,7 +276,7 @@ defmodule Shuttle.Terminal.RexTreeTest do
 
     assert :ok = Terminal.launch(FakeRex, "parent", "/tmp", "sleep 30", fiber: "a/design/rex")
     assert {:ok, sessions} = Rex.sessions(FakeRex)
-    assert Enum.map(sessions, & &1["label"]) == [label, "design/rex"]
+    assert Enum.map(sessions, & &1["label"]) == [label, "rex"]
 
     assert {:ok, [%{"label" => "rex"}, %{"label" => "└ thread @remote-a"}]} =
              Rex.windows(FakeRex, sid)
@@ -280,7 +287,176 @@ defmodule Shuttle.Terminal.RexTreeTest do
     assert Enum.count(FakeRex.calls(), fn {_, args, _} -> "session.create" in args end) == 1
     assert FakeRex.state().sessions["session:human"].label == label
     assert :ok = Terminal.close(FakeRex, "parent")
-    assert FakeRex.state().sessions[sid].label == "design/rex"
+    assert FakeRex.state().sessions[sid].label == "rex"
     assert {:ok, [%{"label" => "└ thread @remote-a"}]} = Rex.windows(FakeRex, sid)
+  end
+
+  describe "names" do
+    use ExUnitProperties
+
+    property "are unique among live paths, end the path they name, and keep a generic leaf only for want of another" do
+      segment = member_of(~w(orchestrator shapes psf unions x))
+      path = map(list_of(segment, min_length: 1, max_length: 4), &Enum.join(&1, "/"))
+
+      check all(paths <- uniq_list_of(path, max_length: 12, max_tries: 100)) do
+        names = RexTree.names(paths)
+        assert Enum.sort(Map.keys(names)) == Enum.sort(paths)
+        assert length(Enum.uniq(Map.values(names))) == length(paths)
+        for {path, name} <- names, do: assert(name in RexTree.readings(path))
+      end
+    end
+
+    test "take from the path what tells them apart" do
+      assert RexTree.names([
+               "unions",
+               "unions/shapes/orchestrator",
+               "unions/3x2pt/orchestrator",
+               "unions/detection",
+               "unions/detection/orchestrator",
+               "unions/detection/judge",
+               "unions/psf/judge"
+             ]) == %{
+               "unions" => "unions",
+               "unions/shapes/orchestrator" => "shapes",
+               "unions/3x2pt/orchestrator" => "3x2pt",
+               "unions/detection" => "detection",
+               "unions/detection/orchestrator" => "detection/orchestrator",
+               "unions/detection/judge" => "detection/judge",
+               "unions/psf/judge" => "psf/judge"
+             }
+    end
+  end
+
+  describe "a sweep of a live family" do
+    @root_uid "01ARZ3NDEKTSV4RRFFQ69G5FA0"
+    @judge_uid "01ARZ3NDEKTSV4RRFFQ69G5FA1"
+    @twin_uid "01ARZ3NDEKTSV4RRFFQ69G5FA2"
+
+    setup %{tmp_dir: dir} do
+      Env.put_app_env(:rex_runner, FakeRex)
+      Env.put_app_env(:own_host_id, "test-host")
+      host = Path.join(dir, "host.json")
+      Env.put_env("SHUTTLE_HOST_CONFIG_FILE", host)
+      %{host: host}
+    end
+
+    defp tree(dir, paths) do
+      entries =
+        for {uid, path} <- paths do
+          fiber = %{
+            "id" => path,
+            "uid" => uid,
+            "slug" => path,
+            "status" => "active",
+            "shuttle" => %{"host" => "test-host", "kind" => "oneshot"}
+          }
+
+          %{fiber: fiber, felt_store: Path.join(dir, "family-store")}
+        end
+
+      stop_supervised(CachedPoller)
+      Env.put_server(Shuttle.Poller, start_supervised!({CachedPoller, entries}))
+    end
+
+    defp sweep do
+      Shuttle.RexView.handle_info(:reconcile_pages, %{
+        every_ms: 60_000,
+        grace_ms: 1_800_000,
+        behind: %{},
+        reconcile_queued: false,
+        pages: :ok
+      })
+    end
+
+    defp tabs(sid) do
+      {:ok, windows} = Rex.windows(FakeRex, sid)
+      Map.new(windows, &{&1["label"], &1["window_id"]})
+    end
+
+    for pages <- [true, false] do
+      test "renames tabs with their fibers and leaves a person's names (pages #{pages})", ctx do
+        File.write!(
+          ctx.host,
+          ~s({"terminal":"rex","pages":{"enabled":#{unquote(pages)},"base":"http://hub.test"}})
+        )
+
+        tree(ctx.tmp_dir, [
+          {@root_uid, "sky"},
+          {@judge_uid, "sky/psf/judge"},
+          {@twin_uid, "sky/shapes/judge"}
+        ])
+
+        for {uid, path} <- [
+              {@root_uid, "sky"},
+              {@judge_uid, "sky/psf/judge"},
+              {@twin_uid, "sky/shapes/judge"}
+            ] do
+          name = "#{Path.basename(path)}-#{uid}-shuttle"
+          assert :ok = Terminal.launch(FakeRex, name, "/tmp", "sleep 30", fiber: path)
+        end
+
+        sweep()
+        {:ok, doc} = RexBindings.read()
+        sid = doc["families"]["sky"]
+
+        assert %{"sky" => _, "└ psf/judge" => judge, "└ shapes/judge" => twin} = tabs(sid)
+
+        # The judge is renamed and the whole family's root with it.
+        tree(ctx.tmp_dir, [
+          {@root_uid, "heavens"},
+          {@judge_uid, "heavens/psf/weigh"},
+          {@twin_uid, "heavens/shapes/judge"}
+        ])
+
+        sweep()
+        assert %{"heavens" => _, "└ weigh" => ^judge, "└ judge" => ^twin} = tabs(sid)
+        assert {:ok, [%{"session_id" => ^sid, "label" => "heavens"}]} = Rex.sessions(FakeRex)
+
+        block_labels = Enum.map(FakeRex.state().sessions[sid].blocks, & &1["label"])
+        assert "judge-#{@judge_uid}-shuttle" in block_labels
+
+        # Nothing left to do.
+        before = length(FakeRex.calls())
+        sweep()
+
+        refute Enum.any?(Enum.drop(FakeRex.calls(), before), fn {_, args, _} ->
+                 Enum.any?(args, &String.starts_with?(&1, ["session.set", "session.create"]))
+               end)
+
+        # A person names the tab; a later rename leaves it, and clearing gives it back.
+        label =
+          &Rex.call(FakeRex, "session.set_window_label", %{"window_id" => judge, "label" => &1},
+            session: sid
+          )
+
+        label.("my judge")
+        sweep()
+
+        moved = [
+          {@root_uid, "heavens"},
+          {@judge_uid, "heavens/psf/measure"},
+          {@twin_uid, "heavens/shapes/measure"}
+        ]
+
+        tree(ctx.tmp_dir, moved)
+        sweep()
+        RexTree.refresh(FakeRex)
+        assert %{"my judge" => ^judge, "└ shapes/measure" => ^twin} = tabs(sid)
+
+        {:ok, doc} = RexBindings.read()
+
+        fibers =
+          for {uid, path} <- moved,
+              do: %{"uid" => uid, "id" => path, "shuttle" => %{"host" => "h"}}
+
+        assert %{"fiber_id" => @judge_uid} =
+                 Shuttle.RexFocus.title_target("my judge - heavens", doc, fibers, "h")
+
+        label.("Window 89abcdef")
+        RexTree.refresh(FakeRex)
+        sweep()
+        assert %{"└ psf/measure" => ^judge} = tabs(sid)
+      end
+    end
   end
 end

@@ -153,7 +153,13 @@ defmodule Shuttle.Terminal.RexBindings do
       doc =
         if doc["server"] in [nil, server],
           do: doc,
-          else: %{"version" => 1, "bindings" => %{}, "viewers" => %{}, "places" => %{}, "views" => %{}}
+          else: %{
+            "version" => 1,
+            "bindings" => %{},
+            "viewers" => %{},
+            "places" => %{},
+            "views" => %{}
+          }
 
       Map.merge(doc, %{
         "server" => server,
@@ -167,7 +173,13 @@ defmodule Shuttle.Terminal.RexBindings do
       doc =
         if doc["server"] in [nil, server],
           do: doc,
-          else: %{"version" => 1, "bindings" => %{}, "viewers" => %{}, "families" => %{}, "views" => %{}}
+          else: %{
+            "version" => 1,
+            "bindings" => %{},
+            "viewers" => %{},
+            "families" => %{},
+            "views" => %{}
+          }
 
       Map.merge(doc, %{
         "server" => server,
@@ -208,7 +220,14 @@ defmodule Shuttle.Terminal.RexBindings do
       doc =
         if doc["server"] in [nil, server],
           do: doc,
-          else: %{"version" => 1, "bindings" => %{}, "viewers" => %{}, "families" => %{}, "places" => %{}, "views" => %{}}
+          else: %{
+            "version" => 1,
+            "bindings" => %{},
+            "viewers" => %{},
+            "families" => %{},
+            "places" => %{},
+            "views" => %{}
+          }
 
       Map.merge(doc, %{"server" => server, key => entry})
     end)
@@ -229,7 +248,13 @@ defmodule Shuttle.Terminal.RexBindings do
       doc =
         if doc["server"] in [nil, server],
           do: doc,
-          else: %{"version" => 1, "bindings" => %{}, "viewers" => %{}, "families" => %{}, "places" => %{}}
+          else: %{
+            "version" => 1,
+            "bindings" => %{},
+            "viewers" => %{},
+            "families" => %{},
+            "places" => %{}
+          }
 
       Map.merge(doc, %{
         "server" => server,
@@ -265,7 +290,14 @@ defmodule Shuttle.Terminal.RexBindings do
       doc =
         if doc["server"] in [nil, server],
           do: doc,
-          else: %{"version" => 1, "bindings" => %{}, "viewers" => %{}, "families" => %{}, "places" => %{}, "views" => %{}}
+          else: %{
+            "version" => 1,
+            "bindings" => %{},
+            "viewers" => %{},
+            "families" => %{},
+            "places" => %{},
+            "views" => %{}
+          }
 
       Map.merge(doc, %{
         "server" => server,
@@ -302,8 +334,63 @@ defmodule Shuttle.Terminal.RexBindings do
     end)
   end
 
+  @doc "Replace the document by `fun` of it, atomically."
+  def rewrite(fun), do: update(fun)
+
+  @doc """
+  Record the labels Rex shows for session `sid` and its windows (`seen`, by id)
+  and return the ids whose label a person gave: one that is neither of the last
+  two given here, nor the default Rex restores when a person clears it. A label
+  met for the first time counts as given here.
+  """
+  def see_labels(doc, sid, seen) do
+    recorded = get_in(doc, ["labels", sid]) || %{}
+    now = seen_labels(recorded, seen)
+
+    named =
+      for {id, %{"shown" => shown, "given" => given}} <- now,
+          shown not in given and not Regex.match?(~r/^(Window|Session) [0-9a-f]{8}$/, shown),
+          into: MapSet.new(),
+          do: id
+
+    with :ok <-
+           if(now == recorded,
+             do: :ok,
+             else:
+               update(fn doc ->
+                 recorded = get_in(doc, ["labels", sid]) || %{}
+                 put_labels(doc, sid, seen_labels(recorded, seen))
+               end)
+           ),
+         do: {:ok, named}
+  end
+
+  defp seen_labels(recorded, seen) do
+    Map.new(seen, fn {id, label} ->
+      label = label || ""
+      {id, %{"given" => get_in(recorded, [id, "given"]) || [label], "shown" => label}}
+    end)
+  end
+
+  @doc "Record `label` as given here to `id`, in place of `replaced`."
+  def give_label(sid, id, label, replaced) do
+    update(fn doc ->
+      labels = get_in(doc, ["labels", sid]) || %{}
+      given = Enum.uniq([label, replaced || ""])
+      put_labels(doc, sid, Map.put(labels, id, %{"given" => given, "shown" => label}))
+    end)
+  end
+
+  defp put_labels(doc, sid, labels),
+    do: Map.put(doc, "labels", Map.put(doc["labels"] || %{}, sid, labels))
+
   def prune(snapshot, live_ids) do
     update(fn doc ->
+      doc =
+        if doc["labels"],
+          do: Map.update!(doc, "labels", &Map.take(&1, live_ids)),
+          else: doc
+
       doc =
         Enum.reduce(["bindings", "viewers", "places", "views"], doc, fn kind, acc ->
           Enum.reduce(snapshot[kind] || %{}, acc, fn {name, entry}, acc ->
@@ -465,6 +552,7 @@ defmodule Shuttle.Terminal.RexBindings do
          true <- Enum.all?(surface_keys() -- ["desk"], &valid_tab?(Map.get(doc, &1))),
          true <- valid_views?(Map.get(doc, "views", %{})),
          true <- valid_chosen_roots?(Map.get(doc, "chosen_roots")),
+         true <- is_map(Map.get(doc, "labels", %{})),
          true <-
            Enum.all?(bindings, fn {name, binding} ->
              is_binary(name) and

@@ -16,7 +16,8 @@ defmodule Shuttle.RexView do
   A sweep runs every `every_ms` on this host's Rex server; `sweep/3` is the
   same pass, run once to clear what has gathered. Each timed sweep also
   reconciles the workers' pages (`Shuttle.Terminal.RexPages.reconcile/1`), as
-  does `reconcile_pages/0` at once. A reconcile problem is logged when it
+  does `reconcile_pages/0` at once, and first moves tabs to their fibers' current
+  paths (`Shuttle.Terminal.RexTree.follow/1`). A reconcile problem is logged when it
   changes, not on every pass.
   """
   use GenServer
@@ -24,7 +25,7 @@ defmodule Shuttle.RexView do
   require Logger
 
   alias Shuttle.Env
-  alias Shuttle.Terminal.RexBindings
+  alias Shuttle.Terminal.{RexBindings, RexTree}
 
   def start_link(opts \\ []),
     do: GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
@@ -62,7 +63,7 @@ defmodule Shuttle.RexView do
   @impl true
   def handle_info(:relabel, state) do
     if Shuttle.Terminal.primary() == Shuttle.Terminal.Rex,
-      do: Shuttle.Terminal.RexTree.refresh(runner())
+      do: RexTree.refresh(runner())
 
     {:noreply, state}
   end
@@ -95,7 +96,11 @@ defmodule Shuttle.RexView do
     {:noreply, state}
   end
 
+  # A refresh asks for another reconcile, which finds nothing moved.
   defp reconcile(state) do
+    if Shuttle.Terminal.primary() == Shuttle.Terminal.Rex and RexTree.follow(),
+      do: RexTree.refresh(runner())
+
     pages =
       case Shuttle.Host.pages() do
         {:ok, _} -> Shuttle.Terminal.RexLayout.reconcile(runner())

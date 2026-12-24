@@ -98,7 +98,7 @@ defmodule Shuttle.DispatchIntegrationRexPollTest do
     assert Enum.sort(blocks()) == Enum.sort(names)
 
     assert {:ok, sessions} = Rex.sessions(RealRexRunner)
-    assert Enum.sort(Enum.map(sessions, & &1["label"])) == @families
+    assert Enum.sort(Enum.map(sessions, & &1["label"])) == ["alpha", "beta"]
 
     for %{"session_id" => sid} <- sessions do
       assert {:ok, windows} = Rex.windows(RealRexRunner, sid)
@@ -144,7 +144,7 @@ defmodule Shuttle.DispatchIntegrationRexPollTest do
     assert Enum.sort(blocks()) == Enum.sort(Enum.map(rest, &FiberUid.session/1))
     assert Enum.sort(Map.keys(running(poller))) == Enum.sort(rest)
     assert {:ok, sessions} = Rex.sessions(RealRexRunner)
-    assert Enum.sort(Enum.map(sessions, & &1["label"])) == @families
+    assert Enum.sort(Enum.map(sessions, & &1["label"])) == ["alpha", "beta"]
 
     for id <- rest, do: assert({:ok, _} = Poller.kill_session(poller, id))
     assert {:ok, []} = Rex.sessions(RealRexRunner)

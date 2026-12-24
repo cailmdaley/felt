@@ -25,7 +25,7 @@ defmodule Shuttle.Terminal.RexRealViewerTest do
              )
 
     assert {:ok, sessions} = Rex.sessions(@runner)
-    assert Enum.map(sessions, & &1["label"]) == ["design/rex"]
+    assert Enum.map(sessions, & &1["label"]) == ["rex"]
 
     assert {:ok, [%{"label" => "rex @tmux"}, %{"label" => "└ thread"}]} =
              Rex.windows(@runner, sid)
@@ -36,7 +36,7 @@ defmodule Shuttle.Terminal.RexRealViewerTest do
     File.write!(gate, "done")
     await(fn -> match?({:ok, [%{"label" => "└ thread"}]}, Rex.windows(@runner, sid)) end)
     assert {:ok, _} = Terminal.list(@runner, "probe-")
-    assert {:ok, [%{"session_id" => ^sid, "label" => "design/rex"}]} = Rex.sessions(@runner)
+    assert {:ok, [%{"session_id" => ^sid, "label" => "rex"}]} = Rex.sessions(@runner)
     assert {"", 0} = Terminal.stop(@runner, thread)
   end
 

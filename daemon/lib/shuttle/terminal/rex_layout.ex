@@ -70,7 +70,7 @@ defmodule Shuttle.Terminal.RexLayout do
           sid = s["session_id"]
 
           if MapSet.member?(shuttle_sids, sid) do
-            case observe_session(runner, sid, s["label"] || "") do
+            case observe_session(runner, doc, sid, s["label"] || "") do
               {:ok, observed_session} -> {:cont, {:ok, Map.put(acc, sid, observed_session)}}
               {:error, :not_found} -> {:cont, {:ok, acc}}
               error -> {:halt, error}
@@ -119,7 +119,7 @@ defmodule Shuttle.Terminal.RexLayout do
 
       sessions_result =
         if raw do
-          case observe_session(runner, sid, raw["label"] || "") do
+          case observe_session(runner, doc, sid, raw["label"] || "") do
             {:ok, observed_session} -> {:ok, %{sid => observed_session}}
             {:error, :not_found} -> {:ok, %{}}
             error -> error
@@ -161,8 +161,10 @@ defmodule Shuttle.Terminal.RexLayout do
     end
   end
 
-  defp observe_session(runner, sid, label) do
+  defp observe_session(runner, doc, sid, label) do
     with {:ok, view} <- Rex.call(runner, "session.view", %{}, session: sid),
+         seen = Map.new(view["windows"] || [], &{&1["window_id"], &1["label"]}),
+         {:ok, named} <- Bindings.see_labels(doc, sid, Map.put(seen, sid, label)),
          {:ok, blocks} <- Rex.blocks(runner, sid) do
       norm_blocks =
         Enum.map(blocks, fn b ->
@@ -178,13 +180,14 @@ defmodule Shuttle.Terminal.RexLayout do
         Enum.map(view["windows"] || [], fn w ->
           wid = w["window_id"]
           bids = for b <- norm_blocks, b.window_id == wid, do: b.block_id
-          %{window_id: wid, label: w["label"] || "", block_ids: bids}
+          %{window_id: wid, label: w["label"] || "", named?: wid in named, block_ids: bids}
         end)
 
       {:ok,
        %{
          session_id: sid,
          label: label,
+         named?: sid in named,
          active_window_id: view["active_window_id"],
          windows: norm_windows,
          blocks: norm_blocks
@@ -524,11 +527,11 @@ defmodule Shuttle.Terminal.RexLayout do
 
   defp apply_one(
          runner,
-         {:set_label, %{target: :session, session_id: sid, label: label}},
+         {:set_label, %{target: :session, session_id: sid, label: label, replaces: old}},
          state,
          _locked?
        ) do
-    case Rex.call(runner, "session.set_label", %{"label" => label}, session: sid) do
+    case Tree.set_label(runner, sid, sid, label, old) do
       {:ok, _} -> {:ok, state}
       {:error, :not_found} -> {:ok, state}
       error -> error
@@ -537,13 +540,12 @@ defmodule Shuttle.Terminal.RexLayout do
 
   defp apply_one(
          runner,
-         {:set_label, %{target: :window, session_id: sid, window_id: wid, label: label}},
+         {:set_label,
+          %{target: :window, session_id: sid, window_id: wid, label: label, replaces: old}},
          state,
          _locked?
        ) do
-    case Rex.call(runner, "session.set_window_label", %{"window_id" => wid, "label" => label},
-           session: sid
-         ) do
+    case Tree.set_label(runner, sid, wid, label, old) do
       {:ok, _} -> {:ok, state}
       {:error, :not_found} -> {:ok, state}
       error -> error
@@ -600,6 +602,7 @@ defmodule Shuttle.Terminal.RexLayout do
               places: doc["places"] || %{},
               views: doc["views"] || %{},
               chosen_roots: chosen_roots,
+              live_paths: Tree.live_paths(doc),
               now: now,
               grace_seconds: grace,
               pages_base: base,
@@ -629,6 +632,7 @@ defmodule Shuttle.Terminal.RexLayout do
                         places: observed.places,
                         views: observed.views,
                         chosen_roots: chosen_roots,
+                        live_paths: Map.keys(seed_desired.names),
                         sessions: observed.sessions,
                         now: now,
                         grace_seconds: grace,
@@ -1232,15 +1236,16 @@ defmodule Shuttle.Terminal.RexLayout do
 
     with {:ok, %{"host_id" => server} = identity} <- Rex.whoami(runner),
          :ok <- Backend.reconcile(runner, identity) do
-      [entry] = Tree.layout([%{fiber: path, depth: depth}])
-      window_label = Tree.display_label(entry.label)
-      session_label = Tree.display_label(Tree.session_label(root))
       url = Pages.url(base, uid, Keyword.get(opts, :own_host_id, Poller.own_host_id()))
 
       result =
         Backend.family_lock(root, fn ->
           with {:ok, doc} <- Bindings.read(),
                {:ok, sessions} <- Rex.sessions(runner) do
+            names = Tree.names([path, root | Tree.live_paths(doc)])
+            [entry] = Tree.layout([%{fiber: path, depth: depth}], names)
+            window_label = Tree.display_label(entry.label)
+            session_label = Tree.display_label(names[root])
             existing_place = if doc["server"] in [nil, server], do: recorded_place(doc, thread)
 
             case live_existing_place(runner, sessions, existing_place) do

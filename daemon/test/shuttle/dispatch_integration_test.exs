@@ -61,7 +61,7 @@ defmodule Shuttle.DispatchIntegrationTest do
              receipt |> Shuttle.Test.IsolatedRex.await_file() |> String.split("\n", trim: true)
 
     assert rex_session == "" or String.starts_with?(rex_session, "session:")
-    assert {:ok, [%{"label" => "tests/rex-dispatch"}]} = Shuttle.Rex.sessions(RealRexRunner)
+    assert {:ok, [%{"label" => "rex-dispatch"}]} = Shuttle.Rex.sessions(RealRexRunner)
 
     assert {json, 0} =
              Shuttle.Runner.Default.cmd(
@@ -71,7 +71,7 @@ defmodule Shuttle.DispatchIntegrationTest do
                input_eof: true
              )
 
-    assert json =~ "tests/rex-dispatch"
+    assert json =~ "rex-dispatch"
     assert Shuttle.Terminal.status(RealRexRunner, name) == :alive
 
     assert {:ok, %{"session_id" => human}} =
@@ -90,7 +90,7 @@ defmodule Shuttle.DispatchIntegrationTest do
     assert {:ok, sessions} = Shuttle.Rex.sessions(RealRexRunner)
 
     assert [
-             %{"session_id" => family, "label" => "tests/rex-dispatch"},
+             %{"session_id" => family, "label" => "rex-dispatch"},
              %{"session_id" => ^human, "label" => "probe-unowned"}
            ] = sessions
 
@@ -108,7 +108,7 @@ defmodule Shuttle.DispatchIntegrationTest do
     assert {"", 0} = Shuttle.WorkerBackend.stop(RealRexRunner, name)
     assert Shuttle.Terminal.status(RealRexRunner, name) == :gone
     assert {:ok, sessions} = Shuttle.Rex.sessions(RealRexRunner)
-    assert Enum.map(sessions, & &1["label"]) == ["tests/rex-dispatch", "probe-unowned"]
+    assert Enum.map(sessions, & &1["label"]) == ["rex-dispatch", "probe-unowned"]
     assert {:ok, windows} = Shuttle.Rex.windows(RealRexRunner, family)
     assert Enum.map(windows, & &1["label"]) == ["└ thread", "\u2060\u2003└ deep"]
 

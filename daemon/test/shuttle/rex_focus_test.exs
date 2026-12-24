@@ -71,33 +71,33 @@ defmodule Shuttle.RexFocusTest do
     bindings = bindings()
 
     assert %{"fiber_id" => "project/task"} =
-             RexFocus.title_target("task - project/task", bindings, fibers())
+             RexFocus.title_target("task - task", bindings, fibers())
 
     assert nil == RexFocus.title_target("", bindings, fibers())
-    assert nil == RexFocus.title_target("zsh ~ - project/task", bindings, fibers())
+    assert nil == RexFocus.title_target("zsh ~ - task", bindings, fibers())
     assert nil == RexFocus.title_target("task - another/session", bindings, fibers())
 
     assert nil ==
-             RexFocus.title_target("task - project/task", bindings, [%{"id" => "project/task"}])
+             RexFocus.title_target("task - task", bindings, [%{"id" => "project/task"}])
 
     child = put_in(bindings, ["bindings", "worker", "depth"], 2)
     child = put_in(child, ["bindings", "worker", "family"], "project/root")
 
     assert %{"fiber_id" => "project/task"} =
-             RexFocus.title_target("\u2060\u2003└ task - project/root", child, fibers())
+             RexFocus.title_target("\u2060\u2003└ task - root", child, fibers())
 
     # A second window on the same fiber, as a reopened conversation beside its worker.
     twice = put_in(bindings, ["bindings", "another"], bindings["bindings"]["worker"])
 
     assert %{"fiber_id" => "project/task"} =
-             RexFocus.title_target("task - project/task", twice, fibers())
+             RexFocus.title_target("task - task", twice, fibers())
 
     # A waiting family session's leading "● " mark is stripped during normalization.
     assert %{"fiber_id" => "project/task"} =
-             RexFocus.title_target("task - ● project/task", bindings, fibers())
+             RexFocus.title_target("task - ● task", bindings, fibers())
 
     assert %{"fiber_id" => "project/task"} =
-             RexFocus.title_target("\u2060\u2003└ task - ● project/root", child, fibers())
+             RexFocus.title_target("\u2060\u2003└ task - ● root", child, fibers())
   end
 
   test "places, family views and Desk map cleanly through rex.json for events and titles" do
@@ -157,22 +157,22 @@ defmodule Shuttle.RexFocusTest do
 
     # macOS window titles
     assert %{"fiber_id" => "01CHILD", "origin" => "test-host", "name" => "Sub"} =
-             RexFocus.title_target("\u2060└ sub - project/root", doc, fibers)
+             RexFocus.title_target("\u2060└ sub - root", doc, fibers)
 
     assert %{"fiber_id" => "01CHILD", "origin" => "test-host", "name" => "Sub"} =
-             RexFocus.title_target("\u2060└ sub - ● project/root", doc, fibers)
+             RexFocus.title_target("\u2060└ sub - ● root", doc, fibers)
 
     assert %{"fiber_id" => "01ROOT", "origin" => "test-host", "name" => "Root"} =
-             RexFocus.title_target("root - project/root", doc, fibers)
+             RexFocus.title_target("root - root", doc, fibers)
 
     assert %{"fiber_id" => "01ROOT", "origin" => "test-host", "name" => "Root"} =
-             RexFocus.title_target("root - ● project/root", doc, fibers)
+             RexFocus.title_target("root - ● root", doc, fibers)
 
     assert nil == RexFocus.title_target("Desk - Desk", doc, fibers)
   end
 
   test "switching to the Desk session leaves the voice target unchanged", c do
-    title = start_supervised!({Agent, fn -> {:ok, "task - project/task"} end}, id: :desk_title)
+    title = start_supervised!({Agent, fn -> {:ok, "task - task"} end}, id: :desk_title)
 
     {watcher, _, _} =
       watcher(c.tmp_dir, true,
@@ -244,12 +244,33 @@ defmodule Shuttle.RexFocusTest do
                "mac"
              )
 
+    # A live orchestrator shows its parent's name, unless a live path ends in it.
+    path = "science/unions/unions-hub/shapes"
+
+    parent =
+      %{child | "uid" => "01P", "id" => "01P", "slug" => path} |> Map.put("status", "active")
+
+    chief = %{parent | "uid" => "01C", "id" => "01C", "slug" => path <> "/orchestrator"}
+    chief_title = "\u2060\u2003└ shapes - unions-hub"
+    lone = [hub, %{parent | "status" => "closed"}, chief]
+
+    assert %{"fiber_id" => "01C"} =
+             RexFocus.title_target(chief_title, bindings(), lone, "mac")
+
+    assert %{"fiber_id" => "01P"} =
+             RexFocus.title_target(
+               "└ shapes - unions-hub",
+               bindings(),
+               [hub, parent, chief],
+               "mac"
+             )
+
     # A local binding wins over a remote fiber with the same labels.
     remote_task = %{"id" => "01R", "slug" => "project/task", "shuttle" => %{"host" => "fir"}}
 
     assert %{"origin" => "test-host"} =
              RexFocus.title_target(
-               "task - project/task",
+               "task - task",
                bindings(),
                fibers() ++ [remote_task],
                "mac"
@@ -258,7 +279,7 @@ defmodule Shuttle.RexFocusTest do
 
   test "accessibility polling routes across sessions, ignores blanks, and never overwrites later board selection",
        c do
-    title = start_supervised!({Agent, fn -> {:ok, "task - project/task"} end})
+    title = start_supervised!({Agent, fn -> {:ok, "task - task"} end})
     other = %{"fiber" => "other/work", "family" => "other/work", "depth" => 0}
     all_bindings = put_in(bindings(), ["bindings", "other"], other)
 
@@ -284,16 +305,16 @@ defmodule Shuttle.RexFocusTest do
     send(watcher, :tick)
     :sys.get_state(watcher)
     refute_receive {:selected, _}
-    Agent.update(title, fn _ -> {:ok, "work - other/work"} end)
+    Agent.update(title, fn _ -> {:ok, "work - work"} end)
     send(watcher, :tick)
     assert_receive {:selected, %{"fiber_id" => "other/work"}}
 
-    Agent.update(title, fn _ -> {:ok, "zsh ~ - project/task"} end)
+    Agent.update(title, fn _ -> {:ok, "zsh ~ - task"} end)
     send(watcher, :tick)
     :sys.get_state(watcher)
     refute_receive {:selected, _}
     Agent.update(active, fn _ -> false end)
-    Agent.update(title, fn _ -> {:ok, "task - project/task"} end)
+    Agent.update(title, fn _ -> {:ok, "task - task"} end)
     send(watcher, :tick)
     :sys.get_state(watcher)
     refute_receive {:selected, _}
@@ -307,7 +328,7 @@ defmodule Shuttle.RexFocusTest do
 
     {watcher, _, _} =
       watcher(c.tmp_dir, true,
-        title: fn -> {:ok, "task - project/task"} end,
+        title: fn -> {:ok, "task - task"} end,
         bindings: fn -> {:ok, Agent.get(observed, & &1)} end
       )
 
@@ -329,7 +350,7 @@ defmodule Shuttle.RexFocusTest do
     {watcher, _, _} =
       watcher(c.tmp_dir, true,
         poll_ms: 60_000,
-        title: fn -> {:ok, "task - project/task"} end,
+        title: fn -> {:ok, "task - task"} end,
         fibers: fn -> Agent.get(inventory, & &1) end
       )
 
@@ -362,7 +383,7 @@ defmodule Shuttle.RexFocusTest do
     send(watcher, :tick)
     :sys.get_state(watcher)
     refute_receive {:warning, _}
-    Agent.update(title, fn _ -> {:ok, "task - project/task"} end)
+    Agent.update(title, fn _ -> {:ok, "task - task"} end)
     send(watcher, :tick)
     assert_receive {:warning, nil}
     assert_receive {:selected, %{"fiber_id" => "project/task"}}
@@ -372,7 +393,7 @@ defmodule Shuttle.RexFocusTest do
   end
 
   test "AX recovery cannot reselect an unchanged worker over a later board choice", c do
-    title = start_supervised!({Agent, fn -> {:ok, "task - project/task"} end})
+    title = start_supervised!({Agent, fn -> {:ok, "task - task"} end})
 
     {watcher, _, _} =
       watcher(c.tmp_dir, true,
@@ -385,7 +406,7 @@ defmodule Shuttle.RexFocusTest do
     Agent.update(title, fn _ -> {:error, :unavailable} end)
     send(watcher, :tick)
     :sys.get_state(watcher)
-    Agent.update(title, fn _ -> {:ok, "task - project/task"} end)
+    Agent.update(title, fn _ -> {:ok, "task - task"} end)
     send(watcher, :tick)
     :sys.get_state(watcher)
     refute_receive {:selected, _}
@@ -394,7 +415,7 @@ defmodule Shuttle.RexFocusTest do
   test "Rex coming to the front re-asserts its worker; titles behind another app never route",
        c do
     front = start_supervised!({Agent, fn -> true end}, id: :front)
-    title = start_supervised!({Agent, fn -> {:ok, "task - project/task"} end}, id: :title)
+    title = start_supervised!({Agent, fn -> {:ok, "task - task"} end}, id: :title)
     other = %{"fiber" => "other/work", "family" => "other/work", "depth" => 0}
 
     {watcher, _, _} =
@@ -420,7 +441,7 @@ defmodule Shuttle.RexFocusTest do
 
     Agent.update(front, fn _ -> false end)
     tick.()
-    Agent.update(title, fn _ -> {:ok, "work - other/work"} end)
+    Agent.update(title, fn _ -> {:ok, "work - work"} end)
     tick.()
     refute_receive {:selected, _}
 
@@ -444,7 +465,7 @@ defmodule Shuttle.RexFocusTest do
       watcher(c.tmp_dir, false,
         poll_ms: 60_000,
         active?: fn -> Agent.get(following, & &1) end,
-        title: fn -> {:ok, "task - project/task"} end
+        title: fn -> {:ok, "task - task"} end
       )
 
     tick = fn ->
@@ -513,7 +534,7 @@ defmodule Shuttle.RexFocusTest do
         poll_ms: 60_000,
         title: fn ->
           send(parent, :title_read)
-          {:ok, "task - project/task"}
+          {:ok, "task - task"}
         end
       )
 
@@ -561,7 +582,7 @@ defmodule Shuttle.RexFocusTest do
     listener_pids = Path.join(c.tmp_dir, "listener-pids")
     File.write!(listener, "#!/bin/sh\necho $$ >> \"$1\"\nexec sleep 300\n")
     File.chmod!(listener, 0o700)
-    title = start_supervised!({Agent, fn -> {:ok, "task - project/task"} end}, id: :title)
+    title = start_supervised!({Agent, fn -> {:ok, "task - task"} end}, id: :title)
     other = %{"fiber" => "other/work", "family" => "other/work", "depth" => 0}
 
     {watcher, active, _} =
@@ -602,7 +623,7 @@ defmodule Shuttle.RexFocusTest do
     refute_receive :front_read, 30
 
     became.("com.apple.Safari")
-    Agent.update(title, fn _ -> {:ok, "work - other/work"} end)
+    Agent.update(title, fn _ -> {:ok, "work - work"} end)
     tick.()
     refute_receive {:selected, _}, 30
 
@@ -612,7 +633,7 @@ defmodule Shuttle.RexFocusTest do
 
     # Clicking from RexWeb back into Rex keeps following uninterrupted.
     became.("com.superlogical.rex")
-    Agent.update(title, fn _ -> {:ok, "task - project/task"} end)
+    Agent.update(title, fn _ -> {:ok, "task - task"} end)
     tick.()
     assert_receive {:selected, %{"fiber_id" => "project/task"}}
 
@@ -652,12 +673,12 @@ defmodule Shuttle.RexFocusTest do
     tmp_dir: tmp_dir
   } do
     Shuttle.Test.Env.put_app_env(:rex_title_observer, self())
-    Shuttle.Test.Env.put_app_env(:rex_title_result, {"└ task - project/root\n", 0})
+    Shuttle.Test.Env.put_app_env(:rex_title_result, {"└ task - root\n", 0})
     helper = Path.join(tmp_dir, "shuttle-rex-title")
     File.write!(helper, "")
     File.chmod!(helper, 0o755)
 
-    assert {:ok, "└ task - project/root"} =
+    assert {:ok, "└ task - root"} =
              RexFocus.read_title(Shuttle.Test.RexTitleRunner, helper)
 
     assert_receive {:title_command, ^helper, [], opts}

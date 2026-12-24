@@ -417,7 +417,8 @@ defmodule Shuttle.Terminal.Rex do
         entry =
           if family, do: Map.merge(family, %{session_id: sid}), else: %{fiber: name, depth: 0}
 
-        [entry] = Tree.layout([entry])
+        names = Tree.names([entry.fiber, root | Tree.live_paths(doc)])
+        [entry] = Tree.layout([entry], names)
 
         window =
           if family,
@@ -498,7 +499,7 @@ defmodule Shuttle.Terminal.Rex do
                   spec
                   | "label" =>
                       if(family,
-                        do: Tree.display_label(Tree.session_label(root)),
+                        do: Tree.display_label(names[root]),
                         else: spec["label"]
                       ),
                     "initial_windows" => [window]

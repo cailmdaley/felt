@@ -163,7 +163,7 @@ defmodule Shuttle.Terminal.RexLayoutTest do
       sessions = %{
         "session:1" => %{
           session_id: "session:1",
-          label: "design/family",
+          label: "family",
           active_window_id: "window:1",
           windows: [%{window_id: "window:1", label: "└ a", block_ids: ["block:a"]}],
           blocks: [%{block_id: "block:a", label: @name_a, window_id: "window:1", placement: "placed"}]
@@ -189,7 +189,7 @@ defmodule Shuttle.Terminal.RexLayoutTest do
         sessions: %{
           "session:fam" => %{
             session_id: "session:fam",
-            label: "design/family",
+            label: "family",
             active_window_id: "window:active",
             windows: [%{window_id: "window:active", label: "a", block_ids: ["block:p1", "block:p2"]}],
             blocks: [
@@ -379,7 +379,7 @@ defmodule Shuttle.Terminal.RexLayoutTest do
 
           Map.put(sessions, sid, %{
             session_id: sid,
-            label: "design/family",
+            label: "family",
             active_window_id: active_wid,
             windows: windows,
             blocks: blocks
@@ -1467,12 +1467,12 @@ defmodule Shuttle.Terminal.RexLayoutTest do
         })
 
       assert des_waiting.families[@root].waiting? == true
-      assert des_waiting.families[@root].label == "● design/family"
+      assert des_waiting.families[@root].label == "● family"
 
       obs = %{sessions: %{}, focused_sessions: MapSet.new(), families: %{}, bindings: %{}, viewers: %{}, places: %{}, views: %{}}
       obs_waiting = RexLayout.apply_pure(obs, RexLayout.plan(obs, des_waiting))
       sid = obs_waiting.families[@root]
-      assert obs_waiting.sessions[sid].label == "● design/family"
+      assert obs_waiting.sessions[sid].label == "● family"
 
       des_clear =
         RexLayout.desired(%{
@@ -1484,12 +1484,12 @@ defmodule Shuttle.Terminal.RexLayoutTest do
         })
 
       assert des_clear.families[@root].waiting? == false
-      assert des_clear.families[@root].label == "design/family"
+      assert des_clear.families[@root].label == "family"
 
       clear_actions = RexLayout.plan(obs_waiting, des_clear)
-      assert {:set_label, %{target: :session, session_id: sid, label: "design/family"}} in clear_actions
+      assert {:set_label, %{target: :session, session_id: sid, label: "family", replaces: "● family"}} in clear_actions
       obs_clear = RexLayout.apply_pure(obs_waiting, clear_actions)
-      assert obs_clear.sessions[sid].label == "design/family"
+      assert obs_clear.sessions[sid].label == "family"
     end
 
     test "chosen_roots_from_channels/4 maps pinned channels in rail order to family roots, honoring unpins" do

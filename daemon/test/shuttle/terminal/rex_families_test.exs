@@ -165,8 +165,7 @@ defmodule Shuttle.Terminal.RexFamiliesTest do
     assert %{family: "work/design/family-other/a", depth: 0} =
              RexTree.family("work/design/family-other/a", rows)
 
-    assert RexTree.session_label(@root) == "design/family"
-    assert RexTree.session_label("solo") == "solo"
+    assert RexTree.names([@root, "solo"]) == %{@root => "family", "solo" => "solo"}
     assert {:ok, %{family: @root, depth: 1}} = RexTree.resolve(@root <> "/notes")
   end
 
@@ -181,7 +180,7 @@ defmodule Shuttle.Terminal.RexFamiliesTest do
     assert a["family"] == @root
     assert b["depth"] == 1
     assert RexTree.refresh(FakeRex) == :ok
-    assert {:ok, [%{"label" => "design/family"}]} = Rex.sessions(FakeRex)
+    assert {:ok, [%{"label" => "family"}]} = Rex.sessions(FakeRex)
 
     assert {:ok, [%{"label" => "└ a"}, %{"label" => "└ b"}]} =
              Rex.windows(FakeRex, a["session_id"])
@@ -306,7 +305,7 @@ defmodule Shuttle.Terminal.RexFamiliesTest do
     b = doc["bindings"]["a"]
     assert :ok = RexBindings.put_fiber("a", "another/family/refiled")
     assert :ok = RexTree.refresh(FakeRex)
-    assert {:ok, [%{"session_id" => sid, "label" => "design/family"}]} = Rex.sessions(FakeRex)
+    assert {:ok, [%{"session_id" => sid, "label" => "family"}]} = Rex.sessions(FakeRex)
     assert sid == b["session_id"]
     refute Enum.any?(FakeRex.calls(), fn {_, args, _} -> "session.move" in args end)
   end

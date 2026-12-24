@@ -25,7 +25,7 @@ defmodule Shuttle.Terminal.RexRealFamilyTest do
                )
     end
 
-    assert {:ok, [%{"session_id" => sid, "label" => "design/family"}]} = Rex.sessions(@runner)
+    assert {:ok, [%{"session_id" => sid, "label" => "family"}]} = Rex.sessions(@runner)
     assert {:ok, [%{"label" => "└ a"}, %{"label" => "└ b"}]} = Rex.windows(@runner, sid)
     assert {:ok, doc} = RexBindings.read()
     assert doc["bindings"][a]["session_id"] == sid

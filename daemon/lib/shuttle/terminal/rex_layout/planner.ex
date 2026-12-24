@@ -302,13 +302,19 @@ defmodule Shuttle.Terminal.RexLayout.Planner do
       (Map.keys(grouped_places) ++ active_chosen_roots)
       |> Enum.uniq()
 
+    names =
+      Tree.names(
+        Map.get(inputs, :live_paths, []) ++
+          all_family_roots ++ Enum.map(Map.values(places_by_uid), & &1.fiber)
+      )
+
     families =
       Map.new(all_family_roots, fn root ->
         entries = Map.get(grouped_places, root, [])
 
         ordered =
           entries
-          |> Tree.layout()
+          |> Tree.layout(names)
           |> Enum.map(fn entry ->
             entry
             |> Map.put(:window_label, Tree.display_label(entry.label))
@@ -316,7 +322,7 @@ defmodule Shuttle.Terminal.RexLayout.Planner do
           end)
 
         waiting? = MapSet.member?(waiting_families, root)
-        base_label = Tree.display_label(Tree.session_label(root))
+        base_label = Tree.display_label(names[root])
         label = if waiting?, do: @waiting_mark <> base_label, else: base_label
 
         root_uid = rows_by_path[root] || get_in(views, [root, "uid"])
@@ -325,7 +331,7 @@ defmodule Shuttle.Terminal.RexLayout.Planner do
         view =
           if is_binary(root_uid) and root_uid != "" and
                not owned_elsewhere?(root_host, own_host_id) do
-            [view_entry] = Tree.layout([%{fiber: root, depth: 0}])
+            [view_entry] = Tree.layout([%{fiber: root, depth: 0}], names)
 
             %{
               uid: root_uid,
@@ -365,6 +371,7 @@ defmodule Shuttle.Terminal.RexLayout.Planner do
 
     %{
       families: families,
+      names: names,
       places_by_uid: places_by_uid,
       chosen_roots: active_chosen_roots,
       clear_on_demand_uids: clear_on_demand_uids
@@ -662,8 +669,11 @@ defmodule Shuttle.Terminal.RexLayout.Planner do
           end)
 
         label_act =
-          if session != nil and session.label != fam.label do
-            [{:set_label, %{target: :session, session_id: sid, label: fam.label}}]
+          if session != nil and session.label != fam.label and not named?(session) do
+            [
+              {:set_label,
+               %{target: :session, session_id: sid, label: fam.label, replaces: session.label}}
+            ]
           else
             []
           end
@@ -1071,15 +1081,7 @@ defmodule Shuttle.Terminal.RexLayout.Planner do
             binding_name
           )
 
-        label_act =
-          if win.label != view.window_label do
-            [
-              {:set_label,
-               %{target: :window, session_id: sid, window_id: wid, label: view.window_label}}
-            ]
-          else
-            []
-          end
+        label_act = label_window(sid, win, view.window_label)
 
         {page_acts ++ label_act, keep_ids, MapSet.new([wid]), false}
 
@@ -1095,6 +1097,26 @@ defmodule Shuttle.Terminal.RexLayout.Planner do
         end
     end
   end
+
+  defp label_window(sid, win, label) do
+    if win.label == label or named?(win) do
+      []
+    else
+      [
+        {:set_label,
+         %{
+           target: :window,
+           session_id: sid,
+           window_id: win.window_id,
+           label: label,
+           replaces: win.label
+         }}
+      ]
+    end
+  end
+
+  # A label a person gave stays.
+  defp named?(observed), do: Map.get(observed, :named?, false)
 
   defp find_live_view_window(nil, _obs_view, _obs_place, _binding_entry), do: :none
 
@@ -1302,15 +1324,7 @@ defmodule Shuttle.Terminal.RexLayout.Planner do
             keep_ids
           )
 
-        label_act =
-          if win.label != dp.window_label do
-            [
-              {:set_label,
-               %{target: :window, session_id: sid, window_id: wid, label: dp.window_label}}
-            ]
-          else
-            []
-          end
+        label_act = label_window(sid, win, dp.window_label)
 
         {acts ++ page_acts ++ label_act, keep_ids, created?}
 

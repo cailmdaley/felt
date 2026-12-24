@@ -119,7 +119,8 @@ defmodule ShuttleWeb.ClaimControllerTest do
       retry = post(api_conn(), "/api/v1/claim", Jason.encode!(body))
       assert retry.status == 200, retry.resp_body
       assert Shuttle.Poller.worker_status(ctx.poller, "claimed").pid == before.pid
-      assert FakeRex.state().sessions[ctx.sid].label == "claimed"
+      # The name a person gave the session stays.
+      assert FakeRex.state().sessions[ctx.sid].label == "human display"
       # The same native session with a different block is not the worker.
       session = FakeRex.state().sessions[ctx.sid]
 

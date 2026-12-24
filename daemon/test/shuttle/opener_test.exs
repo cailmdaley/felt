@@ -331,7 +331,7 @@ defmodule Shuttle.OpenerTest do
 
     assert :ok = Opener.open(child, "remote-a")
     assert {:ok, sessions} = Shuttle.Rex.sessions(FakeRex)
-    assert [%{"session_id" => sid, "label" => "design/rex"}] = sessions
+    assert [%{"session_id" => sid, "label" => "rex"}] = sessions
 
     assert {:ok, [%{"label" => "rex @tmux"}, %{"label" => "└ thread @remote-a"}]} =
              Shuttle.Rex.windows(FakeRex, sid)
