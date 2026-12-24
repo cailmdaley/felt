@@ -248,7 +248,7 @@ defmodule Shuttle.SessionResumeTest do
       assert {:ok, plan} = SessionResume.plan(@pi, runner: Runner)
       assert plan.agent == "pi"
       assert plan.cwd == project
-      assert plan.command =~ ~r/^pi +--session '#{@pi}'$/
+      assert plan.command =~ ~r/^pi --approve +--session '#{@pi}'$/
     end
 
     test "a transcript with no usable cwd, or none at all, is refused" do

@@ -44,6 +44,8 @@ defmodule Shuttle.Harness.Pi do
     if prompt == "", do: base, else: "#{base} #{Agents.shell_escape(prompt)}"
   end
 
+  # `--approve` trusts the project for this run: whoever chose the project_dir
+  # already did, and Pi's first-visit question would hold the prompt unread.
   defp flags(agent) do
     model =
       case {agent.model, Agents.effort(agent)} do
@@ -51,7 +53,7 @@ defmodule Shuttle.Harness.Pi do
         {model, _} -> model
       end
 
-    Agents.flags(agent, model: model)
+    "--approve #{Agents.flags(agent, model: model)}"
   end
 
   # Candidates are sorted newest first by their ISO-stamped basenames; the

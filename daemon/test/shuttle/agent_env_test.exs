@@ -148,6 +148,6 @@ defmodule Shuttle.AgentEnvTest do
   test "an omitted env leaves the command unchanged" do
     agent = Agents.from_resolved(%{"id" => "pi", "cli" => "pi", "wrapper" => "pi"})
     assert agent.env == %{}
-    assert Agents.build_command(agent, "hello") == "pi  'hello'"
+    assert Agents.build_command(agent, "hello") == "pi --approve  'hello'"
   end
 end

@@ -134,7 +134,7 @@ A new harness's live behaviour is checked once by hand, and what it cannot do is
 
 ## Pi
 
-- **Launch**: `pi <flags> '<prompt>'`, never on stdin, which switches Pi to print mode; effort is a `:level` suffix on the model.
+- **Launch**: `pi --approve <flags> '<prompt>'`, never on stdin, which switches Pi to print mode; effort is a `:level` suffix on the model. `--approve` trusts the project for that run, so a directory Pi was never opened in does not stop at its trust question.
 - **Identity**: reported, by the session file in the working directory's folder under the sessions root.
 - **Resume**: `--session <uuid>`; a failed resume starts fresh and the identity is captured again.
 - **Delivery**: extension. Shuttle's Pi extension opens a socket that steers a busy turn and follows up an idle one. An idle-only wake (a pulse) carries `idleOnly`, and the extension refuses it as busy unless Pi has settled (`ctx.isIdle()`); a Confer job, which has no such check, refuses every idle-only wake.

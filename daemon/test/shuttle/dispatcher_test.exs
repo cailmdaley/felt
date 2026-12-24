@@ -299,6 +299,12 @@ defmodule Shuttle.DispatcherTest do
       end
     end
 
+    # An unset agent: this registry lets Shuttle choose only the default one.
+    defp handle_cli(["agents", "choose" | rest]) do
+      with {agent, 0} <- handle_cli(["agents", "resolve", "claude-opus" | rest]),
+           do: {~s({"agents":[#{agent}],"why":"the only one"}), 0}
+    end
+
     defp handle_cli(["agents", "resolve" | rest]) do
       # Stub of `shuttle agents resolve <name> [--effort E] [--chrome] [--ultracode] --json`.
       # Here we cover only the axes the capture tests exercise, returning the
@@ -367,12 +373,6 @@ defmodule Shuttle.DispatcherTest do
 
     defp fixture_uid(fiber_id, fiber),
       do: Map.get(fiber, :uid, Shuttle.Test.FiberUid.for(fiber_id))
-
-    # An unset agent: this registry lets Shuttle choose only the default one.
-    defp handle_cli(["agents", "choose" | rest]) do
-      with {agent, 0} <- handle_cli(["agents", "resolve", "claude-opus" | rest]),
-           do: {~s({"agents":[#{agent}],"why":"the only one"}), 0}
-    end
 
     defp handle_cli(args) do
       fiber_id = Enum.find(args, &Map.has_key?(@test_fibers, &1))
