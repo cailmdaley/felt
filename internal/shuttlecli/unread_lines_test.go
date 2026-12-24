@@ -1,0 +1,162 @@
+package shuttlecli
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/cailmdaley/felt/internal/felt"
+	"github.com/cailmdaley/felt/internal/messaging"
+	"github.com/cailmdaley/felt/internal/sysenv"
+)
+
+func writeJSONLines(t *testing.T, path string, rows ...map[string]any) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	for _, row := range rows {
+		line, err := json.Marshal(row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.Write(append(line, '\n'))
+	}
+	if err := os.WriteFile(path, []byte(b.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func queueRow(operation, content string) map[string]any {
+	row := map[string]any{"type": "queue-operation", "operation": operation, "timestamp": time.Now().UTC().Format(time.RFC3339Nano)}
+	if content != "" {
+		row["content"] = content
+	}
+	return row
+}
+
+// carried is what the fiber's inbox holds after its worker's session ends.
+func carried(t *testing.T, env *sysenv.Env, dir, harness, id string) []string {
+	t.Helper()
+	address := fmt.Sprintf("shuttle://host/%s/%s", harness, id)
+	for _, args := range [][]string{{"w:" + id, address}, {"", "-"}, {"w:" + id, address}, {"", "-"}} {
+		if out, err := runIn(t, env, dir, append([]string{"context-mailbox", "receiver", "fiber:x"}, args...)...); err != nil {
+			t.Fatalf("receiver: %v\n%s", err, out)
+		}
+	}
+	entries, err := messaging.PendingEntries(env, "fiber:x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	texts := []string{}
+	for _, e := range entries {
+		texts = append(texts, e.Text)
+	}
+	return texts
+}
+
+func TestUnreadLinesCarriedWhenAWorkerEnds(t *testing.T) {
+	t.Parallel()
+	user := func(content any) map[string]any {
+		return map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": content}}
+	}
+	reply := map[string]any{"type": "assistant", "message": map[string]any{"role": "assistant"}}
+	old := queueRow("enqueue", "last month's line")
+	old["timestamp"] = time.Now().Add(-30 * 24 * time.Hour).UTC().Format(time.RFC3339Nano)
+	notice := "<task-notification>done</task-notification>"
+	for name, c := range map[string]struct {
+		rows []map[string]any
+		want []string
+	}{
+		"queued at the end":           {[]map[string]any{reply, queueRow("enqueue", "why?")}, []string{"why?"}},
+		"said twice, read once":       {[]map[string]any{queueRow("enqueue", "yes"), queueRow("remove", "yes"), queueRow("enqueue", "yes")}, []string{"yes"}},
+		"dequeued after a notice":     {[]map[string]any{queueRow("enqueue", notice), queueRow("enqueue", "hi"), queueRow("dequeue", ""), user([]any{map[string]any{"type": "text", "text": "hi"}}), reply}, nil},
+		"a command read as a wrapper": {[]map[string]any{queueRow("enqueue", notice), queueRow("enqueue", "/goal x"), queueRow("dequeue", ""), user("<command-name>/goal</command-name>"), reply}, nil},
+		"taken back into the editor":  {[]map[string]any{queueRow("enqueue", "draft"), queueRow("popAll", "draft")}, nil},
+		"past the inbox's retention":  {[]map[string]any{old}, nil},
+		"queued without its text":     {[]map[string]any{queueRow("enqueue", "")}, []string{"(The transcript records that a message was queued, but not its text, as for one sent from the Claude app or with an image. If it may matter, ask the human what it said.)"}},
+		"only machine lines":          {[]map[string]any{queueRow("enqueue", notice), queueRow("enqueue", "[from shuttle]\nx")}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			env := testEnv(t)
+			env.Set("SHUTTLE_HOST", "host")
+			root := t.TempDir()
+			env.Set("SHUTTLE_CLAUDE_PROJECTS_DIR", root)
+			dir, _ := newStore(t)
+			writeJSONLines(t, filepath.Join(root, "-work", "s1.jsonl"), c.rows...)
+			if got := carried(t, env, dir, "claude", "s1"); strings.Join(got, "|") != strings.Join(c.want, "|") {
+				t.Fatalf("carried %q, want %q", got, c.want)
+			}
+		})
+	}
+	t.Run("antigravity", func(t *testing.T) {
+		t.Parallel()
+		env := testEnv(t)
+		env.Set("SHUTTLE_HOST", "host")
+		root := t.TempDir()
+		env.Set("SHUTTLE_ANTIGRAVITY_BRAIN_DIR", filepath.Join(root, "brain"))
+		dir, _ := newStore(t)
+		now := time.Now()
+		typed := func(at time.Time, conversation, text string) map[string]any {
+			return map[string]any{"display": text, "timestamp": at.UnixMilli(), "conversationId": conversation}
+		}
+		writeJSONLines(t, filepath.Join(root, "history.jsonl"),
+			typed(now.Add(-time.Hour), "s1", "yes"), typed(now, "s1", "/usage"), typed(now, "s2", "elsewhere"),
+			typed(now, "s1", "[from shuttle]\nx"), typed(now, "s1", "yes"))
+		writeJSONLines(t, filepath.Join(root, "brain", "s1", ".system_generated", "logs", "transcript_full.jsonl"),
+			map[string]any{"type": "USER_INPUT", "created_at": now.Add(-time.Hour).UTC().Format(time.RFC3339), "content": "<USER_REQUEST>\nyes\n</USER_REQUEST>"})
+		if got := carried(t, env, dir, "antigravity", "s1"); strings.Join(got, "|") != "yes" {
+			t.Fatalf("carried %q", got)
+		}
+	})
+}
+
+// A worker leaving its own fiber with a line unread is shown it and stays;
+// the same command then leaves, and the line is not carried as well.
+func TestUnreadLineHoldsCloseAndRestOnce(t *testing.T) {
+	t.Parallel()
+	for _, verb := range []string{"close", "rest"} {
+		t.Run(verb, func(t *testing.T) {
+			t.Parallel()
+			env := testEnv(t)
+			env.Set("SHUTTLE_HOST", "host")
+			root := t.TempDir()
+			env.Set("SHUTTLE_CLAUDE_PROJECTS_DIR", root)
+			dir, st := newStore(t)
+			seedShuttleRole(t, st, "work", felt.StatusActive, oneshot(), nil)
+			f := mustRead(t, st, "work")
+			env.Set("CLAUDE_CODE_SESSION_ID", "s1")
+			writeMessageIdentityLedger(t, env, []SessionProvenance{{Kind: "dispatch", Host: "host", Harness: "claude-code", Session: "s1", Fiber: f.ID, UID: f.UID, FiberPath: f.Path, At: 1}})
+			writeJSONLines(t, filepath.Join(root, "-work", "s1.jsonl"), queueRow("enqueue", "wait, one more thing"))
+			args := []string{verb}
+			if verb == "rest" {
+				args = append(args, "--local")
+			}
+			out, err := runIn(t, env, dir, args...)
+			if err == nil || !strings.Contains(err.Error(), "wait, one more thing") {
+				t.Fatalf("want the line, got %v\n%s", err, out)
+			}
+			if got := mustRead(t, st, "work"); got.Status != felt.StatusActive {
+				t.Fatalf("held %s left status %s", verb, got.Status)
+			}
+			if out, err := runIn(t, env, dir, args...); err != nil {
+				t.Fatalf("second %s: %v\n%s", verb, err, out)
+			}
+			key := messaging.FiberKey(f.UID)
+			for _, args := range [][]string{{"w:s1", "shuttle://host/claude/s1"}, {"", "-"}} {
+				if out, err := runIn(t, env, dir, append([]string{"context-mailbox", "receiver", key}, args...)...); err != nil {
+					t.Fatalf("receiver: %v\n%s", err, out)
+				}
+			}
+			if entries, err := messaging.PendingEntries(env, key); err != nil || len(entries) != 0 {
+				t.Fatalf("a line already shown was carried: %+v %v", entries, err)
+			}
+		})
+	}
+}

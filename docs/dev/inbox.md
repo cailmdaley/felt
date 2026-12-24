@@ -33,8 +33,11 @@ A repeat of its id answers that receipt without sending again, unless the first 
 Two session messages are entries, in the session's own inbox, which only that session's hook reads: a quiet one (`--context-only`), and an ordinary ask to an idle Claude session that is costly to wake, which the owner holds as context (receipt `queued` on `claude-hook`).
 Nothing wakes the session for either: its hook offers them at its next prompt or tool call, and a session that ends first never sees them.
 
-The fourteen outside-in tests `daemon/test/shuttle/dispatch_integration_inbox_*_test.exs` pin this guarantee with the real CLI and hooks, most of them against a daemon that dies at the worst moment:
-`message` (a fiber message enqueued before its owner dies is delivered once), `cross_host` (the same, forwarded to another owner), `delayed` (a delayed message, once and not before its time), `launch_death` (the message whose launch its owner died starting), `roll_forward` (a batch whose conversation ended unanswered is carried once, marked, to its replacement), `thread` and `thread_waking` (quiet and waking thread results), `notify_idle` (a notify-only subscription is no entry), `human`, `voice`, `fresh` and `pulse` (a line, spoken line, fresh request or tick its owner died transporting is never transported again), and `session` and `session_busy` (a session message is sent once under its receipt, and a busy Claude session's ask goes to its native socket, never its inbox).
+A line the human types straight into a worker's terminal or app is the harness's to deliver, until that worker ends.
+A harness queues what arrives mid-turn, and a queue dies with its session; the lines it still held go to the fiber's next worker ([below](#lines-an-ended-worker-never-read)).
+
+The fifteen outside-in tests `daemon/test/shuttle/dispatch_integration_inbox_*_test.exs` pin this guarantee with the real CLI and hooks, most of them against a daemon that dies at the worst moment:
+`message` (a fiber message enqueued before its owner dies is delivered once), `cross_host` (the same, forwarded to another owner), `delayed` (a delayed message, once and not before its time), `launch_death` (the message whose launch its owner died starting), `roll_forward` (a batch whose conversation ended unanswered is carried once, marked, to its replacement), `thread` and `thread_waking` (quiet and waking thread results), `notify_idle` (a notify-only subscription is no entry), `human`, `voice`, `fresh` and `pulse` (a line, spoken line, fresh request or tick its owner died transporting is never transported again), `unread_line` (a line still in the harness's queue at a handoff reaches the next worker once), and `session` and `session_busy` (a session message is sent once under its receipt, and a busy Claude session's ask goes to its native socket, never its inbox).
 
 ## The store
 
@@ -163,6 +166,26 @@ A line over the inbox's 64 KiB limit is transported whole and recorded cut short
 A repeated id does nothing, including for `existing_only` review input, unless its record was settled undeliverable: that line never reached the worker, so it is transported again.
 Otherwise it answers `duplicate: true` with the record's `disposition`, and `/deliver`'s `delivered` is true only for `delivered`.
 The board reports such a repeat as sent only when it was delivered; for `unknown` (a daemon that died between recording and typing the line leaves it so) it tells the human the line may not have arrived, keeps it, and sends it again under a new id, as a new message, if they choose.
+
+### Lines an ended worker never read
+
+When a worker is removed, or its conversation is replaced after ending, the receiver transition (`TransitionFiberReceiver`) reads the old conversation's own records before it writes the new receiver.
+Each line the human typed that they show queued and never taken in becomes an entry in the fiber's inbox: source `human`, turn `ask`, its text verbatim, its sender naming the previous session and when it was typed.
+Handoff, close, rest, a crash and a daemon that was down for any of them all pass through that transition.
+The id is a hash of the session, the time and the text, so a transition repeated after a death carries nothing twice; lines older than the 14-day retention are left out.
+Lines no person typed (`messaging.MachinePrompt`: task notifications, subagent hand-backs, anything headed `[from …]`) are not carried.
+A line the daemon typed for the human, from the board, is carried like any other: its record says it was typed, and the transcript says it was not read.
+
+`shuttle close` and `shuttle rest` start no successor, so a worker leaving its own fiber by either is refused while such a line exists, and the refusal prints the line.
+The refusal is the delivery: it records the line in `offered/` under the id above, so the next try goes through and the line is not carried as well.
+A line typed after that check and before the terminal closes is carried, and waits in the inbox for whoever arms or starts the fiber next.
+A handoff is not refused, since its successor starts at once.
+
+| Harness | What shows an unread line |
+|---|---|
+| Claude Code | A `queue-operation` `enqueue` in the transcript with no later `remove` or `dequeue`. A message with an image or from Remote Control is recorded without its text; the entry then says only that something was queued |
+| Antigravity | A line in `history.jsonl`, written on submit, that no `USER_INPUT` step of the conversation contains. agy's slash commands are ignored |
+| Codex, Pi | Nothing: the transcript gets a line only when a turn takes it, so an unread one is lost |
 
 ### Voice and pulses
 

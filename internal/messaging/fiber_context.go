@@ -85,6 +85,8 @@ type FiberReceiver struct {
 // TransitionFiberReceiver runs synchronously in the owner's serialized worker
 // transition. Re-adoption of an unchanged worker preserves its durable epoch.
 // A removed or not-yet-addressable worker uses address "-".
+// When the receiver it replaces has ended, or its worker is removed (no
+// identity), the human's lines that conversation never read become entries.
 func TransitionFiberReceiver(env *sysenv.Env, fiber, host, identity, address string) (uint64, error) {
 	return transitionFiberReceiver(env, fiber, host, identity, address, true)
 }
@@ -110,6 +112,14 @@ func transitionFiberReceiver(env *sysenv.Env, fiber, host, identity, address str
 		return 0, errCode("wrong_host", "fiber receiver belongs to another host")
 	}
 	root := mailboxDir(env, "fiber", fiber)
+	// Before the transition, so that a death between the two carries them on
+	// the next one. A failure is reported and never holds the transition up.
+	if old, err := ReadFiberReceiver(env, fiber); err == nil && old != nil && old.Harness != "" && old.Address != a &&
+		(identity == "" || mailboxReceiverEnded(env, old.Harness, old.ID, host)) {
+		if err := carryUnreadLines(env, fiber, old.Address); err != nil {
+			fmt.Fprintf(env.Stderr, "warning: the human's unread lines to %s/%s may not reach the next worker: %v\n", old.Harness, old.ID, err)
+		}
+	}
 	if create {
 		if err := ensureDir(root, 0700); err != nil {
 			return 0, err

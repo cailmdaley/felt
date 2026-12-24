@@ -157,48 +157,6 @@ type eventLine struct {
 	Copies map[string]string `json:"copies,omitempty"`
 }
 
-// machinePromptPrefixes are the wrappers the harness puts around a prompt it
-// injects itself: a finished task's notification, another session's message, a
-// system notice. Each fires UserPromptSubmit exactly as a person typing does.
-//
-// PREFIXES, not a search. An injected prompt is a wrapper around its payload,
-// so the marker is always at the front; matching anywhere in the text would
-// demote a real message that quoted one of these.
-var machinePromptPrefixes = []string{
-	"[from ",
-	// The header another session's message carries in queued mail and resumed
-	// transcripts written before `[from `.
-	"[Shuttle message ",
-	"<task-notification",
-	"<teammate-message",
-	// Claude Code's subagent hand-back.
-	"<agent-message",
-	"Another Claude session sent a message:",
-	"[SYSTEM NOTIFICATION",
-	"<system-notification",
-	// The dispatcher's own preamble. All three variants (fiber, ad-hoc role,
-	// scheduled role — daemon/lib/shuttle/dispatcher.ex) open with this clause, so the
-	// shared head is the anchor rather than any one of the three.
-	"The orchestration system Shuttle dispatched you",
-	// A slash command expands into as many as three prompt submissions. The
-	// `<command-name>` one IS the human's act and stays attention; these two are
-	// the harness's wrappers around it, and counting them made one keystroke
-	// draw three spines.
-	"<local-command-caveat",
-	"<local-command-stdout",
-	// An interrupt is a human ACT but not a human MESSAGE: there are no words
-	// behind it for a tooltip to show, and a spine is a mark that says "you
-	// spoke here".
-	"[Request interrupted",
-	// The /loop skill's injected tick.
-	"# Autonomous loop tick",
-	// Dispatch and capture entrypoints, including prefixes in stored transcripts.
-	"Shuttle resumed your previous session",
-	"Shuttle capture session.",
-	"You are a Shuttle worker.",
-	"You are a Shuttle capture worker.",
-}
-
 // machinePrompt reports whether a prompt was injected rather than typed.
 //
 // This is the ONLY place the question can be answered: the daemon receives an
@@ -206,15 +164,7 @@ var machinePromptPrefixes = []string{
 // would be inventing a fact it cannot know. So the writer decides and the
 // reader trusts the flag (daemon/lib/shuttle/activity.ex buckets a flagged prompt as
 // agent activity instead of as your attention).
-func machinePrompt(prompt string) bool {
-	trimmed := strings.TrimLeft(prompt, " \t\r\n")
-	for _, prefix := range machinePromptPrefixes {
-		if strings.HasPrefix(trimmed, prefix) {
-			return true
-		}
-	}
-	return false
-}
+func machinePrompt(prompt string) bool { return messaging.MachinePrompt(prompt) }
 
 // countBackgroundTasks counts what a turn is leaving running. The harness has
 // already filtered the registry to entries that are running or pending, so the

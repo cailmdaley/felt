@@ -195,6 +195,8 @@ now) so the next start is a fresh session, and a live worker is stopped.
                            # and there is nothing left to review
 
 Rest is the third exit beside handoff (keep going) and close (review me).
+A worker resting its own fiber is held once by a line the human typed that it
+has not read, which is printed.
 A thread's orchestrator hears of its rest as context, unless the orchestrator's
 own session rested it.
 It works on a constitution in any state, including one with a verdict. A future due: is kept, so the card wakes on that day; a due
@@ -243,6 +245,9 @@ this host is killed.` + workerExitIdentityHelp,
 				if block, ok, _ := shuttle.BlockOf(candidate); ok && block.Kind == "standing" {
 					return fmt.Errorf("%s is a standing constitution: its run ends with 'shuttle handoff', which keeps the schedule; rest would pause it until someone resumes it (pausing is the human's call, from the board)", args[0])
 				}
+			}
+			if err := a.holdForUnreadLines(args[0]); err != nil {
+				return err
 			}
 			if !restLocal {
 				anyBlock := func(*felt.Felt, *shuttle.Block) bool { return true }

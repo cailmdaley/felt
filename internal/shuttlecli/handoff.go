@@ -33,6 +33,9 @@ tries a plain fast-forward push for the store repository once (never for
 project_dir), warns on stderr for any repo still ahead, and appends that line
 to the handoff receipt without blocking the handoff.
 
+A line the human typed that this session has not read goes to the successor's
+inbox when this session ends.
+
 The successor starts once this worker's terminal has ended, which ends this
 command too. A handoff still running 75 seconds after closing its terminal
 exits non-zero and says that no successor has started.` + workerExitIdentityHelp,

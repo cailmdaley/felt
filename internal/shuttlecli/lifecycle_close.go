@@ -87,6 +87,9 @@ model with no other context. Closing ends the session, so the close holds
 once, printing the answers, for each page version not yet glanced at; run it
 again to close, after fixing the page if the answers miss.
 
+A line the human typed while the worker was busy, which it has not read,
+holds its own close once and is printed: a close starts no successor to read it.
+
 The shuttle block stays installed; 'shuttle arm' opens it again.
 When closing your own fiber from tmux, this command ends your
 session after the close succeeds; make it your final action. Closing another
@@ -180,6 +183,9 @@ fiber leaves your session running.` + workerExitIdentityHelp,
 			}
 			if closeNotice != "" && posting {
 				closePost = appendOutcomeNote(closePost, closeNotice)
+			}
+			if err := a.holdForUnreadLines(args[0]); err != nil {
+				return err
 			}
 			attached := closeAttached
 			if len(closeFiles) > 0 {
