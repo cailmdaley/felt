@@ -308,7 +308,7 @@ A thread's stop is a publication like its close: verb `stopped`, stamped with th
 It always asks its orchestrator for a turn, whoever asked for the thread, and writes no asker notice.
 Its text names the turn's latest tool call and the ways out, `shuttle attach` and `shuttle message --fresh`.
 No hook reports an approval, so a call approved at the terminal that then runs longer than the wait is reported too; the text says to check for that.
-An armed worker inside a turn that has reported nothing for six hours is reported the same way, stamped with its last event: its latest tool call has probably never returned.
+A live worker inside a turn that has reported nothing for six hours is reported the same way, stamped with its last event: its latest tool call has probably never returned.
 When no orchestrator is active (top-level work, or an orchestrator archived, closed or at rest), the daemon posts the same text with `shuttle post --to human --wake`, once per stop.
 That post is never the fiber's waiting line (`Shuttle.BoardFamily.waiting/1`): the card shows the stop from the worker's phase for as long as it lasts, and an earlier post keeps waiting.
 

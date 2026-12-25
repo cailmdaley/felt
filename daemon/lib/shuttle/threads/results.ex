@@ -841,16 +841,18 @@ defmodule Shuttle.Threads.Results do
 
     session = is_binary(uuid) && activity[Shuttle.SessionBinding.current(bindings, uuid)]
     now = System.system_time(:millisecond)
-    armed? = fiber["status"] == "active"
 
     case session do
       %{phase: "attention", since: since, call: call}
       when is_integer(since) and now - since >= @stopped_ms ->
         stop_signal(fiber, since, &stop_text(&1, &2, call))
 
-      %{phase: "working", last_event_at: last, call: call}
-      when armed? and now - last >= @silent_ms ->
-        stop_signal(fiber, last, &silent_text(&1, &2, call))
+      %{phase: "working", last_event_at: last, call: call} when now - last >= @silent_ms ->
+        # A session that ends inside its last call, as one does at `shuttle
+        # handoff`, may leave its turn open in the stream.
+        if Shuttle.Poller.live_worker(Threads.address(fiber)),
+          do: stop_signal(fiber, last, &silent_text(&1, &2, call)),
+          else: []
 
       _ ->
         []

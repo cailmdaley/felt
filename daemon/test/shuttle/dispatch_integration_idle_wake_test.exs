@@ -113,6 +113,41 @@ defmodule Shuttle.DispatchIntegrationIdleWakeTest do
     assert inbox(worker.id) == []
   end
 
+  # a0ff8566@lensing, December 2026: an Antigravity command never returned, and
+  # its worker counted as busy for 80 hours.
+  test "a live worker silent inside a turn for six hours is reported",
+       %{host: host, events: events} do
+    worker = stalled!(host, events, hung(7 * @hour))
+    poll!(worker.poller)
+    assert eventually(fn -> silent_posts(events) != [] end)
+    assert [%{"text" => text, "to" => %{"label" => _}}] = silent_posts(events)
+    assert text =~ "Its last call: run_command: cat > /tmp/none."
+  end
+
+  # 25 Dec 2026: a run's last recorded call was its own `shuttle handoff`, and
+  # it was reported as stuck six hours after it had ended.
+  test "a run that ended inside its last call is not", %{host: host, events: events} do
+    id = armed(host, "tests/nightly")
+    uuid = "7c1f0a52-3f0e-4d53-9a55-0d6a4c1be001"
+    write_dispatch_marker(host, id, uuid, ago(8 * 3600))
+    stream = EventFiles.scope!(events)
+    TransportRunner.start!(self())
+    report!(events, stream, uuid, hung(7 * @hour))
+    poller = poller!(host, runner: TransportRunner, boot_quarantine: false)
+    for _ <- 1..2, do: poll!(poller)
+    assert Shuttle.EventStream.session_activity(stream)[uuid].phase == "working"
+    assert Poller.live_worker(poller, id) == nil
+    assert silent_posts(events) == []
+  end
+
+  defp hung(ago_ms) do
+    call = %{tool: "run_command", toolInput: %{command: "cat > /tmp/none"}}
+    [{"user_prompt_submit", ago_ms + 60_000, %{machine: true}}, {"pre_tool_use", ago_ms, call}]
+  end
+
+  defp silent_posts(events),
+    do: Enum.filter(board_rows(events), &(&1["text"] =~ "has reported nothing"))
+
   test "a worker something else will wake is left alone", %{host: host, events: events} do
     worker = stalled!(host, events, promised(@hour))
     refute_receive {:wake, _}
