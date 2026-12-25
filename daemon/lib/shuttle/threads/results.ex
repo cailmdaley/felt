@@ -823,11 +823,14 @@ defmodule Shuttle.Threads.Results do
   # How long a worker may sit at a prompt before someone is told. Claude Code
   # answers some prompts itself after two minutes, and goes on.
   @stopped_ms 150_000
+  # How long a turn may report nothing before its last call is taken as stuck.
+  @silent_ms 6 * 60 * 60 * 1_000
 
   # This host's session phases and the conversation each receiver now carries.
   defp sessions, do: {Shuttle.Poller.session_activity(), Shuttle.Poller.session_bindings()}
 
-  # The worker's stop at a permission or question prompt raised by a tool call.
+  # The worker's stop at a permission or question prompt raised by a tool call,
+  # or inside a turn whose latest call has not returned for hours.
   # It is current while the session has done nothing since, and is stamped with
   # when it stopped, so one stop is one signal. No hook reports an approval, so
   # a call approved and still running looks the same, and the text says so.
@@ -836,15 +839,36 @@ defmodule Shuttle.Threads.Results do
   defp stopped(fiber, {activity, bindings}) do
     uuid = get_in(fiber, ["shuttle", "runtime", "session_uuid"])
 
-    with true <- is_binary(uuid),
-         %{phase: "attention", since: since, call: call} when is_integer(since) <-
-           activity[Shuttle.SessionBinding.current(bindings, uuid)],
-         true <- System.system_time(:millisecond) - since >= @stopped_ms do
-      at = DateTime.from_unix!(since, :millisecond)
-      [{"stopped", DateTime.to_iso8601(at), stop_text(fiber, at, call), :orchestrator}]
-    else
-      _ -> []
+    session = is_binary(uuid) && activity[Shuttle.SessionBinding.current(bindings, uuid)]
+    now = System.system_time(:millisecond)
+    armed? = fiber["status"] == "active"
+
+    case session do
+      %{phase: "attention", since: since, call: call}
+      when is_integer(since) and now - since >= @stopped_ms ->
+        stop_signal(fiber, since, &stop_text(&1, &2, call))
+
+      %{phase: "working", last_event_at: last, call: call}
+      when armed? and now - last >= @silent_ms ->
+        stop_signal(fiber, last, &silent_text(&1, &2, call))
+
+      _ ->
+        []
     end
+  end
+
+  defp stop_signal(fiber, ms, text) do
+    at = DateTime.from_unix!(ms, :millisecond)
+    [{"stopped", DateTime.to_iso8601(at), text.(fiber, at), :orchestrator}]
+  end
+
+  defp silent_text(fiber, at, call) do
+    id = Threads.address(fiber)
+
+    "#{BoardFamily.silent_opening()} since #{Calendar.strftime(at, "%H:%M UTC on %-d %B")}. " <>
+      "Its last call: #{call}. Unless that call is meant to run this long, it is probably " <>
+      "stuck: look with `shuttle attach #{id}`, or replace the session with " <>
+      "`shuttle message #{id} --fresh \"…\"`."
   end
 
   defp stop_text(fiber, at, call) do

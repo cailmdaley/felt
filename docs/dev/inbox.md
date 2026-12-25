@@ -308,6 +308,7 @@ A thread's stop is a publication like its close: verb `stopped`, stamped with th
 It always asks its orchestrator for a turn, whoever asked for the thread, and writes no asker notice.
 Its text names the turn's latest tool call and the ways out, `shuttle attach` and `shuttle message --fresh`.
 No hook reports an approval, so a call approved at the terminal that then runs longer than the wait is reported too; the text says to check for that.
+An armed worker inside a turn that has reported nothing for six hours is reported the same way, stamped with its last event: its latest tool call has probably never returned.
 When no orchestrator is active (top-level work, or an orchestrator archived, closed or at rest), the daemon posts the same text with `shuttle post --to human --wake`, once per stop.
 That post is never the fiber's waiting line (`Shuttle.BoardFamily.waiting/1`): the card shows the stop from the worker's phase for as long as it lasts, and an earlier post keeps waiting.
 
@@ -315,6 +316,7 @@ That post is never the fiber's waiting line (`Shuttle.BoardFamily.waiting/1`): t
 
 A worker can end its turn on "checking again in five minutes" and set no timer.
 `Shuttle.IdleWake`, run on each poll's delivery task, wakes an armed oneshot's live worker when its last turn ended at least 90 minutes ago, was not started by a human, and left no work running and no cron of the session's own.
+When that turn left background work running, the wait is six hours from the session's last event, since a command stuck on its input or in a loop never reports; real waits nearly always report sooner.
 A worker launched with a human's message counts as machine-started: a launch is work to finish, not a conversation.
 It leaves the fiber alone while anything else will move it: an outstanding `ask`, a `blocked_on`, a scheduled check-in, or an armed oneshot thread of its own, whose close wakes it.
 Seats and pulsed constitutions keep their own clocks.

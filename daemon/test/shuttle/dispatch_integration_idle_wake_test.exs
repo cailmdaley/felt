@@ -71,6 +71,26 @@ defmodule Shuttle.DispatchIntegrationIdleWakeTest do
     refute_receive {:wake, _}
   end
 
+  # c1eb00dc@candide, 24 Dec 2026: a background loop around a failing `sacct`
+  # never returned, and its worker counted as busy for 12.8 hours.
+  test "a worker whose background work has been silent for six hours is asked to look",
+       %{host: host, events: events} do
+    worker = stalled!(host, events, promised(7 * @hour, %{backgroundTasks: 1}))
+    poll!(worker.poller)
+    assert eventually(fn -> inbox(worker.id) != [] end)
+    # Its session still counts as busy: the hook gets thirty seconds, then the
+    # native wake goes out as for any message to a busy worker.
+    assert [%{"text" => text, "turn" => "ask"}] = inbox(worker.id)
+    assert text =~ "left background work running"
+  end
+
+  test "a worker whose background work reported five hours ago is left to it",
+       %{host: host, events: events} do
+    worker = stalled!(host, events, promised(5 * @hour, %{backgroundTasks: 1}))
+    refute_receive {:wake, _}
+    assert inbox(worker.id) == []
+  end
+
   test "a worker something else will wake is left alone", %{host: host, events: events} do
     worker = stalled!(host, events, promised(@hour))
     refute_receive {:wake, _}

@@ -256,9 +256,19 @@ defmodule Shuttle.EventStream do
   `session_activity/1`; a stream that is not running has none.
   """
   @spec idle_turns(atom()) :: %{optional(String.t()) => integer()}
-  def idle_turns(server \\ __MODULE__) when is_atom(server) do
-    case :ets.lookup(Shuttle.Env.server(server), :idle_turns) do
-      [{:idle_turns, turns}] -> turns
+  def idle_turns(server \\ __MODULE__) when is_atom(server), do: turns(server, :idle_turns)
+
+  @doc """
+  When each session whose ended turn left work running last reported anything,
+  for turns no human started (`Shuttle.WaitingTracker.silent_work/1`). Read as
+  `idle_turns/1` is.
+  """
+  @spec silent_work(atom()) :: %{optional(String.t()) => integer()}
+  def silent_work(server \\ __MODULE__) when is_atom(server), do: turns(server, :silent_work)
+
+  defp turns(server, key) do
+    case :ets.lookup(Shuttle.Env.server(server), key) do
+      [{^key, turns}] -> turns
       [] -> %{}
     end
   rescue
@@ -593,8 +603,10 @@ defmodule Shuttle.EventStream do
       {:activity, phases},
       {:open_turns, turns},
       {:idle_turns, WaitingTracker.idle_turns(waiting)},
+      {:silent_work, WaitingTracker.silent_work(waiting)},
       {:binding, binding}
     ])
+
     %{state | published: {waiting, binding}}
   end
 

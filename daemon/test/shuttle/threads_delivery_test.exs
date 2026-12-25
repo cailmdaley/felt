@@ -883,6 +883,34 @@ defmodule Shuttle.ThreadsDeliveryTest do
       assert text =~ "shuttle attach hub/child"
     end
 
+    # a0ff8566, December 2026: an Antigravity command never returned, and its
+    # worker counted as busy for 80 hours.
+    test "or silent in a turn for six hours is reported the same way", %{
+      store: store,
+      data: data,
+      events: events
+    } do
+      day_ago = DateTime.utc_now() |> DateTime.add(-1, :day) |> DateTime.to_iso8601()
+      File.write!(Path.join(data, "mailboxes/threads.json"), Jason.encode!(%{baseline: day_ago}))
+      status(store, "open", "active")
+      child = Path.join(store, ".felt/hub/child/child.md")
+      File.write!(child, String.replace(File.read!(child), ~r/^status: \w+$/m, "status: active"))
+      runs(store, "hub/child", "child-session")
+      call = %{tool: "run_command", toolInput: %{command: "cat > /tmp/none"}}
+      hook(events, "child-session", "pre_tool_use", 5 * 3600, call)
+      await_phase("child-session", "working")
+      deliver(store)
+      assert pending(data) == []
+
+      hook(events, "stuck", "pre_tool_use", 7 * 3600, call)
+      runs(store, "hub/child", "stuck")
+      await_phase("stuck", "working")
+      for _ <- 1..2, do: deliver(store)
+      assert [%{"request" => %{"text" => text}}] = pending(data)
+      assert text =~ "The worker's turn has reported nothing since"
+      assert text =~ "Its last call: run_command: cat > /tmp/none."
+    end
+
     test "is nothing to report when the turn had ended", %{
       store: store,
       data: data,

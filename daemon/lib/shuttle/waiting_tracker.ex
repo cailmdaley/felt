@@ -7,8 +7,8 @@ defmodule Shuttle.WaitingTracker do
   children, a pending human request, its last activity time, and its harness.
   `phases/2` derives attention, working, or waiting, with the instant the
   session entered that phase: the time of the event that changed it, which
-  events inside the phase leave alone, and, in attention, the turn's latest
-  tool call, which is what its prompt is about. An `interrupted` line,
+  events inside the phase leave alone, and the turn's latest tool call, which
+  is what a prompt is about and what a silent turn is waiting on. An `interrupted` line,
   which the daemon writes from a transcript, closes the turn. Outstanding background
   work or children keep a session working for as long as the tracker holds it,
   since each harness reports their completion with a new event.
@@ -20,7 +20,8 @@ defmodule Shuttle.WaitingTracker do
   right after its turn has finished. A record quiet for 48 hours
   leaves the phases, and is remembered for 30 days more: after a long outage it
   is what says whether a restored worker had a turn to continue
-  (`last_phase/2`) and when its last turn ended (`idle_turns/1`).
+  (`last_phase/2`), when its last turn ended (`idle_turns/1`), and since when
+  the work that turn left running has been silent (`silent_work/1`).
 
   Event timestamps are activity timestamps, not an ordering authority. Events
   fold in stream order, while `at` never moves backward when timestamps arrive
@@ -59,9 +60,9 @@ defmodule Shuttle.WaitingTracker do
 
   @doc """
   Derives each session's last event time, phase, and the instant it entered
-  that phase, at `now`. A session whose turn stopped for attention at a tool
-  call also carries that `call`, on one line: the tool and its command, path or
-  question. One that is working only through what its closed turn left running
+  that phase, at `now`. A session inside a turn, or stopped for attention at a
+  tool call, also carries the turn's latest `call`, on one line: the tool and
+  its command, path or question. One that is working only through what its closed turn left running
   carries `background`. A session quiet for 48 hours has no phase.
   """
   @spec phases(sessions(), integer()) ::
@@ -82,7 +83,7 @@ defmodule Shuttle.WaitingTracker do
       activity = %{last_event_at: session.at, phase: phase, since: session.since}
 
       cond do
-        phase == "attention" and session.call ->
+        session.call && (phase == "attention" or session.turn == :open) ->
           {id, Map.put(activity, :call, session.call)}
 
         phase == "working" and session.turn != :open ->
@@ -120,9 +121,23 @@ defmodule Shuttle.WaitingTracker do
   @spec idle_turns(sessions()) :: %{optional(String.t()) => integer()}
   def idle_turns(sessions) do
     for {id, session} <- sessions,
-        not session.human and not session.cut_off and session.crons == 0 and phase(session) == "waiting",
+        not session.human and not session.cut_off and session.crons == 0 and
+          phase(session) == "waiting",
         into: %{},
         do: {id, session.since}
+  end
+
+  @doc """
+  When each session last reported anything (ms), for a turn no human started
+  that ended with work still running and no timer of the harness's own.
+  """
+  @spec silent_work(sessions()) :: %{optional(String.t()) => integer()}
+  def silent_work(sessions) do
+    for {id, session} <- sessions,
+        session.turn == :closed and session.bg + session.kids > 0,
+        not session.human and not session.pending and session.crons == 0,
+        into: %{},
+        do: {id, session.at}
   end
 
   defp phase(session) do

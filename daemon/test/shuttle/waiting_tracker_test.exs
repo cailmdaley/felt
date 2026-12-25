@@ -226,6 +226,15 @@ defmodule Shuttle.WaitingTrackerTest do
     assert Tracker.idle_turns(fold([event("user_prompt_submit"), prompt, stop])) == %{}
     assert Tracker.idle_turns(fold([prompt, event("interrupted")])) == %{}
 
+    # What the turn left running has been silent since its last event.
+    running = Map.put(stop, "backgroundTasks", 1)
+    assert Tracker.silent_work(fold([prompt, running])) == idle
+    assert Tracker.silent_work(fold([prompt])) == %{}
+    assert Tracker.silent_work(fold([prompt, stop])) == %{}
+    assert Tracker.silent_work(fold([prompt, running, event("session_end")])) == %{}
+    assert Tracker.silent_work(fold([prompt, Map.put(running, "sessionCrons", 1)])) == %{}
+    assert Tracker.silent_work(fold([event("user_prompt_submit"), running])) == %{}
+
     # Reopening the conversation is not a turn and does not restart the clock.
     reopened = event("session_start", "session-a", %{"timestamp" => @now + 900})
     assert Tracker.idle_turns(fold([prompt, stop, event("session_end"), reopened])) == idle
