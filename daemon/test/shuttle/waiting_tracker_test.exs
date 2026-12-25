@@ -240,9 +240,15 @@ defmodule Shuttle.WaitingTrackerTest do
 
   test "a session ending after its turn closed is not cut off" do
     for last <- ["stop", "interrupted"] do
-      sessions = fold([event("user_prompt_submit"), event(last), event("session_end")])
+      ended = event("session_end", "session-a", %{"timestamp" => @now + 60_000})
+      sessions = fold([event("user_prompt_submit"), event(last), ended])
       assert Tracker.last_phase(sessions, "session-a") == "waiting"
     end
+
+    # Pi, killed inside a turn, reports the abort as a stop as it exits.
+    ended = event("session_end", "session-a", %{"timestamp" => @now + 3})
+    sessions = fold([event("user_prompt_submit"), event("stop"), ended])
+    assert Tracker.last_phase(sessions, "session-a") == "working"
 
     assert Tracker.last_phase(%{}, "unknown-session") == nil
   end

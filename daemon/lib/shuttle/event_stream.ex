@@ -208,7 +208,8 @@ defmodule Shuttle.EventStream do
               required(:last_event_at) => integer(),
               required(:phase) => String.t(),
               required(:since) => integer(),
-              optional(:call) => String.t()
+              optional(:call) => String.t(),
+              optional(:background) => true
             }
           }
   def session_activity(server \\ __MODULE__) when is_atom(server) do

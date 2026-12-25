@@ -222,6 +222,18 @@ defmodule Shuttle.Pulse do
     end
   end
 
+  @doc "Whether the window of a due tick closed with the previous window's conversation still in place."
+  def window_reset_missed?(fiber, row, now) do
+    with %{window: window} when is_map(window) <- config(fiber),
+         true <- due?(row, now),
+         false <- in_window?(window, now),
+         {:ok, tick, _} <- DateTime.from_iso8601(row["next_tick"]) do
+      window_reset_due?(fiber, row, tick)
+    else
+      _ -> false
+    end
+  end
+
   # An overnight window belongs to the date on which it opens, including
   # both occurrences of a repeated wall-clock hour at the autumn DST change.
   defp window_date(window, at) do

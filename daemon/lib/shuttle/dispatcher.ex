@@ -1655,8 +1655,10 @@ defmodule Shuttle.Dispatcher do
   # harness whose process is up with no conversation begun gives `:never_began`.
   defp capture_session_uuid(cli, work_dir, dispatched_after, deadline, find) do
     if System.monotonic_time(:millisecond) >= deadline do
-      case Shuttle.Harness.open_conversation(cli, find) do
-        :none -> {:error, :never_began}
+      case {started_in_terminal(cli, dispatched_after, find),
+            Shuttle.Harness.open_conversation(cli, find)} do
+        {id, _} when is_binary(id) -> {:ok, id}
+        {nil, :none} -> {:error, :never_began}
         _ -> {:error, "timed out waiting for the harness to report its session"}
       end
     else
@@ -1669,6 +1671,22 @@ defmodule Shuttle.Dispatcher do
         :error ->
           capture_session_uuid(cli, work_dir, dispatched_after, deadline, find)
       end
+    end
+  end
+
+  # The conversation whose hooks named this worker's terminal, for a harness that
+  # runs one conversation per process: a transcript the scan cannot read must not
+  # cost a working worker its life.
+  defp started_in_terminal(cli, dispatched_after, find) do
+    if is_binary(find[:session]) and
+         Shuttle.Harness.call(cli, :receiver_succession?, [], false) do
+      Shuttle.SessionBinding.latest_launch(
+        Shuttle.Poller.session_bindings(),
+        DateTime.to_unix(dispatched_after, :millisecond),
+        session: find[:session],
+        harness: Shuttle.Harness.normalize(cli),
+        exclude: find[:exclude]
+      )
     end
   end
 

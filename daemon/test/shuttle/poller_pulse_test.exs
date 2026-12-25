@@ -304,6 +304,40 @@ defmodule Shuttle.PollerPulseTest do
     assert fresh == worker.session_uuid
   end
 
+  test "a window opening replaces a session whose turn ended with background work still counted",
+       %{poller: poller, phase: phase, uuid: uuid} do
+    windowed(uuid)
+    now = System.system_time(:millisecond)
+
+    event = fn type, extra ->
+      Map.merge(
+        %{"type" => type, "sessionId" => uuid, "timestamp" => now, "harness" => "claude-code"},
+        extra
+      )
+    end
+
+    phases = fn events ->
+      events
+      |> Enum.reduce(%{}, &Shuttle.WaitingTracker.apply_event(&2, &1, now))
+      |> Shuttle.WaitingTracker.phases(now)
+    end
+
+    stop = event.("stop", %{"backgroundTasks" => 2})
+    asked = event.("notification", %{"notificationKind" => "permission_prompt"})
+    Agent.update(phase, fn _ -> phases.([stop, asked]) end)
+    cycle(poller)
+    due(poller)
+    cycle(poller)
+    assert [%{session_uuid: ^uuid}] = Map.values(:sys.get_state(poller).running)
+
+    idle = event.("notification", %{"notificationKind" => "idle_prompt"})
+    Agent.update(phase, fn _ -> phases.([stop, idle]) end)
+    cycle(poller)
+    assert [worker] = Map.values(:sys.get_state(poller).running)
+    refute worker.session_uuid == uuid
+    refute_receive {:pulse_sent, _, _}
+  end
+
   test "a failed window teardown preserves the old worker and retries when it can stop", %{
     poller: poller,
     uuid: uuid

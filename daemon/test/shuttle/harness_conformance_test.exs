@@ -293,6 +293,37 @@ defmodule Shuttle.HarnessConformanceTest do
 
     assert {:ok, ^child_id} = Harness.Pi.find_session(work, dispatched, fiber_id: child_fiber)
 
+    # The layout Pi writes: model, thinking level and a long system prompt first.
+    message = fn role, text ->
+      %{"type" => "message", "message" => %{"role" => role, "content" => text}}
+    end
+
+    preamble = [
+      %{"type" => "model_change", "modelId" => "m"},
+      %{"type" => "thinking_level_change", "thinkingLevel" => "high"},
+      message.("system", String.duplicate("rules ", 10_000))
+    ]
+
+    for {name, id, prompt, later} <- [
+          {"4-real-orch", "cccccccc-cccc-4ccc-8ccc-cccccccccccc", "a/parent", "a/child"},
+          {"3-real-child", "dddddddd-dddd-4ddd-8ddd-dddddddddddd", "a/child", "a/other"}
+        ] do
+      records =
+        preamble ++
+          [message.("user", "Fiber: #{prompt}\nGo."), message.("toolResult", "Fiber: #{later}\n")]
+
+      File.write!(
+        Path.join(pi_sessions, name <> ".jsonl"),
+        Enum.join([pi_header.(id) | Enum.map(records, &Jason.encode!/1)], "\n") <> "\n"
+      )
+
+      assert {:ok, ^id} = Harness.Pi.find_session(work, dispatched, fiber_id: prompt)
+      assert Harness.initial_prompt_names_fiber?("pi", name, prompt)
+      refute Harness.initial_prompt_names_fiber?("pi", name, later)
+    end
+
+    assert :error = Harness.Pi.find_session(work, dispatched, fiber_id: "a/other")
+
     assert :error =
              Harness.Pi.find_session(work, dispatched,
                fiber_id: child_fiber,

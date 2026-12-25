@@ -4,6 +4,8 @@ defmodule Shuttle.Poller.Pulse do
   tracking for `Shuttle.Poller`.
   """
 
+  require Logger
+
   alias Shuttle.Poller
   alias Shuttle.Poller.{Eligibility, Launch, Operations, State}
 
@@ -150,10 +152,17 @@ defmodule Shuttle.Poller.Pulse do
         if worker && not sending? && Shuttle.Pulse.due?(row, now) &&
              not Operations.acting?(acc, Poller.fiber_names(fiber)) do
           if Shuttle.Pulse.window_reset_due?(fiber, row, now) do
-            if pulse_idle?(acc, worker, fiber),
+            if turn_over?(worker, fiber),
               do: replace_beside(acc, fiber),
               else: acc
           else
+            if Shuttle.Pulse.window_reset_missed?(fiber, row, now) do
+              Logger.warning(
+                "Pulse window of #{Poller.fiber_address(fiber)} closed without its fresh session: " <>
+                  "session #{Poller.worker_session_uuid(worker, fiber)} was #{inspect(activity(worker, fiber))}"
+              )
+            end
+
             pulses = Shuttle.Pulse.advance(acc.pulses, fiber, now)
             next = persist_pulses(acc, pulses)
 
@@ -354,7 +363,7 @@ defmodule Shuttle.Poller.Pulse do
     worker = Poller.running_worker(state, fiber_id)
     live = worker || Poller.live_session_for_fiber(state, fiber_id, fiber["uid"])
 
-    if live && not pulse_idle?(state, worker, fiber) do
+    if live && not turn_over?(worker, fiber) do
       state
     else
       replace_pulse_session(state, fiber, now)
@@ -396,6 +405,20 @@ defmodule Shuttle.Poller.Pulse do
         get_in(state.task_reads, [uuid, :tasks]) || []
       )
   end
+
+  # A window's fresh session replaces a conversation whose turn has ended and that
+  # asks the human nothing. Background work and open tasks don't hold it: a
+  # subagent stays counted after it reports.
+  defp turn_over?(worker, fiber) do
+    uuid = Poller.worker_session_uuid(worker, fiber)
+
+    is_binary(uuid) and
+      (match?(%{background: true}, activity(worker, fiber)) or
+         at_rest?(uuid, Poller.worker_cli(worker, fiber), []))
+  end
+
+  defp activity(worker, fiber),
+    do: Poller.session_activity()[Poller.worker_session_uuid(worker, fiber)]
 
   defp quiet_run_since(worker, fiber, tasks, now_ms \\ System.system_time(:millisecond)) do
     open_task? = Enum.any?(tasks, &(task_status(&1) in ["pending", "in_progress"]))

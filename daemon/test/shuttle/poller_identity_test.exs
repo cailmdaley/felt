@@ -255,6 +255,55 @@ defmodule Shuttle.PollerIdentityTest do
   end
 
   @tag :timing
+  test "a worker whose transcript says nothing is known by the terminal its hooks name" do
+    id = "tests/known-by-hooks"
+    root = MockRunner.felt_root()
+    Env.put_env("SHUTTLE_PI_SESSIONS_DIR", Path.join(root, "pi-sessions"))
+    Env.put_app_env(:session_capture_timeout_ms, 25)
+    Env.put_app_env(:session_capture_poll_ms, 5)
+    Env.put_app_env(:session_capture_give_up_ms, 0)
+    Env.put_env("SHUTTLE_STORES", root)
+    session = FiberUid.session(id)
+    dispatched_at = DateTime.utc_now()
+    now = DateTime.to_unix(dispatched_at, :millisecond) + 1
+
+    started = %{
+      "type" => "session_start",
+      "sessionId" => "pi-by-hooks",
+      "timestamp" => now,
+      "harness" => "pi",
+      "tmuxSession" => session,
+      "receiverPid" => 4242,
+      "receiverBirth" => "boot:1"
+    }
+
+    binding = Shuttle.SessionBinding.apply_event(Shuttle.SessionBinding.new(), started, now)
+    Env.put_app_env(:session_bindings_source, fn -> binding end)
+    MockRunner.set_fiber(id, make_fiber(id))
+
+    MockRunner.set_shuttle(id, """
+    kind: oneshot
+    agent: pi-luna
+    project_dir: #{root}
+    runtime:
+      dispatched_at: #{DateTime.to_iso8601(dispatched_at)}
+    """)
+
+    MockRunner.add_tmux_session(session)
+
+    {:ok, poller} =
+      start_poller!(
+        runner: MockRunner,
+        own_host_id: "test-host",
+        poll_interval_ms: 60_000,
+        max_concurrent_workers: 0,
+        felt_stores: [root]
+      )
+
+    assert_eventually(fn -> assert Poller.session_uuid(poller, id) == "pi-by-hooks" end)
+  end
+
+  @tag :timing
   test "a worker whose session is never captured has its standing run concluded" do
     id = "tests/never-captured"
     root = MockRunner.felt_root()

@@ -14,7 +14,9 @@ defmodule Shuttle.WaitingTracker do
   since each harness reports their completion with a new event.
 
   Each record also says who started its last turn (`human`) and whether its
-  process ended with work in flight (`cut_off`). A record quiet for 48 hours
+  process ended with work in flight (`cut_off`): inside a turn, or within a
+  second of one ending, since Pi reports a turn that its closing terminal aborts
+  as stopped just before it exits. A record quiet for 48 hours
   leaves the phases, and is remembered for 30 days more: after a long outage it
   is what says whether a restored worker had a turn to continue
   (`last_phase/2`) and when its last turn ended (`idle_turns/1`).
@@ -36,6 +38,7 @@ defmodule Shuttle.WaitingTracker do
     @moduledoc false
     defstruct turn: :unstarted,
               cut_off: false,
+              stopped: nil,
               human: true,
               bg: 0,
               crons: 0,
@@ -57,7 +60,8 @@ defmodule Shuttle.WaitingTracker do
   Derives each session's last event time, phase, and the instant it entered
   that phase, at `now`. A session whose turn stopped for attention at a tool
   call also carries that `call`, on one line: the tool and its command, path or
-  question. A session quiet for 48 hours has no phase.
+  question. One that is working only through what its closed turn left running
+  carries `background`. A session quiet for 48 hours has no phase.
   """
   @spec phases(sessions(), integer()) ::
           %{
@@ -65,7 +69,8 @@ defmodule Shuttle.WaitingTracker do
               required(:last_event_at) => integer(),
               required(:phase) => String.t(),
               required(:since) => integer(),
-              optional(:call) => String.t()
+              optional(:call) => String.t(),
+              optional(:background) => true
             }
           }
   def phases(sessions, now) do
@@ -75,9 +80,16 @@ defmodule Shuttle.WaitingTracker do
         into: %{} do
       activity = %{last_event_at: session.at, phase: phase, since: session.since}
 
-      if phase == "attention" and session.call,
-        do: {id, Map.put(activity, :call, session.call)},
-        else: {id, activity}
+      cond do
+        phase == "attention" and session.call ->
+          {id, Map.put(activity, :call, session.call)}
+
+        phase == "working" and session.turn != :open ->
+          {id, Map.put(activity, :background, true)}
+
+        true ->
+          {id, activity}
+      end
     end
   end
 
@@ -239,7 +251,10 @@ defmodule Shuttle.WaitingTracker do
   defp do_transition(session, "session_end", event, now) do
     touch(session, event, now,
       turn: :ended,
-      cut_off: session.cut_off or session.turn == :open or session.bg + session.kids > 0,
+      cut_off:
+        session.cut_off or session.turn == :open or session.bg + session.kids > 0 or
+          just_stopped?(session, event_at(event, now)),
+      stopped: nil,
       bg: 0,
       crons: 0,
       kids: 0,
@@ -298,6 +313,7 @@ defmodule Shuttle.WaitingTracker do
   defp do_transition(session, "stop", event, now) do
     touch(session, event, now,
       turn: :closed,
+      stopped: if(session.turn == :open, do: event_at(event, now)),
       human: human?(session),
       bg: count(event, "backgroundTasks"),
       crons: count(event, "sessionCrons"),
@@ -360,6 +376,13 @@ defmodule Shuttle.WaitingTracker do
   # agent going on by itself when that work reported.
   defp human?(session),
     do: session.human and not (session.turn == :closed and session.bg > 0)
+
+  @closing_ms 1_000
+
+  defp just_stopped?(%{turn: :closed, stopped: at}, ended) when is_integer(at),
+    do: ended - at < @closing_ms
+
+  defp just_stopped?(_session, _ended), do: false
 
   @max_call 200
 

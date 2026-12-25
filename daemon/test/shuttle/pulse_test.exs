@@ -118,6 +118,11 @@ defmodule Shuttle.PulseTest do
     today = put_in(f, ["shuttle", "runtime", "dispatched_at"], "2026-11-02T07:00:00Z")
     refute Pulse.window_reset_due?(today, row, ~U[2026-11-02 12:00:00Z])
     refute Pulse.window_reset_due?(f, row, ~U[2026-11-02 06:59:59Z])
+    # Asked after the window closed: whether the tick due inside it was ever taken.
+    waiting = %{row | "next_tick" => "2026-11-02T07:00:00Z"}
+    assert Pulse.window_reset_missed?(f, waiting, ~U[2026-11-02 19:00:00Z])
+    refute Pulse.window_reset_missed?(f, waiting, @now)
+    refute Pulse.window_reset_missed?(today, waiting, ~U[2026-11-02 19:00:00Z])
     refute Pulse.window_reset_due?(fiber(), row, @now)
     standing = put_in(f, ["shuttle", "kind"], "standing")
     refute Pulse.window_reset_due?(standing, row, @now)

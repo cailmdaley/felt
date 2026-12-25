@@ -163,10 +163,9 @@ defmodule Shuttle.Harness do
   @doc """
   The id in the first of `paths` whose header (its first line, as `header`
   reads it) names `work_dir` and a start no earlier than five seconds before
-  the dispatch, and whose content carries the dispatch prompt's fiber line
+  the dispatch, and whose opening prompt carries the dispatch's fiber line
   (`opts[:fiber_id]`), so concurrent workers sharing a checkout cannot borrow
-  one another's identity. The fiber line appears only once the first message
-  lands, about a second after the header, so the whole file is searched and
+  one another's identity. The prompt lands about a second after the header, so
   the caller retries.
   """
   @spec scan_session_files(
@@ -183,8 +182,7 @@ defmodule Shuttle.Harness do
     earliest = DateTime.add(dispatched_after, -5, :second)
 
     Enum.find_value(paths, :error, fn path ->
-      with {:ok, content} <- Shuttle.FS.read(path),
-           [first | rest] <- String.split(content, "\n", parts: 3),
+      with [first | _] = lines <- opening_lines(path),
            {:ok, record} <- Jason.decode(first),
            {:ok, %{"cwd" => cwd, "timestamp" => stamp, "id" => id}}
            when is_binary(cwd) and is_binary(stamp) and is_binary(id) and id != "" <-
@@ -193,8 +191,7 @@ defmodule Shuttle.Harness do
            {:ok, started_at, _} <- DateTime.from_iso8601(stamp),
            true <- same_directory?(cwd, work_dir),
            true <- DateTime.compare(started_at, earliest) != :lt,
-           head = Enum.join([first | Enum.take(rest, 1)], "\n"),
-           true <- names_fiber?(head, fiber_id) do
+           true <- lines |> opening_prompt(2) |> names_fiber?(fiber_id) do
         {:ok, id}
       else
         _ -> nil
@@ -213,13 +210,32 @@ defmodule Shuttle.Harness do
   def names_fiber?(content, fiber_id),
     do: Regex.match?(~r/Fiber: #{Regex.escape(fiber_id)}\.?(?=[\s\\"]|$)/u, content)
 
-  @initial_prompt_bytes 8192
+  # Pi's file opens with its header, the model, the thinking level and a system
+  # prompt of up to some 60 kB before the first user message.
+  @opening_bytes 262_144
+  @opening_lines 10
+
+  defp opening_lines(path) do
+    case Shuttle.FS.open(path, [:read, :binary], &Shuttle.FS.read(&1, @opening_bytes)) do
+      {:ok, {:ok, head}} -> head |> String.split("\n") |> Enum.take(@opening_lines)
+      _ -> []
+    end
+  end
+
+  # The first user message, where a record names its role; else the first `count`
+  # lines, which hold the prompt in the harnesses that write no preamble.
+  defp opening_prompt(lines, count) do
+    Enum.find(lines, fn line ->
+      match?({:ok, %{"message" => %{"role" => "user"}}}, Jason.decode(line))
+    end) || lines |> Enum.take(count) |> Enum.join("\n")
+  end
 
   @doc """
   Whether `session`'s initial user prompt carries `Fiber: <fiber_id>`, reading
-  only the head of the transcript (line 1 for Antigravity, lines 1–2 for
-  header-prefixed harnesses) so later tool output or subagent context cannot
-  match and large transcripts are never read whole.
+  only the head of the transcript (its first user message; where records name no
+  role, line 1 for Antigravity and lines 1–2 for header-prefixed harnesses) so
+  later tool output or subagent context cannot match and large transcripts are
+  never read whole.
   """
   @spec initial_prompt_names_fiber?(String.t() | nil, String.t(), String.t()) :: boolean()
   def initial_prompt_names_fiber?(cli, session, fiber_id)
@@ -235,21 +251,7 @@ defmodule Shuttle.Harness do
         |> mod.transcript_globs([])
         |> Enum.flat_map(&Shuttle.FS.wildcard/1)
         |> Enum.any?(fn path ->
-          case Shuttle.FS.open(
-                 path,
-                 [:read, :binary],
-                 &Shuttle.FS.read(&1, @initial_prompt_bytes)
-               ) do
-            {:ok, {:ok, chunk}} ->
-              chunk
-              |> String.split("\n", parts: max_lines + 1)
-              |> Enum.take(max_lines)
-              |> Enum.join("\n")
-              |> names_fiber?(fiber_id)
-
-            _ ->
-              false
-          end
+          path |> opening_lines() |> opening_prompt(max_lines) |> names_fiber?(fiber_id)
         end)
     end
   end

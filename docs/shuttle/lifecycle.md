@@ -70,7 +70,7 @@ Evaluated in order by `Shuttle.Poller.Eligibility` (`daemon/lib/shuttle/poller/e
 
 ### Pulsed oneshot constitutions
 
-A oneshot constitution may set `shuttle.pulse: 59m` (1m–24h, optional `window: {start, end, tz}` in local wall time) to wake its own conversation periodically. The first tick in a window starts a fresh session from the fiber once idle; busy conversations skip ticks without interrupting turns; `handoff` or seat `--temper` starts the next tick fresh; pause, rest, close, or `--discard` stops pulses. Supported on all harnesses.
+A oneshot constitution may set `shuttle.pulse: 59m` (1m–24h, optional `window: {start, end, tz}` in local wall time) to wake its own conversation periodically. The first tick in a window starts a fresh session from the fiber once the old one's turn is over and it asks the human nothing, whatever background work it still counts; busy conversations skip ticks without interrupting turns; `handoff` or seat `--temper` starts the next tick fresh; pause, rest, close, or `--discard` stops pulses. Supported on all harnesses.
 
 ## Boot quarantine
 
