@@ -332,9 +332,9 @@ type preToolInput struct {
 // runPreToolHook implements the PreToolUse deny gate. See internal/feltcli/hook_test.go for
 // the matrix; the rules are:
 //
-//   - outside felt-enabled projects (no .felt at cwd): pass.
-//   - Skill tool activating felt: mark flag, pass.
+//   - Skill tool activating felt, in any directory: mark flag, pass.
 //   - Skill tool activating something else: pass (don't mark).
+//   - outside felt-enabled projects (no .felt at cwd): pass.
 //   - Codex (transcript_path not under ~/.claude/projects/, or empty): mark, pass.
 //   - flag matches this transcript generation: pass.
 //   - otherwise: deny twice, open with context on the next call, then pass.
@@ -348,21 +348,23 @@ func (a *app) runPreToolHook(stdin io.Reader, stdout io.Writer) error {
 	if input.CWD == "" {
 		return nil
 	}
-	if _, err := os.Stat(filepath.Join(input.CWD, ".felt")); os.IsNotExist(err) {
-		return nil
-	}
 
 	flagPath := filepath.Join(a.tempDir(), "felt-reminded-"+input.SessionID)
 	marker := preToolActivationMarker(input.TranscriptPath)
 
 	// Skill tool: open the gate only on felt activation specifically. Without
 	// this asymmetry an agent could bypass felt by activating a sibling skill
-	// (e.g. shuttle) as its first move.
+	// (e.g. shuttle) as its first move. The activation counts wherever it
+	// happens: a session can load the skill and then move into a felt project.
 	if input.ToolName == "Skill" {
 		s := input.ToolInput.Skill
 		if s == "felt" || s == "felt:felt" || strings.HasPrefix(s, "felt@") {
 			_ = os.WriteFile(flagPath, marker, 0600)
 		}
+		return nil
+	}
+
+	if _, err := os.Stat(filepath.Join(input.CWD, ".felt")); os.IsNotExist(err) {
 		return nil
 	}
 

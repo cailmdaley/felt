@@ -592,8 +592,8 @@ func TestHookPreToolGate(t *testing.T) {
 	}
 }
 
-// TestHookPreToolFlagPersists: once the flag is set, a subsequent non-Skill
-// tool call passes silently.
+// TestHookPreToolFlagPersists: once the flag is set, in whatever folder, a
+// subsequent non-Skill tool call in a felt project passes silently.
 func TestHookPreToolFlagPersists(t *testing.T) {
 	t.Parallel()
 	feltDir := t.TempDir()
@@ -607,11 +607,12 @@ func TestHookPreToolFlagPersists(t *testing.T) {
 
 	sid := "persist-test"
 
-	// Activate felt skill: marks flag, no output.
+	// Activated in a folder without .felt, where many workers start before they
+	// move into the store: marks the flag, no output.
 	out := runPreToolWithInput(t, a, preToolInput{
 		SessionID:      sid,
 		ToolName:       "Skill",
-		CWD:            feltDir,
+		CWD:            t.TempDir(),
 		TranscriptPath: claudeTranscript,
 		ToolInput: struct {
 			Skill string `json:"skill"`
