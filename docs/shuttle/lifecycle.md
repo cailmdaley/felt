@@ -51,6 +51,8 @@ A worker restored after an outage reopens its conversation. If its turn, or back
 
 A live worker on an armed oneshot that has been idle for 90 minutes with no question, dependency, scheduled check-in or armed thread is woken once a day and told to schedule its next look or leave. A conversation whose last turn you started is yours to continue and is never woken this way.
 
+An Antigravity worker that its quota stopped mid-turn is told to go on within about fifteen minutes of the reset, in the same conversation, whoever started that turn. Set `"resume_after_quota": false` in [`host.json`](configuration.md#hostjson-overview) to turn this off.
+
 ## The board
 
 Served at `http://127.0.0.1:4000/` with two views behind hotkeys `1` (**Desk**) and `2` (**Channels**), plus Settings (`⌘,`). See [The board](board.md).

@@ -44,13 +44,21 @@ defmodule Shuttle.Harness.Antigravity do
   # the quota resets. Its footer must stand at the bottom of the screen, so the
   # same words quoted in a conversation are not a dialog.
   @impl true
-  def dialog_answer(screen) do
+  def dialog_answer(screen), do: if(quota_dialog(screen), do: [:escape], else: [])
+
+  # The line under the menu names the model in use.
+  @impl true
+  def quota_stop(screen) do
+    if footer = quota_dialog(screen),
+      do: if(footer =~ ~r/Claude|GPT/, do: "claude_gpt", else: "gemini")
+  end
+
+  defp quota_dialog(screen) do
     lines = Shuttle.Terminal.screen_tail(screen)
     footer = lines |> Enum.take(-3) |> Enum.join(" ")
 
     if Enum.any?(lines, &(&1 =~ ~r/^(>\s*)?Add AI credits$/)) and footer =~ ~r/\besc\s+Close\b/,
-      do: [:escape],
-      else: []
+      do: footer
   end
 
   @impl true

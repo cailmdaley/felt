@@ -266,6 +266,10 @@ defmodule Shuttle.EventStream do
   @spec silent_work(atom()) :: %{optional(String.t()) => integer()}
   def silent_work(server \\ __MODULE__) when is_atom(server), do: turns(server, :silent_work)
 
+  @doc "`Shuttle.WaitingTracker.ended_turns/1`, read as `idle_turns/1` is."
+  @spec ended_turns(atom()) :: %{optional(String.t()) => integer()}
+  def ended_turns(server \\ __MODULE__) when is_atom(server), do: turns(server, :ended_turns)
+
   defp turns(server, key) do
     case :ets.lookup(Shuttle.Env.server(server), key) do
       [{^key, turns}] -> turns
@@ -604,6 +608,7 @@ defmodule Shuttle.EventStream do
       {:open_turns, turns},
       {:idle_turns, WaitingTracker.idle_turns(waiting)},
       {:silent_work, WaitingTracker.silent_work(waiting)},
+      {:ended_turns, WaitingTracker.ended_turns(waiting)},
       {:binding, binding}
     ])
 

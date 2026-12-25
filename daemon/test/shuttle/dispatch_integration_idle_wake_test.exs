@@ -5,7 +5,7 @@ defmodule Shuttle.DispatchIntegrationIdleWakeTest do
   # leaves alone every worker that something else will wake.
   use Shuttle.Test.DispatchIntegrationCase, async: true
 
-  alias Shuttle.Test.EventFiles
+  alias Shuttle.Test.{Env, EventFiles}
 
   @hour 60 * 60 * 1_000
 
@@ -69,6 +69,91 @@ defmodule Shuttle.DispatchIntegrationIdleWakeTest do
     poller = restart!(host, runner: TransportRunner)
     poll!(poller)
     refute_receive {:wake, _}
+  end
+
+  defmodule QuotaDialogRunner do
+    def cmd("shuttle", ["quota", "--json"], _opts), do: Shuttle.Env.app(:quota_answer)
+
+    def cmd("tmux", ["capture-pane" | _], _opts),
+      do: {File.read!("test/fixtures/antigravity/quota-dialog-screen.txt"), 0}
+
+    def cmd(command, args, opts), do: TransportRunner.cmd(command, args, opts)
+  end
+
+  # 25 Dec 2026: the five-hour limit stopped 56 Antigravity threads mid-turn,
+  # and nothing started them when it reset.
+  test "a worker its quota stopped goes on after the reset, once, unless host.json says no",
+       %{host: host, events: events} do
+    config = Path.join(host, "host.json")
+    Env.put_env("SHUTTLE_HOST_CONFIG_FILE", config)
+    File.write!(config, ~s({"resume_after_quota": false}))
+    registry = Path.join(host, "agents.json")
+
+    File.write!(registry, """
+    {"version": 1, "builtins": "restrict", "agents": [
+      {"id": "claude-sonnet", "cli": "antigravity", "wrapper": "true", "model": "gemini-4-neon",
+       "default": true}]}
+    """)
+
+    Env.put_env("SHUTTLE_AGENTS_FILE", registry)
+    # A human's turn, which the idle wake leaves alone.
+    human = [{"user_prompt_submit", 2 * @hour, %{}}, {"stop", @hour, %{}}]
+    id = oneshot(host, "tests/fit", "active")
+    stream = EventFiles.scope!(events)
+    TransportRunner.start!(self())
+    uuid = "5b0e9a77-61c4-4a0e-9a57-2f3f0c7d9e10"
+    report!(events, stream, uuid, human)
+    IntegrationRunner.add_tmux_session(FiberUid.session(id))
+    write_dispatch_marker(host, id, uuid, ago(3 * 3600))
+    poller = restart!(host, runner: QuotaDialogRunner)
+    assert %{session_uuid: ^uuid, cli: "antigravity"} = Poller.live_worker(poller, id)
+
+    read_quota!(100, 0)
+    poll!(poller)
+    read_quota!(100, 90)
+    poll!(poller)
+    assert inbox(id) == [] and TransportRunner.pastes() == []
+
+    File.write!(config, "{}")
+    read_quota!(100, 0)
+    poll!(poller)
+    assert inbox(id) == [] and TransportRunner.pastes() == []
+
+    read_quota!(100, 90)
+    poll!(poller)
+    assert [%{"turn" => "force", "text" => text}] = inbox(id)
+    assert text =~ "Go on from where you were"
+
+    read_quota!(100, 80)
+    poll!(poller)
+    assert length(inbox(id)) == 1
+  end
+
+  # The account's windows as the daemon has just read them.
+  defp read_quota!(weekly, five_hour) do
+    windows = for left <- [weekly, five_hour], do: %{"remaining_percent" => left}
+    groups = [%{"key" => "gemini", "windows" => windows}]
+
+    report = %{
+      "checked_at" => DateTime.to_iso8601(DateTime.utc_now()),
+      "antigravity" => %{"status" => "ok", "groups" => groups}
+    }
+
+    Env.put_app_env(:quota_answer, {Jason.encode!(report), 0})
+
+    case Shuttle.Env.server(Shuttle.Quota) do
+      pid when is_pid(pid) ->
+        send(pid, :read)
+
+      _ ->
+        Env.start_scoped!(
+          {Shuttle.Quota,
+           name: nil, runner: QuotaDialogRunner, boot_delay_ms: 0, interval_ms: 3_600_000},
+          Shuttle.Quota
+        )
+    end
+
+    assert eventually(fn -> Shuttle.Quota.own()["checked_at"] == report["checked_at"] end)
   end
 
   # c1eb00dc@candide, 24 Dec 2026: a background loop around a failing `sacct`

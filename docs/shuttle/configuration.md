@@ -19,6 +19,7 @@ All per-host settings live under `~/.config/shuttle/` (`stores.json`, `agents.js
 | `auto_ff_stores` | boolean | `false` (`single-user`), `true` (shared/exposed) | Periodic `felt sync --ff-only` on clean store repos. |
 | `max_concurrent_workers` | integer | unset (uncapped) | Maximum concurrent live workers on this host (restart required). |
 | `transcript_index` | boolean | `true` | Enable background `Shuttle.TranscriptIndexer` (`false` opts out live). |
+| `resume_after_quota` | boolean | `true` | Continue an Antigravity worker that its quota stopped mid-turn, once the quota has reset (`false` opts out live). |
 | `full_scan_budget_ms` | integer | `10000` | Longest full store listing, in ms, that every poll may repeat where the incremental pass cannot read the store (`0` never repeats it). |
 | `remote_control` | object or list of `{dir, args?}` | unset | Managed `claude remote-control` hosts ([Installation](installation.md#claude-remote-control-hosts)). |
 

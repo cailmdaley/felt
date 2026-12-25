@@ -1432,6 +1432,7 @@ defmodule Shuttle.Poller do
   defp transition_info({:deliver_thread_results, entries, own_host, callers}, state) do
     poller = self()
     sent = state.idle_wakes
+    runner = state.runner
 
     deliver = fn ->
       Shuttle.Env.adopt_callers(callers)
@@ -1439,6 +1440,7 @@ defmodule Shuttle.Poller do
       {counts, scheduled} = Shuttle.Threads.pending_results(entries, own_host, routing)
       send(poller, {:pending_results, counts, scheduled})
       send(poller, {:idle_wakes, Shuttle.IdleWake.run(entries, own_host, scheduled, sent)})
+      send(poller, {:idle_wakes, Shuttle.QuotaResume.run(entries, own_host, sent, runner)})
     end
 
     {:ok, pid} = Task.Supervisor.start_child(Shuttle.TaskSupervisor, deliver)

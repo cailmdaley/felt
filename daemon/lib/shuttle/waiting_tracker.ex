@@ -127,6 +127,15 @@ defmodule Shuttle.WaitingTracker do
         do: {id, session.since}
   end
 
+  @doc "When each session whose turn is over last reported anything (ms), whoever started it."
+  @spec ended_turns(sessions()) :: %{optional(String.t()) => integer()}
+  def ended_turns(sessions) do
+    for {id, session} <- sessions,
+        session.turn not in [:open, :unstarted] and not session.pending,
+        into: %{},
+        do: {id, session.at}
+  end
+
   @doc """
   When each session last reported anything (ms), for a turn no human started
   that ended with work still running and no timer of the harness's own.

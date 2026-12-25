@@ -363,25 +363,38 @@ defmodule Shuttle.Host do
 
   @doc "Whether transcript catch-up is enabled. Only host.json `transcript_index: false` opts out."
   @spec transcript_index?() :: boolean()
-  def transcript_index? do
+  def transcript_index?, do: on_unless_false?("transcript_index")
+
+  @doc """
+  Whether a worker its subscription's limit stopped is continued after the
+  reset (`Shuttle.QuotaResume`). Only host.json `resume_after_quota: false`
+  opts out.
+  """
+  @spec resume_after_quota?() :: boolean()
+  def resume_after_quota?, do: on_unless_false?("resume_after_quota")
+
+  defp on_unless_false?(key) do
     path = config_path()
 
     case read_document(path) do
-      {:ok, %{"transcript_index" => false}} ->
-        false
+      {:ok, doc} ->
+        case Map.get(doc, key, true) do
+          false ->
+            false
 
-      {:ok, %{"transcript_index" => value}} when value != true ->
-        Logger.warning(
-          ~s(#{path}: "transcript_index" must be true or false, got #{inspect(value)}; keeping it on)
-        )
+          true ->
+            true
 
-        true
+          value ->
+            Logger.warning(
+              "#{path}: #{inspect(key)} must be true or false, got #{inspect(value)}; keeping it on"
+            )
 
-      {:ok, _} ->
-        true
+            true
+        end
 
       {:error, _kind, message} ->
-        Logger.warning("#{message}; cannot read transcript_index; keeping it on")
+        Logger.warning("#{message}; cannot read #{key}; keeping it on")
         true
     end
   end

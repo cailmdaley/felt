@@ -425,16 +425,18 @@ defmodule Shuttle.Terminal do
   """
   def paste(runner, name, text) do
     backend = holder(runner, name)
-    harness = (Shuttle.SessionLedger.latest_for_terminal(name) || %{})["harness"]
 
-    with :ok <- close_dialog(runner, name, backend, Shuttle.Harness.module(harness)),
+    with :ok <- close_dialog(runner, name, backend),
          do: backend.paste(runner, name, text)
   end
 
-  defp close_dialog(runner, name, backend, harness) do
-    if harness && Code.ensure_loaded?(harness) && function_exported?(harness, :dialog_answer, 1) do
+  defp close_dialog(runner, name, backend) do
+    harness = (Shuttle.SessionLedger.latest_for_terminal(name) || %{})["harness"]
+
+    # Only a harness with such a dialog has its screen read.
+    if Shuttle.Harness.call(harness, :dialog_answer, [""], nil) do
       with {:ok, screen} <- backend.capture(runner, name),
-           [_ | _] = keys <- harness.dialog_answer(screen),
+           [_ | _] = keys <- Shuttle.Harness.call(harness, :dialog_answer, [screen], []),
            :ok <- backend.send_keys(runner, name, keys) do
         Process.sleep(Shuttle.Env.app(:paste_submit_delay_ms, 400))
       else
@@ -445,6 +447,9 @@ defmodule Shuttle.Terminal do
       :ok
     end
   end
+
+  @doc "The text on terminal `name`'s screen."
+  def capture(runner, name), do: holder(runner, name).capture(runner, name)
 
   @doc """
   Answer the startup prompt `harness` shows in terminal `name`, if its screen

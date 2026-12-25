@@ -54,6 +54,13 @@ defmodule Shuttle.Quota do
     server |> answers(@stale_s) |> Map.new(fn {provider, {_at, answer}} -> {provider, answer} end)
   end
 
+  @doc "`provider`'s newest answer and when it was read (ms), or nil."
+  @spec answer(String.t(), GenServer.server()) :: {integer(), map()} | nil
+  def answer(provider, server \\ Shuttle.Env.server(__MODULE__)) do
+    with {at, answer} <- answers(server, @stale_s)[provider],
+         do: {DateTime.to_unix(at, :millisecond), answer}
+  end
+
   # `provider => {checked_at, answer}` for the answers at most `max_age_s` old.
   defp answers(server, max_age_s) do
     now = DateTime.utc_now()

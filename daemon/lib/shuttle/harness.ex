@@ -103,6 +103,11 @@ defmodule Shuttle.Harness do
   """
   @callback dialog_answer(String.t()) :: [:escape]
   @doc """
+  The quota group (a `key` of `Shuttle.Quota`'s answer for this harness) whose
+  limit ended the last turn, read from the terminal `screen`, or nil.
+  """
+  @callback quota_stop(String.t()) :: String.t() | nil
+  @doc """
   The conversation the harness process under a worker's terminal has open now,
   for a harness whose files say so: `{:ok, id}` once it has a transcript,
   `:none` when the process is up and no open conversation has begun, `:unknown`
@@ -111,7 +116,11 @@ defmodule Shuttle.Harness do
   conversation `:known` to be the worker's.
   """
   @callback open_conversation(keyword()) :: {:ok, String.t()} | :none | :unknown
-  @optional_callbacks resume_args: 1, startup_answer: 1, dialog_answer: 1, open_conversation: 1
+  @optional_callbacks resume_args: 1,
+                      startup_answer: 1,
+                      dialog_answer: 1,
+                      quota_stop: 1,
+                      open_conversation: 1
 
   @modules [
     Shuttle.Harness.Claude,
@@ -279,8 +288,13 @@ defmodule Shuttle.Harness do
   @doc false
   def call(name, verb, args, default) do
     case module(name) do
-      nil -> default
-      mod -> apply(mod, verb, args)
+      nil ->
+        default
+
+      mod ->
+        if Code.ensure_loaded?(mod) and function_exported?(mod, verb, length(args)),
+          do: apply(mod, verb, args),
+          else: default
     end
   end
 end
