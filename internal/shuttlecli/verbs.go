@@ -277,7 +277,9 @@ its current value.
   outcome=<text>          the card's headline
   host=<host>             move it to that host's daemon (project_dir with it)
 
-Fields apply to the next launch; set never starts, stops or arms a worker.
+Fields apply to the next launch, and no field but host= starts or stops a worker:
+moving an active fiber stops its worker on the old host, and the new host
+starts one.
 Each group of fields is its own write, so a refusal leaves the ones before it
 written.`,
 		Example: `  shuttle set analysis/scratch
