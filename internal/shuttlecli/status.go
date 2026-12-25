@@ -78,7 +78,8 @@ stores this machine dispatches (-C when set, else SHUTTLE_STORES, else the
 ~/.config/shuttle/stores.json registry). Local workers are observed through their
 execution backend. Remote-owned state and workers come from owner daemon feeds.
 --all and --remote include the owners' complete constitution inventory.
-When an owner is unreachable, a local copy is explicitly marked stale;
+When an owner is unreachable, the newer of the state it last served and the
+local Git copy is shown, marked last known;
 an owner that answers not-found never falls back to that copy.
 
 With a fiber, prints the block's key fields, any running worker, and whether
@@ -494,7 +495,7 @@ func (a *app) runStatusOneFiber(query string) error {
 
 	fmt.Fprintf(a.env.Stdout, "shuttle: fiber %s\n\n", f.ID)
 	if read.Stale {
-		fmt.Fprintf(a.env.Stdout, "! local copy; owner %s unreachable: %s\n\n", block.Host, read.Error)
+		fmt.Fprintf(a.env.Stdout, "! last known; owner %s unreachable: %s\n\n", block.Host, read.Error)
 	} else if read.Source == "owner" && !read.RuntimeKnown {
 		fmt.Fprintln(a.env.Stdout, "! owner document read; worker observation unavailable")
 	}
@@ -864,7 +865,7 @@ func (a *app) printStatusTable(rows []FiberStatus, showClosed bool) {
 		}
 		state := r.State
 		if r.Stale && r.Source != "unresolvable" {
-			state += " [local copy; owner unreachable]"
+			state += " [last known; owner unreachable]"
 		}
 		fmt.Fprintf(a.env.Stdout, "%-50s  %-9s  %-14s  %-18s  %s\n",
 			shuttleTruncateID(r.FiberID, 50), r.Kind, state, next, agent)

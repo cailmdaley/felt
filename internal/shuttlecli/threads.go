@@ -102,9 +102,9 @@ so marked, waiting on the human's verdict.
 --all adds the archived threads as their own group.
 
 The roster comes from this host's daemon (GET /api/v1/threads/<id>), which
-classifies threads by the board's rules using each owner's feed. A local copy
-is used only while its owner is unavailable and reads "local copy; owner
-unreachable" in every state; --json carries stale and host_unreachable.
+classifies threads by the board's rules using each owner's feed. While
+an owner is unreachable its threads read "last known; owner unreachable", in
+the newer of the state it last served and the local Git copy's; --json carries stale and host_unreachable.
 A reachable owner's incomplete cache reads Unknown with its cache state,
 without claiming that the host is unreachable.
 A thread is Working when its worker runs on this host or on a remote the daemon
@@ -277,7 +277,7 @@ func (a *app) printThreads(tree *threadTree, rows []threadRow, archived int, all
 	if tree.OwnerCacheState != "" {
 		header += " [owner cache " + tree.OwnerCacheState + "]"
 	} else if tree.HostUnreachable {
-		header += " [local copy; owner unreachable]"
+		header += " [last known; owner unreachable]"
 	} else if tree.Stale {
 		header += " [owner state stale]"
 	}
@@ -323,7 +323,7 @@ func (row threadRow) stateLabel() string {
 	case row.OwnerCacheState != "":
 		return row.State + " · owner cache " + row.OwnerCacheState
 	case row.Stale && row.HostUnreachable:
-		return row.State + " · local copy; owner unreachable"
+		return row.State + " · last known; owner unreachable"
 	case row.HostUnreachable:
 		return row.State + " · host unreachable"
 	case row.Stale:

@@ -193,7 +193,9 @@ defmodule Shuttle.Threads do
   def address(fiber), do: fiber["slug"] || fiber["id"]
 
   @doc """
-  Reconcile thread rows with cached owner feeds without doing network I/O. A row
+  Reconcile thread rows with cached owner feeds without doing network I/O. An
+  unavailable owner's threads keep their last known state, `stale` and
+  `host_unreachable`. A row
   its owner marks `notes_only` is no thread of anything here.
   """
   def reconcile_owner_feeds(entries, own_host_id, local_store_by_uid, feeds)
@@ -238,11 +240,14 @@ defmodule Shuttle.Threads do
                 owner_rows ++ missing_mirrors
 
               :unavailable ->
-                stale_mirrors(mirrored_by_host, host)
+                feed
+                |> Map.get(:fibers)
+                |> remote_entries(entries, local_store_by_uid, host)
+                |> last_known(mirrored_by_host[host] || [])
             end
 
           _unavailable ->
-            stale_mirrors(mirrored_by_host, host)
+            last_known([], mirrored_by_host[host] || [])
         end
       end)
 
@@ -279,9 +284,37 @@ defmodule Shuttle.Threads do
 
   defp entry_identity(entry), do: entry.fiber["uid"] || address(entry.fiber)
 
-  defp stale_mirrors(mirrored_by_host, host) do
-    Enum.map(mirrored_by_host[host] || [], &Map.merge(&1, %{stale: true, host_unreachable: true}))
+  # An unavailable owner's rows, each in the newer of two states: the one its
+  # feed last served and the local Git copy. A close the owner never committed
+  # is in the feed alone; one it pushed after the last poll is in Git alone. A
+  # feed row without a local copy stays out, since its fiber may have moved to
+  # another host.
+  defp last_known(feed_rows, mirrors) do
+    by_id = Map.new(feed_rows, &{entry_identity(&1), Map.delete(&1, :runtime)})
+
+    Enum.map(mirrors, fn mirror ->
+      served = by_id[entry_identity(mirror)]
+      newer = if served && acted_ms(served) >= acted_ms(mirror), do: served, else: mirror
+      Map.merge(newer, %{stale: true, host_unreachable: true})
+    end)
   end
+
+  # When a constitution last changed state, by the stamps its document carries.
+  defp acted_ms(%{fiber: fiber}) do
+    runtime = get_in(fiber, ["shuttle", "runtime"]) || %{}
+
+    [
+      fiber["closed_at"],
+      fiber["outcome_at"],
+      runtime["dispatched_at"],
+      runtime["handed_off_at"],
+      runtime["orchestrator_acted_at"]
+    ]
+    |> Enum.map(&(Shuttle.Poller.iso_to_unix_ms(&1) || 0))
+    |> Enum.max()
+  end
+
+  defp remote_entries(nil, _local_entries, _local_store_by_uid, _host), do: []
 
   defp remote_entries(rows, local_entries, local_store_by_uid, host) when is_list(rows) do
     Enum.flat_map(rows, fn row ->

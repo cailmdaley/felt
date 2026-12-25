@@ -30,6 +30,15 @@ func RuntimeTimestamp(value any) time.Time {
 	}
 }
 
+// RuntimeTime reads one instant from shuttle.runtime, zero when it is absent.
+func RuntimeTime(f *felt.Felt, key string) time.Time {
+	stamp := felt.MappingValueNode(felt.MappingValueNode(f.ExtraFields[FacetKey], RuntimeKey), key)
+	if stamp == nil {
+		return time.Time{}
+	}
+	return RuntimeTimestamp(stamp.Value)
+}
+
 func facetNode(f *felt.Felt) (*yaml.Node, bool) {
 	node, ok := f.ExtraFields[FacetKey]
 	if !ok || node == nil || node.Kind != yaml.MappingNode {

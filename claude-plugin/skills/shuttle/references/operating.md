@@ -193,8 +193,9 @@ From a hub, `shuttle dispatch <fiber> --message "<directive>"` starts a worker o
 Cards from a remote host reach the hub's board over this transport, not through git.
 
 Remote-owned live state in `shuttle threads` and `shuttle status` comes from
-the owner daemon. If that owner is unreachable, an archive fallback is marked
-stale; it is not evidence of the owner's current armed, closed or rested state.
+the owner daemon. If that owner is unreachable, the row is the newer of what it
+last served and the Git copy, marked "last known"; it is not evidence of the
+owner's current armed, closed or rested state.
 The syncing agent commits all dirty fiber changes in the store, including
 daemon lifecycle writes, before `felt sync`; mixed commits are fine. The daemon
 never commits.

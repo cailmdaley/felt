@@ -98,12 +98,7 @@ func LaunchedAfterClose(f *felt.Felt) bool {
 // DispatchedAt is the current worker's launch stamp (shuttle.runtime.dispatched_at),
 // zero when none is recorded.
 func DispatchedAt(f *felt.Felt) time.Time {
-	runtime := felt.MappingValueNode(f.ExtraFields[FacetKey], RuntimeKey)
-	stamp := felt.MappingValueNode(runtime, "dispatched_at")
-	if stamp == nil {
-		return time.Time{}
-	}
-	return RuntimeTimestamp(stamp.Value)
+	return RuntimeTime(f, "dispatched_at")
 }
 
 // stashed reports a fiber put down (horizon: stashed) that no due day which

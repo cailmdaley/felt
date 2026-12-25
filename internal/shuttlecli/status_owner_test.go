@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/cailmdaley/felt/internal/felt"
+	"github.com/cailmdaley/felt/internal/shuttle"
 )
 
 func TestStatusUsesOwnerStateAndLabelsUnavailableLocalCopy(t *testing.T) {
@@ -18,9 +19,14 @@ func TestStatusUsesOwnerStateAndLabelsUnavailableLocalCopy(t *testing.T) {
 		code  int
 		want  string
 		stale bool
+		// source is what an unavailable owner's state is read from.
+		source string
+		// actedInGit is a change of state the feed has not seen.
+		actedInGit bool
 	}{
 		{name: "closed", code: 200, want: "closed"},
-		{name: "unavailable", code: 502, want: "active", stale: true},
+		{name: "unavailable", code: 502, want: "closed", stale: true, source: "owner_cache"},
+		{name: "unavailable, later in Git", code: 502, want: "active", stale: true, source: "local_fallback", actedInGit: true},
 		{name: "authoritative missing", code: 404},
 		{name: "malformed owner", code: 200, want: "malformed"},
 	} {
@@ -30,6 +36,14 @@ func TestStatusUsesOwnerStateAndLabelsUnavailableLocalCopy(t *testing.T) {
 			dir, st := newStore(t)
 			seedShuttleRole(t, st, "source", felt.StatusActive, remoteShuttleBlock("/remote/project"), nil)
 			local := mustRead(t, st, "source")
+			if tc.actedInGit {
+				if err := shuttle.SetRuntimeField(local, "dispatched_at", "2026-12-24T15:03:27Z"); err != nil {
+					t.Fatal(err)
+				}
+				if err := st.Write(local); err != nil {
+					t.Fatal(err)
+				}
+			}
 			owner := map[string]any{"id": local.UID, "uid": local.UID, "slug": "source", "name": "Source", "status": "closed", "shuttle": map[string]any{"kind": "oneshot", "host": "worker", "project_dir": "/remote/project"}}
 			serveDaemon(t, env, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/api/v1/fibers/composite" {
@@ -70,7 +84,7 @@ func TestStatusUsesOwnerStateAndLabelsUnavailableLocalCopy(t *testing.T) {
 			if got["status"] != tc.want || got["stale"] != tc.stale {
 				t.Fatalf("status result = %#v", got)
 			}
-			if tc.stale && got["source"] != "local_fallback" {
+			if tc.stale && got["source"] != tc.source {
 				t.Fatalf("unlabelled local state: %#v", got)
 			}
 		})
@@ -167,7 +181,7 @@ func TestStatusShowsOwnerPulseRuntimeForLocalFiber(t *testing.T) {
 func TestThreadStaleLabelPreservesEveryState(t *testing.T) {
 	for _, state := range []string{"Archived", "Resting", "Working", "To review", "Armed", "Draft"} {
 		row := threadRow{State: state, Stale: true, HostUnreachable: true}
-		if got := row.stateLabel(); !strings.HasPrefix(got, state+" · local copy;") {
+		if got := row.stateLabel(); !strings.HasPrefix(got, state+" · last known;") {
 			t.Errorf("state %s label = %s", state, got)
 		}
 	}
@@ -261,7 +275,7 @@ func TestThreadIncompleteOwnerCacheReportsUnknown(t *testing.T) {
 		}
 	}
 	row := threadRow{State: "Unknown", Stale: true}
-	if got := row.stateLabel(); strings.Contains(got, "unreachable") || strings.Contains(got, "local copy") {
+	if got := row.stateLabel(); strings.Contains(got, "unreachable") || strings.Contains(got, "last known") {
 		t.Fatalf("staleness invented an outage: %s", got)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/cailmdaley/felt/internal/daemonclient"
 	"github.com/cailmdaley/felt/internal/felt"
@@ -50,6 +51,7 @@ func (a *app) readStatusOwner(f *felt.Felt, localFallback bool, feed *statusFeed
 	if localFallback {
 		if source, reason, away := feed.ownerAway(block.Host); away {
 			result.Stale, result.Source, result.Error = true, source, reason
+			a.useLastServed(&result, block.Host, feed)
 			return result, nil
 		}
 	}
@@ -81,6 +83,7 @@ func (a *app) readStatusOwner(f *felt.Felt, localFallback bool, feed *statusFeed
 			result.Source = "local_fallback"
 			result.Error = err.Error()
 			feed.markAway(block.Host, result)
+			a.useLastServed(&result, block.Host, feed)
 			return result, nil
 		}
 		return result, err
@@ -127,6 +130,57 @@ func (a *app) readStatusOwner(f *felt.Felt, localFallback bool, feed *statusFeed
 		}
 	}
 	return result, nil
+}
+
+// useLastServed puts an unavailable owner's last served document in place of
+// the local Git copy, unless Git carries a later change of state. A close the
+// owner never committed is known only from its feed.
+func (a *app) useLastServed(read *statusOwnerRead, host string, feed *statusFeed) {
+	if read.Source != "local_fallback" {
+		return
+	}
+	if feed == nil {
+		feed, _ = a.fetchStatusFeed()
+	}
+	if feed == nil {
+		return
+	}
+	f := read.Fiber
+	for _, row := range feed.Fibers {
+		if row.Origin != host || !(f.UID != "" && (row.Fiber["uid"] == f.UID || row.Fiber["id"] == f.UID)) {
+			continue
+		}
+		served, err := statusDocument(row.Fiber)
+		if err != nil || lastActed(served).Before(lastActed(f)) {
+			return
+		}
+		if block, ok, err := shuttle.BlockOf(served); err != nil || !ok || block.Host != host {
+			return
+		}
+		read.Fiber, read.Source = served, "owner_cache"
+		return
+	}
+}
+
+// lastActed is when a constitution last changed state, by the stamps its
+// document carries.
+func lastActed(f *felt.Felt) time.Time {
+	var last time.Time
+	stamps := []time.Time{}
+	for _, at := range []*time.Time{f.ClosedAt, f.OutcomeAt} {
+		if at != nil {
+			stamps = append(stamps, *at)
+		}
+	}
+	for _, key := range []string{"dispatched_at", "handed_off_at", "orchestrator_acted_at"} {
+		stamps = append(stamps, shuttle.RuntimeTime(f, key))
+	}
+	for _, at := range stamps {
+		if at.After(last) {
+			last = at
+		}
+	}
+	return last
 }
 
 func ownerReadUnavailable(err error, owner string) bool {

@@ -617,6 +617,50 @@ defmodule Shuttle.ThreadsInboxTest do
              ] = Threads.tree("hub", "/local", stale_partial_entries, MapSet.new())
     end
 
+    test "an unavailable owner's thread keeps the newer of its last served and Git states" do
+      root =
+        thread("hub", %{"status" => "active", "shuttle" => %{"host" => "test-host"}}, "/local")
+
+      row = fn status, closed_at ->
+        %{
+          "status" => status,
+          "closed_at" => closed_at,
+          "tempered" => if(status == "closed", do: true),
+          "shuttle" => %{
+            "host" => "nibi",
+            "runtime" => %{"dispatched_at" => "2026-12-24T15:03:27Z"}
+          }
+        }
+      end
+
+      active = row.("active", nil)
+      closed = row.("closed", "2026-12-24T15:18:01Z")
+
+      for {git, served, state} <- [
+            {active, closed, "Archived"},
+            {closed, active, "Archived"},
+            {active, active, "Armed"}
+          ] do
+        mirror = thread("hub/task", git, "/local")
+
+        owner = %{
+          "felt_store" => "/nibi/store",
+          "path" => "hub/task.md",
+          "fiber" => Map.merge(mirror.fiber, served)
+        }
+
+        moved = put_in(owner, ["fiber", "uid"], "u-moved-to-another-host")
+
+        entries =
+          Threads.reconcile_owner_feeds([root, mirror], "test-host", %{}, %{
+            "nibi" => %{fibers: [owner, moved], stale: true, last_error: :timeout}
+          })
+
+        assert [%{"state" => ^state, "stale" => true, "host_unreachable" => true}] =
+                 Threads.tree("hub", "/local", entries, MapSet.new())
+      end
+    end
+
     test "unavailable owner fallback marks every state stale and host-unreachable" do
       root =
         thread("hub", %{"status" => "active", "shuttle" => %{"host" => "test-host"}}, "/local")
