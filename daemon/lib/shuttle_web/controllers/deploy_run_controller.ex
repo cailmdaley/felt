@@ -28,8 +28,9 @@ defmodule ShuttleWeb.DeployRunController do
   `<dir>/cancel`. The daemon gives neither a meaning: the script decides how to
   treat a stale beat or a cancel. An output response carries `x-deploy-status`
   once the run has exited and the response reaches the end of its output.
-  Uploads may not take the names the run itself writes. Runs older than a day
-  are removed when a new one is created.
+  Uploads may not take the names the run itself writes. Runs that nothing has
+  written to for an hour are removed when a new one is created: an upload is over
+  100 MB, and a home directory may have a quota.
 
   Who may ask is whoever may use the daemon's other control routes: on a
   tailnet, any peer `tailscale serve` admits. A run executes arbitrary shell
@@ -47,7 +48,7 @@ defmodule ShuttleWeb.DeployRunController do
   @name ~r/\A[a-z0-9][a-z0-9._-]*\z/
   @reserved ~w(launch out status status.tmp beat cancel)
   @chunk 1_048_576
-  @max_age_seconds 86_400
+  @max_age_seconds 3_600
 
   # Daemonize, then wait for the script and record its exit status. Python
   # because setsid(1) is absent on macOS; every host that deploys has python3.
@@ -275,7 +276,13 @@ defmodule ShuttleWeb.DeployRunController do
   end
 
   defp newest(dir) do
-    [dir, Path.join(dir, "out"), Path.join(dir, "beat")]
+    files =
+      case FS.ls(dir) do
+        {:ok, names} -> Enum.map(names, &Path.join(dir, &1))
+        _ -> []
+      end
+
+    [dir | files]
     |> Enum.map(fn path ->
       case FS.stat(path, time: :posix) do
         {:ok, %{mtime: mtime}} -> mtime

@@ -101,6 +101,24 @@ defmodule ShuttleWeb.DeployRunControllerTest do
     assert out =~ "cancelled\n"
   end
 
+  test "a new run removes uploads nothing has written to for an hour" do
+    root = Shuttle.Env.app(:deploy_runs_dir)
+    hours_ago = System.os_time(:second) - 2 * 3_600
+
+    dirs =
+      for {id, fresh?} <- [{String.duplicate("a", 24), false}, {String.duplicate("b", 24), true}] do
+        dir = Path.join(root, id)
+        File.mkdir_p!(dir)
+        File.write!(Path.join(dir, "stage.tar.part"), "half")
+        unless fresh?, do: File.touch!(Path.join(dir, "stage.tar.part"), hours_ago)
+        File.touch!(dir, hours_ago)
+        dir
+      end
+
+    create()
+    assert Enum.map(dirs, &File.exists?/1) == [false, true]
+  end
+
   test "names and ids outside their forms are refused" do
     {id, _dir} = create()
     assert put(raw(local_conn()), "/api/v1/deploy/runs/#{id}/files/..evil", "x").status == 400

@@ -14,9 +14,10 @@ defmodule Shuttle.WaitingTracker do
   since each harness reports their completion with a new event.
 
   Each record also says who started its last turn (`human`) and whether its
-  process ended with work in flight (`cut_off`): inside a turn, or within a
-  second of one ending, since Pi reports a turn that its closing terminal aborts
-  as stopped just before it exits. A record quiet for 48 hours
+  process ended with work in flight (`cut_off`): inside a turn or, for
+  Pi, within a second of one ending, since it reports a turn that its closing
+  terminal aborts as stopped just before it exits. Another harness that exits
+  right after its turn has finished. A record quiet for 48 hours
   leaves the phases, and is remembered for 30 days more: after a long outage it
   is what says whether a restored worker had a turn to continue
   (`last_phase/2`) and when its last turn ended (`idle_turns/1`).
@@ -379,7 +380,7 @@ defmodule Shuttle.WaitingTracker do
 
   @closing_ms 1_000
 
-  defp just_stopped?(%{turn: :closed, stopped: at}, ended) when is_integer(at),
+  defp just_stopped?(%{harness: "pi", turn: :closed, stopped: at}, ended) when is_integer(at),
     do: ended - at < @closing_ms
 
   defp just_stopped?(_session, _ended), do: false

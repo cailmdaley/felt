@@ -245,10 +245,20 @@ defmodule Shuttle.WaitingTrackerTest do
       assert Tracker.last_phase(sessions, "session-a") == "waiting"
     end
 
-    # Pi, killed inside a turn, reports the abort as a stop as it exits.
-    ended = event("session_end", "session-a", %{"timestamp" => @now + 3})
-    sessions = fold([event("user_prompt_submit"), event("stop"), ended])
-    assert Tracker.last_phase(sessions, "session-a") == "working"
+    # Pi, killed inside a turn, reports the abort as a stop as it exits; another
+    # harness that exits right after its turn has finished it.
+    for {harness, phase} <- [{"pi", "working"}, {"claude-code", "waiting"}] do
+      at = &%{"timestamp" => @now + &1, "harness" => harness}
+
+      sessions =
+        fold([
+          event("user_prompt_submit", "session-a", at.(0)),
+          event("stop", "session-a", at.(1)),
+          event("session_end", "session-a", at.(4))
+        ])
+
+      assert Tracker.last_phase(sessions, "session-a") == phase
+    end
 
     assert Tracker.last_phase(%{}, "unknown-session") == nil
   end
