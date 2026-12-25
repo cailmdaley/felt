@@ -117,9 +117,10 @@ words, what that did for the question, and today's date. File one line for each
 thing tried; an attempt that failed is worth as much to the next one as one
 that worked.
 
---answered says what the attempt did for the question. yes: it is answered, or
-the problem solved. partly: a part is settled or ruled out. no: it stands as it
-did before; a check that ran well and left the question where it was is a no.
+--answered says what the attempt did for the question, not what the answer is.
+yes: it is answered, also when the answer is No, or the problem is solved.
+partly: a part is settled or ruled out. no: it stands as it did before, however
+well the check ran.
 --how says how far it got in one sentence, with the number that shows it.
 It may be left out when the note's outcome says so already.
 
@@ -169,7 +170,9 @@ keeps them: tell them. The same question and what again corrects that line.`,
 				verb = "Corrected on"
 			}
 			fmt.Fprintf(a.env.Stdout, "%s %s%s: %s — %s\n", verb, f.ID, target.Location(), attempt.Question, answerWord(attempt.Answered))
-			if attempt.Answered != felt.AnsweredNo {
+			if attempt.Answered == felt.AnsweredNo {
+				fmt.Fprintln(a.env.Stdout, `The question stays open. If the attempt found that its answer is "No", that answers it: run this again with --answered yes.`)
+			} else {
 				if same, _ := felt.SameAs(questions, attempt.Question); same != nil {
 					writeWaiting(a.env.Stdout, same, f.Path)
 				}

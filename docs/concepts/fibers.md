@@ -73,8 +73,8 @@ near copy already on file and file nothing until you use its words or pass
 merges two questions when the new words are already on file.
 
 `--answered` says what an attempt did for its question: `yes` when it is
-answered, `partly` when a part is settled or ruled out, `no` when it stands as
-before. When an attempt helps with a question other notes ask, `felt tried`
+answered, also when the answer is No, `partly` when a part is settled or ruled
+out, `no` when it stands as before. When an attempt helps with a question other notes ask, `felt tried`
 names those notes and the live work that keeps them (the nearest open or active
 fiber at or above each, or the `orchestrator` directly under one). `felt show`
 on a note that asks prints the attempt that got furthest.

@@ -47,6 +47,7 @@ func TestTriedNamesWhoeverAsks(t *testing.T) {
 	wantIn(t, out, breadQuestion, "asked by bakery/rye")
 
 	out, _ = mustFelt(t, dir, "tried", "ovens/steam", breadQuestion, "Lower the oven", "--answered", "no", "--how", "It fell at 190 degrees too.")
+	wantIn(t, out, "The question stays open", "--answered yes")
 	if strings.Contains(out, "Waiting") {
 		t.Fatalf("an attempt that did nothing for the question sent somebody word:\n%s", out)
 	}
