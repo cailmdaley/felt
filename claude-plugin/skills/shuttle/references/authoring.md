@@ -38,7 +38,7 @@ A constitution that shapes an artifact rather than code — documentation, a res
 
 ## Drafts or dispatch
 
-An `active` fiber dispatches on the next poll; `--draft` (`status: open`) lands it in Drafts, and `shuttle arm` arms it later — keep `--project-dir` on the draft, since arming refuses a block without one (`arm --project-dir` supplies it late). Default to drafts: most constitutions are stashed now and launched later. Dispatch straight away when the user plainly wants action — they are mid-iteration, name the agent in an action-shaped sentence, or say "launch", "go" or "dispatch now". When the signals are mixed, write the constitution first and then ask; that is the one thing worth confirming.
+An `active` fiber dispatches on the next poll; `--draft` (`status: open`) lands it in Drafts, and `shuttle arm` arms it later — keep `--project-dir` on the draft, since arming refuses a block without one (`arm --project-dir` supplies it late). Default to drafts: most constitutions are stashed now and launched later. Dispatch straight away when the user clearly wants action — they are mid-iteration, name the agent in an action-shaped sentence, or say "launch", "go" or "dispatch now". When the signals are mixed, write the constitution first and then ask; that is the one thing worth confirming.
 
 On a fiber that already has a block, `arm` only changes its state; `shuttle set` changes its fields (`shuttle set <fiber>` lists them), and `uninstall` starts over.
 
