@@ -1,0 +1,15 @@
+Error ID: 00000000-0000-4000-8000-000000000000-215
+────────────────────────────────────────────────────────────────────────────────────────────────────
+> Accept-edits mode: file edits auto-approved (shift+tab to cycle)
+────────────────────────────────────────────────────────────────────────────────────────────────────
+Antigravity CLI  quota limit reached
+Quota limit reached  (Google AI Ultra)
+You are subscribed to the best Google AI plan.
+> Add AI credits
+  Purchase top-up credits in your browser
+  Switch model
+  Continue with another available model (/model)
+  Not now
+  Wait until quota resets 3:30 PM
+Keyboard: ↑/↓ Navigate  enter Select  esc Close
+                                                      accept-edits · Gemini Neon · xhigh

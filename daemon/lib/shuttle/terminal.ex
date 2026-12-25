@@ -419,7 +419,32 @@ defmodule Shuttle.Terminal do
     result
   end
 
-  def paste(runner, name, text), do: holder(runner, name).paste(runner, name, text)
+  @doc """
+  Type `text` into terminal `name` and submit it. A dialog that would take the
+  Enter as its own answer is closed first, when the terminal's harness knows it.
+  """
+  def paste(runner, name, text) do
+    backend = holder(runner, name)
+    harness = (Shuttle.SessionLedger.latest_for_terminal(name) || %{})["harness"]
+
+    with :ok <- close_dialog(runner, name, backend, Shuttle.Harness.module(harness)),
+         do: backend.paste(runner, name, text)
+  end
+
+  defp close_dialog(runner, name, backend, harness) do
+    if harness && Code.ensure_loaded?(harness) && function_exported?(harness, :dialog_answer, 1) do
+      with {:ok, screen} <- backend.capture(runner, name),
+           [_ | _] = keys <- harness.dialog_answer(screen),
+           :ok <- backend.send_keys(runner, name, keys) do
+        Process.sleep(Shuttle.Env.app(:paste_submit_delay_ms, 400))
+      else
+        [] -> :ok
+        {:error, _} = error -> error
+      end
+    else
+      :ok
+    end
+  end
 
   @doc """
   Answer the startup prompt `harness` shows in terminal `name`, if its screen

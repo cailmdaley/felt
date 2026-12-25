@@ -17,7 +17,11 @@ defmodule Shuttle.Rehome do
        from `target_host`, tells `origin` to write `shuttle.host: target_host`,
        stop any live worker, and drop its Rex place. If `origin` is down or
        unreachable, takeover still succeeds and reports a non-fatal warning;
-       other release errors report their actual reason.
+       other release errors report their actual reason. An `origin` that gave no
+       answer is asked again in the background, so a daemon that comes back with
+       its old copy and starts the fiber stops it again. This daemon stops asking
+       after a day, when it restarts, or once the fiber no longer belongs to
+       `target_host`.
 
   A takeover whose answer is lost may still have been written, which would leave
   both hosts owning the fiber. The move then reads `target_host`'s copy: when it
@@ -39,6 +43,8 @@ defmodule Shuttle.Rehome do
 
   @export_timeout_ms 5_000
   @release_timeout_ms 15_000
+  @release_retry_ms 30_000
+  @release_retries 2_880
 
   @doc "Execute a rehome request (orchestrated, or a single phase when forwarded)."
   def handle(%{"phase" => "export"} = params), do: handle_export(params)
@@ -113,6 +119,7 @@ defmodule Shuttle.Rehome do
             release_previous_host(
               origin,
               resolved_uid || resolved_fiber,
+              target_route,
               target_host,
               resolved_project_dir,
               effective_path
@@ -138,19 +145,15 @@ defmodule Shuttle.Rehome do
   # 503 is the target's own Poller not answering in time, 504 the target itself.
   defp take_over(route, %{"fiber" => fiber, "target_host" => target_host} = payload) do
     with {:error, status, _body} when status in [503, 504] <- dispatch_phase(route, payload, nil) do
-      export = payload |> Map.take(["fiber", "fiber_path"]) |> Map.put("phase", "export")
+      case target_copy(route, payload) do
+        {:ok, copy, %{"host" => ^target_host} = shuttle} ->
+          {:ok,
+           %{
+             "uid" => copy["uid"],
+             "fiber" => copy["fiber_path"],
+             "project_dir" => shuttle["project_dir"]
+           }}
 
-      with {:ok, %{"document" => document} = copy} <-
-             dispatch_phase(route, export, @export_timeout_ms),
-           {:ok, _yaml, %{"shuttle" => %{"host" => ^target_host} = shuttle}, _body} <-
-             FiberDoc.parse(document, fiber) do
-        {:ok,
-         %{
-           "uid" => copy["uid"],
-           "fiber" => copy["fiber_path"],
-           "project_dir" => shuttle["project_dir"]
-         }}
-      else
         _ ->
           {:error, 504,
            %{
@@ -164,6 +167,20 @@ defmodule Shuttle.Rehome do
                  "Send the same move again to finish it."
            }}
       end
+    end
+  end
+
+  # The fiber's copy on the host at `route`, with its `shuttle:` block.
+  defp target_copy(route, %{"fiber" => fiber} = payload) do
+    export = payload |> Map.take(["fiber", "fiber_path"]) |> Map.put("phase", "export")
+
+    with {:ok, %{"document" => document} = copy} <-
+           dispatch_phase(route, export, @export_timeout_ms),
+         {:ok, _yaml, %{"shuttle" => shuttle}, _body} when is_map(shuttle) <-
+           FiberDoc.parse(document, fiber) do
+      {:ok, copy, shuttle}
+    else
+      _ -> :unknown
     end
   end
 
@@ -308,7 +325,7 @@ defmodule Shuttle.Rehome do
     end
   end
 
-  defp release_previous_host(origin, fiber, target_host, project_dir, fiber_path) do
+  defp release_previous_host(origin, fiber, target_route, target_host, project_dir, fiber_path) do
     payload =
       %{
         "phase" => "release",
@@ -329,14 +346,17 @@ defmodule Shuttle.Rehome do
             refresh_remote_cache(route)
             {true, nil}
 
-          {:error, 504, _body} ->
-            {false,
-             "#{origin} did not answer in time, so it may not have released its copy; " <>
-               "send the same move again, or check for a lingering worker there."}
+          {:error, status, _body} when status in [502, 503, 504] ->
+            Task.Supervisor.start_child(Shuttle.TaskSupervisor, fn ->
+              keep_releasing(route, payload, target_route, @release_retries)
+            end)
 
-          {:error, 502, _body} ->
+            problem =
+              if status == 502, do: "was unreachable", else: "did not answer in time"
+
             {false,
-             "#{origin} was unreachable; sync stores when it returns so it drops its stale copy."}
+             "#{origin} #{problem}, so it may still hold its old copy; " <>
+               "Shuttle keeps asking it to let go."}
 
           {:error, status, body} ->
             detail = (is_map(body) && (body["error"] || body[:error])) || "HTTP #{status}"
@@ -344,6 +364,32 @@ defmodule Shuttle.Rehome do
             {false,
              "#{origin} did not release cleanly (#{detail}); stop any lingering worker on #{origin} and sync stores."}
         end
+    end
+  end
+
+  # Asks only while the target's copy still names the target: a fiber moved on
+  # since then is not this move's to release. A target that gives no answer is
+  # asked about again next time.
+  defp keep_releasing(_route, _payload, _target_route, 0), do: :ok
+
+  defp keep_releasing(route, %{"target_host" => target_host} = payload, target_route, left) do
+    Process.sleep(Shuttle.Env.app(:release_retry_ms, @release_retry_ms))
+
+    case target_copy(target_route, payload) do
+      {:ok, _copy, %{"host" => ^target_host}} ->
+        case dispatch_phase(route, payload, @release_timeout_ms) do
+          {:error, status, _body} when status in [502, 503, 504] ->
+            keep_releasing(route, payload, target_route, left - 1)
+
+          _ ->
+            refresh_remote_cache(route)
+        end
+
+      {:ok, _copy, _moved_on} ->
+        :ok
+
+      :unknown ->
+        keep_releasing(route, payload, target_route, left - 1)
     end
   end
 

@@ -156,7 +156,7 @@ defmodule Shuttle.Terminal.Tmux do
 
   @impl true
   def send_keys(runner, session, keys) do
-    names = Enum.map(keys, &%{up: "Up", down: "Down", enter: "Enter"}[&1])
+    names = Enum.map(keys, &%{up: "Up", down: "Down", enter: "Enter", escape: "Escape"}[&1])
 
     with {:ok, target} <- pane_target(runner, session),
          {_, 0} <- runner.cmd("tmux", ["send-keys", "-t", target | names], stderr_to_stdout: true) do

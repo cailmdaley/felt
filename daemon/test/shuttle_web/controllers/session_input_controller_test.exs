@@ -118,6 +118,49 @@ defmodule ShuttleWeb.SessionInputControllerTest do
     refute_received {:tmux, ["send-keys", "-t", "=claude-code-shuttle:", "Enter"]}
   end
 
+  # 25 Dec 2026: a message's Enter chose "Add AI credits", which lost the
+  # message and reported it submitted.
+  test "Antigravity's quota dialog is closed before a message is typed", %{path: path} do
+    session = "22222222-2222-4222-8222-222222222222"
+    uid = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+
+    dialog =
+      File.read!(Path.expand("../../fixtures/antigravity/quota-dialog-screen.txt", __DIR__))
+
+    quoted = dialog <> "\nThat is the dialog.\n────\n> \n────\n  accept-edits · Gemini Neon\n"
+
+    :ok =
+      Shuttle.SessionLedger.record_checked(
+        session: session,
+        fiber: "work/worker",
+        uid: uid,
+        harness: "antigravity",
+        host: "test-host",
+        tmux: "worker-shuttle",
+        kind: "dispatch",
+        path: path
+      )
+
+    keys_sent = fn screen ->
+      Process.put({:session_input_tmux, "capture-pane"}, {screen, 0})
+
+      api_conn()
+      |> post("/api/v1/sessions/input", Jason.encode!(%{session_uuid: session, text: "go on"}))
+      |> json_response(200)
+
+      {:messages, messages} = Process.info(self(), :messages)
+      for {:tmux, args} <- messages, do: receive(do: ({:tmux, ^args} -> :ok))
+
+      for {:tmux, [verb | _] = args} <- messages,
+          verb in ["send-keys", "paste-buffer"] and "cancel" not in args,
+          do: if(verb == "paste-buffer", do: :text, else: List.last(args))
+    end
+
+    assert keys_sent.(dialog) == ["Escape", :text, "Enter"]
+    assert keys_sent.(quoted) == [:text, "Enter"]
+    assert keys_sent.("> \n") == [:text, "Enter"]
+  end
+
   for {step, status, code} <- [
         {"load-buffer", 503, "terminal_input_failed"},
         {"paste-buffer", 502, "terminal_input_ambiguous"},

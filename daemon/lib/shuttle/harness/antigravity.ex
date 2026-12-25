@@ -39,6 +39,20 @@ defmodule Shuttle.Harness.Antigravity do
   def takes_paste?, do: true
   @impl true
   def submits_at_once?, do: false
+  # At its quota limit agy ends the turn on a menu with "Add AI credits"
+  # selected, which a pasted message's Enter would choose. The menu stays after
+  # the quota resets. Its footer must stand at the bottom of the screen, so the
+  # same words quoted in a conversation are not a dialog.
+  @impl true
+  def dialog_answer(screen) do
+    lines = Shuttle.Terminal.screen_tail(screen)
+    footer = lines |> Enum.take(-3) |> Enum.join(" ")
+
+    if Enum.any?(lines, &(&1 =~ ~r/^(>\s*)?Add AI credits$/)) and footer =~ ~r/\besc\s+Close\b/,
+      do: [:escape],
+      else: []
+  end
+
   @impl true
   def resume_args(session), do: ["--conversation", session]
 

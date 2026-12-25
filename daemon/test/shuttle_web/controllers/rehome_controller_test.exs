@@ -94,6 +94,59 @@ defmodule ShuttleWeb.RehomeControllerTest do
     assert body["previous_host_warning"] =~ "dead-cluster was unreachable"
   end
 
+  # 25 Dec 2026: candide's daemon was restarting while four fibers moved away. It
+  # came back with its old copies and started two of them a second time.
+  test "a previous host that was down is asked again until it lets go, unless the fiber moved on" do
+    Shuttle.Test.Env.put_app_env(:release_retry_ms, 10)
+
+    Shuttle.Test.Env.put_app_env(:remotes, [
+      %Shuttle.Remote{name: "remote-hub", url: "http://remote-hub.local:4000"},
+      %Shuttle.Remote{name: "source-host", url: "http://source-host.local:4000"}
+    ])
+
+    for {owner, releases} <- [{"remote-hub", 3}, {"third-host", 1}] do
+      {:ok, asked} = Agent.start_link(fn -> 0 end)
+      test = self()
+
+      Application.put_env(:shuttle, :rehome_forward_handler, fn url, body ->
+        case {URI.parse(url).host, body["phase"]} do
+          {"source-host.local", "release"} ->
+            if Agent.get_and_update(asked, &{&1 + 1, &1 + 1}) < 3,
+              do: {:error, :econnrefused},
+              else: {:ok, 200, ~s({"ok":true})}
+
+          {"remote-hub.local", "takeover"} ->
+            {:ok, 200, ~s({"ok":true,"host":"remote-hub","fiber":"felt","uid":"01FELT"})}
+
+          {"remote-hub.local", "export"} ->
+            send(test, {:owner_read, owner})
+            document = "---\nname: Felt\nshuttle:\n  host: #{owner}\n---\n"
+            {:ok, 200, Jason.encode!(%{"ok" => true, "document" => document})}
+
+          _ ->
+            {:error, :econnrefused}
+        end
+      end)
+
+      conn =
+        post_rehome(%{
+          "fiber" => "felt",
+          "origin" => "source-host",
+          "target_host" => "remote-hub"
+        })
+
+      assert Jason.decode!(conn.resp_body)["previous_host_released"] == false
+      assert_receive {:owner_read, ^owner}, 5_000
+
+      Shuttle.Test.PollerCase.assert_eventually(fn ->
+        assert Agent.get(asked, & &1) == releases
+      end)
+
+      Process.sleep(60)
+      assert Agent.get(asked, & &1) == releases
+    end
+  end
+
   test "fails without touching origin when destination takeover fails" do
     Application.put_env(:shuttle, :rehome_forward_handler, fn url, body ->
       cond do
@@ -218,7 +271,9 @@ defmodule ShuttleWeb.RehomeControllerTest do
                runner: FakeCLIRunner
              )
 
-    assert_received {:cli_args, ["-C", "/tmp/store", "set-host", "01U", "host-b", "--local"], opts}
+    assert_received {:cli_args, ["-C", "/tmp/store", "set-host", "01U", "host-b", "--local"],
+                     opts}
+
     assert {"SHUTTLE_DAEMON_CALL", "1"} in Keyword.get(opts, :env, [])
   end
 end
