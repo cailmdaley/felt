@@ -9,7 +9,7 @@ import { turnOf } from '../board/turn.js'
 import { relativeAge } from '../sdk/civilDay.js'
 import { EM, INITIALS } from './initials.js'
 import { board } from './pigments.js'
-import { clip, pages, plain, plate, Sheet, type Face, type Frame, type Scene } from './scene.js'
+import { clip, FINGER, footed, GAP, lastPage, nearest, place, placed, plain, plate, rolled, Sheet, type Box, type Face, type Frame, type Leaves, type Parts, type Rows, type Subject, type View } from './scene.js'
 
 interface Line {
   card: KanbanCard
@@ -45,131 +45,119 @@ function linesOf(folio: DeskSection, families: readonly DeskFamily[]): Line[] {
 }
 
 const EMPTY: Readonly<Partial<Record<DeskSection, string>>> = { waiting: 'Nothing waits on you.', working: 'Nothing is working.', review: 'Nothing to review.' }
-/** The most pages of a folio that are drawn ahead; the rest is for the board. */
-const MOST_PAGES = 5
 const address = (card: KanbanCard): string => `${card.uid ?? card.id}@${card.originId}`
+/** The one place of the frames that show the whole Desk at once. */
+const WHOLE = 'desk#0'
 
-export function deskScene(index: ThreadIndex, waits: Waits, o: { frame: Frame; now: number; night: boolean }): Scene {
-  const { frame, now, night } = o, { w, h } = frame, ink = night ? board.night : board.day
+export function desk(index: ThreadIndex, waits: Waits, o: { now: number; night: boolean }): Subject {
+  const { now, night } = o, ink = night ? board.night : board.day, quiet = ink('--kbn-ink-soft', 0.84)
   const order = deskOrder(index, waits), families = DESK_SECTIONS.flatMap(section => order.sections[section])
   const folios = DESK_COLUMNS.map(folio => ({ folio, lines: linesOf(folio, families) }))
-  const tight = frame.size === 'medium' || frame.size === 'small'
-  const scene: Scene = { v: 1, size: frame.size, at: now, first: `${folios.find(each => each.lines.length)?.folio ?? 'waiting'}:0`, views: {}, grounds: {}, lock: lockOf(folios[0].lines, folios[1].lines.length) }
-  if (frame.size === 'small') glance()
-  // The widest frame lays the three folios side by side, as the board does.
-  else if (frame.size === 'extraWide') spread()
-  else leaves()
-  return scene
-
-  /** Quiet lettering, still dark enough to read small. */
-  function quiet(): string { return ink('--kbn-ink-soft', 0.84) }
-  /** The small frames are read from farther off, so their letters stand heavier. */
-  function book(slope = ''): Face { return `book ${tight ? 600 : 400}${slope}` as Face }
-  function paper(): Sheet {
-    const sheet = new Sheet(ink('--kbn-parchment'))
-    return sheet.put(['fade', -12, 0, w + 24, h, ink('--kbn-sheet'), ink('--kbn-parchment')])
+  const opening = folios.find(each => each.lines.length) ?? folios[0], waiting = folios[0].lines, working = folios[1].lines.filter(line => line.busy).length
+  return {
+    lock: { count: waiting.length, word: 'waiting', head: `${waiting.length} waiting`, side: waiting[0]?.at ?? '', body: waiting[0] ? clip(`${slug(waiting[0].card)}: ${waiting[0].words}`, 90) : 'Nothing waits on you', line: `${waiting.length} waiting, ${working} working` },
+    leaves(parts, frame, at) {
+      // The smallest frame has room for a count; the widest lays the three folios side by side, as the board does.
+      if (frame.size !== 'small' && frame.size !== 'extraWide') return leaves(parts, frame, at)
+      return { first: WHOLE, home: WHOLE, near: [], view: () => frame.size === 'small' ? glance(parts, frame) : spread(parts, frame) }
+    },
   }
+
   /** A folio's illuminated initial, `size` high, standing at (x, y). */
-  function initial(sheet: Sheet, folio: DeskSection, x: number, y: number, size: number): void {
-    const [body, frill] = INITIALS[DESK_SECTION_TITLE[folio][0] as 'W' | 'A'], k = size / EM
-    sheet.put(['mark', x, y, k, frill, ink('--kbn-ink-muted', night ? 0.7 : 0.62)], ['mark', x, y, k, body, ink(folio === 'working' ? '--kbn-agent' : '--kbn-owed-bright')])
+  function initial(parts: Parts, sheet: Sheet, folio: DeskSection, x: number, y: number, size: number): void {
+    const letter = DESK_SECTION_TITLE[folio][0] as 'W' | 'A', [body, frill] = INITIALS[letter], k = size / EM
+    sheet.use(x, y, parts.of(`frill:${letter}`, () => [['fill', frill, ink('--kbn-ink-muted', night ? 0.7 : 0.62)]]), k)
+    sheet.use(x, y, parts.of(`initial:${folio}`, () => [['fill', body, ink(folio === 'working' ? '--kbn-agent' : '--kbn-owed-bright')]]), k)
   }
-  function row(sheet: Sheet, line: Line, x: number, y: number, width: number, height: number, lines: number): void {
-    const inset = line.under ? 15 : 0, left = x + 16 + inset, first = y + (lines ? 17 : height / 2 + 5)
-    // The board's state dot (stateDot.ts): gold for what waits on the human, blue for work.
-    const dot = ink(line.words ? '--kbn-owed-bright' : '--kbn-agent')
-    if (line.busy) sheet.glow(x + 4.5 + inset, first - 4.8, 9.5, dot)
-    sheet.disc(x + 4.5 + inset, first - 4.8, line.busy || line.words ? 4 : 3.4, dot)
-    const name: [Face, number, string, string] = [`mono ${line.under ? 400 : 600}`, 13.5, ink(line.under ? '--kbn-ink-soft' : '--kbn-ink'), slug(line.card)]
-    const alone = line.family === slug(line.card) || line.under
-    sheet.put(['runs', left, first, width - 16 - inset - 38, alone ? [name] : [name, [book(' italic'), tight ? 16 : 13, quiet(), line.family]]])
-    sheet.text(x + width, first, 40, tight ? 'mono 600' : 'mono 400', tight ? 13 : 12, quiet(), relativeAge(line.at, now, { short: true }), { align: 2 })
-    if (lines) sheet.text(left, first + 18, width - 16, book(), tight ? 16 : 13.5, ink('--kbn-ink-soft'), clip(line.words, 58 * lines), { lines, lead: 17 })
-    sheet.tap(x - 4, y + 1, width + 8, height - 2, { open: address(line.card) })
+  function paper({ w, h }: Frame): Sheet { return new Sheet().fade(-12, 0, w + 24, h, ink('--kbn-sheet'), ink('--kbn-parchment')) }
+
+  /** A line of a folio, `width` wide from the row's left edge, with `lines` of what it wants. The small frames are read from farther off, so their letters stand heavier. */
+  function row(parts: Parts, line: Line, x: number, width: number, lines: number, tight: boolean, ruled: boolean): string {
+    return parts.of(`line:${line.card.uid ?? line.card.id}:${line.words ? 'waits' : 'works'}:${x}:${width}:${lines}:${ruled}`, () => {
+      const sheet = new Sheet(), book = (slope = ''): Face => `book ${tight ? 600 : 400}${slope}` as Face, inset = line.under ? 15 : 0, left = x + 16 + inset, first = lines ? 18 : 22
+      if (ruled) sheet.rule(x + 16, 0, width - 14, ink('--kbn-rule'))
+      // The board's state dot (stateDot.ts): gold for what waits on the human, blue for work.
+      const dot = ink(line.words ? '--kbn-owed-bright' : '--kbn-agent')
+      if (line.busy) sheet.glow(x + 4.5 + inset, first - 4.8, 9.5, dot)
+      sheet.disc(x + 4.5 + inset, first - 4.8, line.busy || line.words ? 4 : 3.4, dot)
+      const name: [Face, number, string, string] = [`mono ${line.under ? 400 : 600}`, 13.5, ink(line.under ? '--kbn-ink-soft' : '--kbn-ink'), slug(line.card)], alone = line.family === slug(line.card) || line.under
+      sheet.put(['runs', left, first, x + width - left - 38, alone ? [name] : [name, [book(' italic'), tight ? 16 : 13, quiet, line.family]]])
+      sheet.text(x + width, first, 40, tight ? 'mono 600' : 'mono 400', tight ? 13 : 12, quiet, relativeAge(line.at, now, { short: true }), { align: 2 })
+      if (lines) sheet.text(left, first + (tight ? 19 : 18), x + width - left, book(), tight ? 16 : 13.5, ink('--kbn-ink-soft'), clip(line.words, 116), { lines, lead: 17 })
+      return sheet.draw
+    })
   }
 
-  /** One folio at a time, its tabs along the foot; the tab of the one on show turns its page. */
-  function leaves(): void {
-    const strip = tight ? 0 : 48, top = tight ? 46 : 64, room = h - top - strip - 10
-    for (const { folio, lines } of folios) {
-      const ground = paper(), size = tight ? 26 : 33, y = tight ? 36 : 48
-      initial(ground, folio, 16, y, size)
-      // The initial stands for the title's first letter.
-      ground.caps(16 + size * 1.06, y - 1, 186, tight ? 'book 700' : 'book 500', tight ? 19.5 : 22, ink('--kbn-ink'), DESK_SECTION_TITLE[folio].slice(1).toUpperCase())
-      ground.rule(16, top - 6, w - 32, ink('--kbn-rule-strong'))
-      if (strip) tabs(ground, folio)
-      scene.grounds[folio] = ground.draw
-      const high = folio === 'working' ? 34 : tight ? 52 : 61, fits = Math.max(1, Math.floor(room / high)), pitch = room / fits, split = pages(lines, fits), shown = Math.min(split.length, MOST_PAGES)
-      for (let at = 0; at < shown; at++) {
-        const sheet = new Sheet(ground.ground)
-        sheet.over = folio
-        const count = shown > 1 ? `${at * fits + 1}–${at * fits + split[at].length} of ${lines.length}` : String(lines.length)
-        sheet.fresh = [['text', w - 18, y - 2, 110, 1, 'mono 600', shown > 1 ? 13 : 15, 18, quiet(), count, 2]]
-        sheet.asOf = [w - 18, y - 2, 2, quiet()]
-        split[at].forEach((each, i) => {
-          // A page that begins inside a family says whose thread its first line is.
-          const line = i ? each : { ...each, under: false }, y = top + i * pitch
-          if (i && !line.under) sheet.rule(34, y, w - 50, ink('--kbn-rule'))
-          row(sheet, line, 18, y, w - 36, pitch, folio === 'working' ? 0 : Math.max(1, Math.min(3, Math.floor((pitch - 24) / 17))))
-        })
-        if (!lines.length) sheet.text(w / 2, top + room / 2, w - 40, 'book 400 italic', 17, ink('--kbn-ink-soft'), EMPTY[folio] ?? '', { align: 1 })
-        if (strip) turn(sheet, folio, at, shown)
-        scene.views[`${folio}:${at}`] = sheet.view()
-      }
+  /** One folio at a time, its tabs along the foot, or, where the frame is low, the title that leads to the next. */
+  function leaves(parts: Parts, frame: Frame, at: string): Leaves {
+    const { size, w, h } = frame, tight = size === 'medium', top = tight ? 52 : 60, strip = tight ? 0 : 58, window: Box = { x: 0, y: top, w, h: h - top - strip }, wide = w - 36 - (tight ? FINGER : 0)
+    const rowsOf = (folio: DeskSection): Rows => tight
+      ? { window, high: window.h / 2, fits: 2, back: { x: w - 8 - FINGER, y: top + GAP, w: FINGER, h: FINGER }, on: { x: w - 8 - FINGER, y: h - 8 - FINGER, w: FINGER, h: FINGER } }
+      : footed(window, folio === 'working' ? 34 : 58)
+    const lists = folios.map(({ folio, lines }) => [folio as string, lastPage(lines.length, rowsOf(folio))] as const)
+    const wanted = placed(at), found = lists.find(([list]) => list === wanted.list), home = place(opening.folio, 0), first = found ? place(found[0], Math.min(found[1], wanted.page)) : home
+    return { first, home, near: nearest(lists, first), view }
+
+    function view(name: string): View {
+      const { list, page } = placed(name), { folio, lines } = folios.find(each => each.folio === list) ?? opening, over = new Sheet(), words = folio === 'working' ? 0 : tight ? 1 : 2
+      const roll = lines.length ? rolled(parts, over, size, {
+        rows: rowsOf(folio), name: folio, page, count: lines.length, row: i => row(parts, lines[i], 18, wide, words, tight, i > 0 && !lines[i].under),
+        ink: quiet, ground: alpha => ink('--kbn-parchment', alpha), tap: (i, box) => { over.tap(14, box.y, wide + 8, box.h, { open: address(lines[i].card) }) },
+      }) : undefined
+      if (!lines.length) over.text(w / 2, top + window.h / 2, w - 40, 'book 400 italic', 17, ink('--kbn-ink-soft'), EMPTY[folio] ?? '', { align: 1 })
+      if (tight) over.tap(8, 8, w - 16, FINGER, { to: place(folios[(folios.findIndex(each => each.folio === folio) + 1) % folios.length].folio, 0) })
+      else folios.forEach((each, i) => { const { x, y, w: wide } = tab(frame, i); if (each.folio !== folio || page) over.tap(x, y - 3, wide, FINGER, { to: place(each.folio, 0) }) })
+      return { ground: ink('--kbn-parchment'), under: under(parts, frame, folio, lines.length), roll, over: over.draw, asOf: [w - 18, tight ? 35 : 46, 2, quiet, ink('--kbn-sheet'), 0], taps: over.taps }
     }
   }
-  function tab(i: number): { x: number; y: number; w: number } { const each = (w - 28 - 2 * 8) / 3; return { x: 14 + i * (each + 8), y: h - 50, w: each } }
-  function tabs(sheet: Sheet, on: DeskSection): void {
-    folios.forEach(({ folio, lines }, i) => {
-      const { x, y, w: wide } = tab(i), here = folio === on
-      sheet.put(['fill', plate(x, y, wide, 38, 4), ink(here ? '--kbn-plate' : '--kbn-paper', here ? 1 : 0.55)], ['line', plate(x, y, wide, 38, 4), ink(here ? '--kbn-owed-bright' : '--kbn-rule-strong'), here ? 1.1 : 0.8])
-      sheet.text(x + 9, y + 24, wide - 33, 'book 600', 14, ink(here ? '--kbn-ink' : '--kbn-ink-soft'), DESK_FOLIO_NAME[folio] ?? '')
-      if (!here) sheet.text(x + wide - 8, y + 23.5, 40, 'mono 500', 12, quiet(), String(lines.length), { align: 2 })
+  /** Paper, the folio's title and how much it holds, and its tabs. */
+  function under(parts: Parts, frame: Frame, folio: DeskSection, count: number): string {
+    return parts.of(`under:${frame.size}:${folio}`, () => {
+      const { size, w } = frame, tight = size === 'medium', sheet = paper(frame), high = tight ? 26 : 33, y = tight ? 37 : 48
+      initial(parts, sheet, folio, 16, y, high)
+      // The initial stands for the title's first letter.
+      sheet.caps(16 + high * 1.06, y - 1, 210, tight ? 'book 700' : 'book 500', tight ? 19.5 : 22, ink('--kbn-ink'), DESK_SECTION_TITLE[folio].slice(1).toUpperCase())
+      sheet.text(w - 18, y - 2, 60, 'mono 600', 15, quiet, tight ? `${count} ›` : String(count), { align: 2 })
+      // Where the first row's own rule falls, on any page.
+      sheet.rule(16, tight ? 52 : 60, w - 32, ink('--kbn-rule-strong'))
+      if (!tight) tabs(sheet, frame, folio)
+      return sheet.draw
     })
   }
-  /** The tabs' taps, and the mark on the shown one that it turns its page. */
-  function turn(sheet: Sheet, on: DeskSection, at: number, of: number): void {
-    folios.forEach(({ folio }, i) => {
-      const { x, y, w: wide } = tab(i), here = folio === on
-      if (here && of > 1) sheet.text(x + wide - 10, y + 24, 20, 'book 700', 19, ink('--kbn-ink-soft'), '›', { align: 2 })
-      sheet.tap(x, y - 3, wide, 44, { to: here ? of > 1 ? `${folio}:${(at + 1) % of}` : undefined : `${folio}:0` })
+  function tab({ w, h }: Frame, i: number): { x: number; y: number; w: number } { const each = (w - 28 - 2 * 8) / 3; return { x: 14 + i * (each + 8), y: h - 50, w: each } }
+  function tabs(sheet: Sheet, frame: Frame, on: DeskSection): void {
+    folios.forEach(({ folio, lines }, i) => {
+      const { x, y, w: wide } = tab(frame, i), here = folio === on
+      sheet.put(['fill', plate(x, y, wide, 38, 4), ink(here ? '--kbn-plate' : '--kbn-paper', here ? 1 : 0.55)], ['line', plate(x, y, wide, 38, 4), ink(here ? '--kbn-owed-bright' : '--kbn-rule-strong'), here ? 1.1 : 0.8])
+      sheet.text(x + 9, y + 24, wide - 33, 'book 600', 14, ink(here ? '--kbn-ink' : '--kbn-ink-soft'), DESK_FOLIO_NAME[folio] ?? '')
+      if (!here) sheet.text(x + wide - 8, y + 23.5, 40, 'mono 500', 12, quiet, String(lines.length), { align: 2 })
     })
   }
 
-  function spread(): void {
-    const sheet = paper(), column = (w - 48 - 2 * 28) / 3
-    sheet.asOf = [w - 24, 28, 2, quiet()]
+  function spread(parts: Parts, frame: Frame): View {
+    const { w, h } = frame, sheet = paper(frame), column = (w - 48 - 2 * 28) / 3
     folios.forEach(({ folio, lines }, i) => {
-      const x = 24 + i * (column + 28), high = folio === 'working' ? 34 : 58
-      initial(sheet, folio, x, 48, 32)
+      const x = 24 + i * (column + 28), least = folio === 'working' ? 34 : 58, high = (h - 76) / Math.floor((h - 76) / least)
+      initial(parts, sheet, folio, x, 48, 32)
       sheet.caps(x + 34, 47, column - 64, 'book 500', 19, ink('--kbn-ink'), DESK_SECTION_TITLE[folio].slice(1).toUpperCase())
-      sheet.text(x + column, 46, 40, 'mono 500', 14, quiet(), String(lines.length), { align: 2 })
-      sheet.rule(x, 58, column, ink('--kbn-rule-strong'))
-      lines.slice(0, Math.floor((h - 78) / high)).forEach((line, n) => row(sheet, line, x, 64 + n * high, column, high, folio === 'working' ? 0 : 2))
+      sheet.text(x + column, 46, 40, 'mono 500', 14, quiet, String(lines.length), { align: 2 }).rule(x, 58, column, ink('--kbn-rule-strong'))
+      lines.slice(0, Math.floor((h - 76) / least)).forEach((line, n) => {
+        sheet.use(x, 64 + n * high, row(parts, line, 0, column, folio === 'working' ? 0 : 2, false, n > 0 && !line.under)).tap(x - 4, 65 + n * high, column + 8, high - 2, { open: address(line.card) })
+      })
       if (!lines.length) sheet.text(x, 88, column, 'book 400 italic', 15, ink('--kbn-ink-soft'), EMPTY[folio] ?? '')
     })
-    scene.first = 'desk'
-    scene.views.desk = sheet.view()
+    return { ground: ink('--kbn-parchment'), under: parts.of(`under:${frame.size}`, () => sheet.draw), over: [], asOf: [w - 24, 22, 2, quiet, ink('--kbn-sheet'), 0], taps: sheet.taps }
   }
 
   /** The smallest frame: how many wait, and the first of them. */
-  function glance(): void {
-    const { folio, lines } = folios.find(each => each.lines.length) ?? folios[0], sheet = paper(), first = lines[0]
-    initial(sheet, folio, 14, 46, 36)
-    sheet.text(w - 17, 44, 70, 'book 600', 34, ink('--kbn-ink'), String(lines.length), { align: 2 })
-    sheet.text(16, 70, w - 32, 'book 700', 18, ink('--kbn-ink'), DESK_SECTION_TITLE[folio])
-    sheet.rule(16, 78, w - 32, ink('--kbn-rule-strong'))
+  function glance(parts: Parts, frame: Frame): View {
+    const { w } = frame, { folio, lines } = opening, sheet = paper(frame), first = lines[0]
+    initial(parts, sheet, folio, 14, 46, 36)
+    sheet.text(w - 17, 44, 70, 'book 600', 34, ink('--kbn-ink'), String(lines.length), { align: 2 }).text(16, 70, w - 32, 'book 700', 18, ink('--kbn-ink'), DESK_FOLIO_NAME[folio] ?? '').rule(16, 78, w - 32, ink('--kbn-rule-strong'))
     if (first) {
-      sheet.text(16, 97, w - 32, 'mono 600', 13.5, ink('--kbn-ink'), slug(first.card))
-      sheet.fresh = [['text', 16, 117, w - 32, 2, 'book 600', 16, 18, ink('--kbn-ink-soft'), clip(first.words, 70) || `with ${lines.length - 1} more`]]
-      sheet.asOf = [16, 117, 0, quiet()]
+      sheet.text(16, 97, w - 32, 'mono 600', 13.5, ink('--kbn-ink'), slug(first.card)).text(16, 117, w - 32, 'book 600', 16, ink('--kbn-ink-soft'), clip(first.words, 70) || `with ${lines.length - 1} more`, { lines: 2, lead: 18 })
       sheet.tap(8, 80, w - 16, 74, { open: address(first.card) })
     } else sheet.text(16, 104, w - 32, 'book 600', 17, ink('--kbn-ink-soft'), EMPTY[folio] ?? '', { lines: 2 })
-    scene.first = 'desk'
-    scene.views.desk = sheet.view()
+    return { ground: ink('--kbn-parchment'), under: parts.of(`under:${frame.size}`, () => sheet.draw), over: [], asOf: [16, 135, 0, quiet, ink('--kbn-parchment'), w - 32], taps: sheet.taps }
   }
-}
-
-function lockOf(waiting: readonly Line[], working: number): Scene['lock'] {
-  return { count: waiting.length, word: 'waiting', lines: waiting.length ? waiting.slice(0, 2).map(line => slug(line.card)) : [`${working} working`] }
 }

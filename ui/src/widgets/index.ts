@@ -15,18 +15,21 @@ import { expandTerrain, type WireTerrain } from '../map/terrainWire.js'
 import type { AtlasLayout, TerrainBundle } from '../map/types.js'
 import { buildWorld, FIRST_LAND, type WorldStore } from '../map/world.js'
 import { localHour, zone } from '../sdk/civilDay.js'
-import { deskScene } from './desk.js'
-import { mapScene } from './map.js'
-import { postsScene } from './posts.js'
-import { frameOf, type Scene } from './scene.js'
+import { desk } from './desk.js'
+import { map } from './map.js'
+import { posts } from './posts.js'
+import { frameOf, Parts, SIZES, type Leaves, type Scene, type Size, type Subject } from './scene.js'
 
 export type { Op, Scene, Tap, View } from './scene.js'
 
 export interface Ask {
   view: 'desk' | 'posts' | 'map'
-  /** The widget's size as iOS names it; one with no picture of its own is drawn as the smallest. */
+  /** The size that asks, as iOS names it; one with no picture of its own counts as the smallest. */
   size?: string
-  /** Where in the view to look: a view a tap named (`Tap.to`) that the last scene did not hold. */
+  /**
+   * Where the widget stands: a place a tap named (`Tap.to`). A phone that shows
+   * more than one size says where each stands, as JSON: `{"large":"waiting#1","small":""}`.
+   */
   at?: string
   /** The phone's time zone, an IANA name. */
   zone?: string
@@ -59,29 +62,22 @@ function world(terrain: unknown): Charted {
 }
 
 /** What a scene may weigh as JSON, in bytes: a phone gives a widget 64 KB to remember, its own notes among them. */
-const WEIGHT = 56_000
-const weight = (scene: Scene): number => new TextEncoder().encode(JSON.stringify(scene)).length
+const WEIGHT = 58_000
+const bytes = (value: unknown): number => new TextEncoder().encode(JSON.stringify(value)).length
 
-/** The scene of a view, opening where `ask.at` says when there is such a place. */
+/** The view in every size a phone shows, so that one answer serves all of its widgets. */
 export async function scene(ask: Ask, read: Read): Promise<Scene> {
-  const drawn = await draw(ask, read)
-  return fitted(ask.at && drawn.views[ask.at] ? { ...drawn, first: ask.at } : drawn)
+  const now = ask.now ?? Date.now(), own = frameOf(ask.size).size
+  const stands: Partial<Record<Size, string>> = { [own]: '', ...(ask.at?.startsWith('{') ? JSON.parse(ask.at) as object : { [own]: ask.at ?? '' }) }
+  return bound(await subject(ask, now, read), now, own, stands)
 }
 
-/** `drawn` within its weight. The latest pages are left out first, and a tap that leads to one asks for it (`Ask.at`). */
-function fitted(drawn: Scene): Scene {
-  const page = (name: string): number => Number(/\d+$/.exec(name)?.[0] ?? 0), views = { ...drawn.views }
-  const spare = Object.keys(views).filter(name => name !== drawn.first).sort((a, b) => page(a) - page(b))
-  while (spare.length && weight({ ...drawn, views }) > WEIGHT) delete views[spare.pop()!]
-  return { ...drawn, views }
-}
-
-async function draw(ask: Ask, read: Read): Promise<Scene> {
-  const now = ask.now ?? Date.now(), frame = frameOf(ask.size), hour = localHour(now, zone(ask.zone ?? 'UTC')), night = isNightHour(hour)
+async function subject(ask: Ask, now: number, read: Read): Promise<Subject> {
+  const hour = localHour(now, zone(ask.zone ?? 'UTC')), night = isNightHour(hour)
   if (ask.view === 'map') {
     const [terrain, live] = await Promise.all([read('/api/v1/map/terrain'), read(LIVE_FEED)]), { atlas, land, bundle } = world(terrain)
     carryStates(atlas, { ...bundle, cities: mergeCompositeSnapshot(bundle.cities, live).cities })
-    return mapScene({ atlas, land }, { frame, now, hour, at: ask.at })
+    return map({ atlas, land }, { now, hour })
   }
   const [live, family, rail] = await Promise.all([
     read(LIVE_FEED),
@@ -90,8 +86,48 @@ async function draw(ask: Ask, read: Read): Promise<Scene> {
   ])
   const board = buildKanbanResponseFromComposite(parseCompositeFeed(live), { nowMs: now }), index = threadIndexFor(board)
   const records = family.records ?? [], byId = new Map(records.map(record => [record.id, record])), waits = settleWaits(Object.entries(family.waiting ?? {}), id => byId.get(id))
-  if (ask.view === 'desk') return deskScene(index, waits, { frame, now, night })
-  return postsScene(boardCards(board), index, records, waits, {
-    frame, now, night, reachMs: family.reach_ms ?? REACH_MS, dismissed: rail?.dismissed, pinned: new Map(Object.entries(rail?.pinned ?? {})), order: rail?.order?.keys.filter(key => !bygone(key)),
+  if (ask.view === 'desk') return desk(index, waits, { now, night })
+  return posts(boardCards(board), index, records, waits, {
+    now, night, reachMs: family.reach_ms ?? REACH_MS, dismissed: rail?.dismissed, pinned: new Map(Object.entries(rail?.pinned ?? {})), order: rail?.order?.keys.filter(key => !bygone(key)),
   })
 }
+
+/**
+ * `own` opened where it stands and every other size at home, then where those
+ * stand, and then the places near for as long as they fit. A tap that leads to
+ * a place left out asks for it (`Ask.at`).
+ */
+function bound(shown: Subject, now: number, own: Size, stands: Partial<Record<Size, string>>): Scene {
+  const parts = new Parts(), out: Scene = { v: 2, at: now, lock: shown.lock, sizes: {}, parts: {} }
+  let weight = bytes(out)
+  /** Adds a view with the parts it is the first to draw, if there is room. */
+  const hold = (size: Size, leaves: Leaves, name: string): boolean => {
+    const view = leaves.view(name), fresh = new Map<string, unknown>(), queue = [view.under, ...(view.roll?.pages ?? []), ...used(view.over)]
+    while (queue.length) {
+      const part = queue.pop()!, ops = parts.drawn.get(part)
+      if (!part || !ops || part in out.parts || fresh.has(part)) continue
+      fresh.set(part, ops)
+      queue.push(...used(ops))
+    }
+    const more = bytes({ [name]: view }) + bytes(Object.fromEntries(fresh)) + 40
+    if (weight + more > WEIGHT) return false
+    weight += more
+    Object.assign(out.parts, Object.fromEntries(fresh));
+    (out.sizes[size] ??= { first: name, views: {} }).views[name] = view
+    return true
+  }
+  // An iPad's wide frame is drawn only for an iPad.
+  const books = SIZES.filter(size => size !== 'extraWide' || size in stands).sort((a, b) => Number(b === own) - Number(a === own)).map(size => ({ size, leaves: shown.leaves(parts, frameOf(size), stands[size] ?? '') }))
+  for (const { size, leaves } of books) hold(size, leaves, size === own ? leaves.first : leaves.home)
+  for (const { size, leaves } of books) {
+    const book = out.sizes[size]
+    if (book && (book.views[leaves.first] || hold(size, leaves, leaves.first))) book.first = leaves.first
+  }
+  const near = books.filter(({ size }) => size in stands)
+  for (let i = 0, room = true; room && near.some(({ leaves }) => i < leaves.near.length); i++) {
+    for (const { size, leaves } of near) if (room && i < leaves.near.length && !out.sizes[size]?.views[leaves.near[i]]) room = hold(size, leaves, leaves.near[i])
+  }
+  return out
+}
+/** The parts that `ops` use. */
+const used = (ops: Scene['parts'][string]): string[] => ops.flatMap(op => op[0] === 'use' ? [op[4]] : [])
