@@ -336,3 +336,50 @@ func TestStatusAllReportsUnmatchedInventoryDisagreement(t *testing.T) {
 		t.Fatalf("rows: %s", out)
 	}
 }
+
+// A listing asks an owner that cannot answer at most once, and not at all when
+// the daemon's own polling already fails to reach it.
+func TestStatusTableAsksAnUnreachableOwnerAtMostOnce(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, origins string
+		requests      int32
+	}{
+		{"polling already fails", `{"worker":{"stale":true,"last_error":"timeout"}}`, 0},
+		{"not answering", `{}`, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := remoteLifecycleEnv(t)
+			dir, st := newStore(t)
+			for _, id := range []string{"one", "two", "three"} {
+				seedShuttleRole(t, st, id, felt.StatusActive, remoteShuttleBlock("/remote/project"), nil)
+			}
+			var requests atomic.Int32
+			serveDaemon(t, env, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v1/fibers/composite" {
+					_, _ = fmt.Fprintf(w, `{"origins":%s,"fibers":[]}`, tc.origins)
+					return
+				}
+				requests.Add(1)
+				http.Error(w, "unavailable", http.StatusBadGateway)
+			}))
+			stdout, _, err := executeIn(t, env, dir, "status", "--json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var rows []FiberStatus
+			if err := json.Unmarshal([]byte(stdout), &rows); err != nil {
+				t.Fatal(err)
+			}
+			if requests.Load() != tc.requests || len(rows) != 3 {
+				t.Fatalf("requests %d, want %d; rows %s", requests.Load(), tc.requests, stdout)
+			}
+			for _, row := range rows {
+				if !row.Stale || row.Source != "local_fallback" || row.ReadError == "" {
+					t.Fatalf("unmarked local copy: %+v", row)
+				}
+			}
+		})
+	}
+}

@@ -47,6 +47,12 @@ func (a *app) readStatusOwner(f *felt.Felt, localFallback bool, feed *statusFeed
 		}
 		return result, nil
 	}
+	if localFallback {
+		if source, reason, away := feed.ownerAway(block.Host); away {
+			result.Stale, result.Source, result.Error = true, source, reason
+			return result, nil
+		}
+	}
 	id := f.UID
 	if id == "" {
 		id = f.ID
@@ -67,12 +73,14 @@ func (a *app) readStatusOwner(f *felt.Felt, localFallback bool, feed *statusFeed
 			result.Stale = true
 			result.Source = "unresolvable"
 			result.Error = err.Error()
+			feed.markAway(block.Host, result)
 			return result, nil
 		}
 		if localFallback && ownerReadUnavailable(err, block.Host) {
 			result.Stale = true
 			result.Source = "local_fallback"
 			result.Error = err.Error()
+			feed.markAway(block.Host, result)
 			return result, nil
 		}
 		return result, err
@@ -234,6 +242,34 @@ type statusFeed struct {
 			State string `json:"state"`
 		} `json:"cache"`
 	} `json:"origins"`
+	// away holds the owners that did not answer while this feed was in use, so
+	// a listing asks each of them once rather than once per fiber.
+	away map[string]statusOwnerRead
+}
+
+// ownerAway reports an owner that cannot answer, and what its rows then read:
+// one the daemon's own polling fails to reach, or one marked by markAway.
+func (feed *statusFeed) ownerAway(host string) (source, reason string, away bool) {
+	if feed == nil {
+		return "", "", false
+	}
+	if read, ok := feed.away[host]; ok {
+		return read.Source, read.Error, true
+	}
+	if origin := feed.Origins[host]; origin.Stale && origin.LastError != nil {
+		return "local_fallback", fmt.Sprintf("owner %s unreachable: %v", host, origin.LastError), true
+	}
+	return "", "", false
+}
+
+func (feed *statusFeed) markAway(host string, read statusOwnerRead) {
+	if feed == nil {
+		return
+	}
+	if feed.away == nil {
+		feed.away = map[string]statusOwnerRead{}
+	}
+	feed.away[host] = read
 }
 
 func pulseRuntimeForFiber(feed *statusFeed, origin, uid, slug string, config *shuttle.Pulse) *PulseEntry {
