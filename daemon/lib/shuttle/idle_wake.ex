@@ -12,7 +12,9 @@ defmodule Shuttle.IdleWake do
   of silence outlasts it; a session holding a cron of its own is left to it.
   A turn that left work running is stalled once that work has been silent for
   six hours: nearly every wait on a real job reports sooner, and a command
-  stuck on its input or in a loop never does.
+  stuck on its input or in a loop never does. That holds for a seat, a pulsed
+  constitution and an orchestrator with armed threads too, which are otherwise
+  left to what moves them.
 
   The wake is an ordinary inbox entry that asks for a turn, so a large, cold
   session is replaced by a fresh one. Its id names the fiber and the UTC day,
@@ -52,11 +54,12 @@ defmodule Shuttle.IdleWake do
       awaited = awaited(entries)
 
       for entry <- entries,
-          waits_for_nothing?(entry, own_host, scheduled, awaited),
+          waits_for_nothing?(entry, own_host, scheduled),
           settled?(entry.fiber, now_ms),
           id = "idle-#{key(entry.fiber)}-#{DateTime.to_date(at(now_ms))}",
           id not in sent,
           stall = stall(entry, turns),
+          match?({:silent, _}, stall) or not moved_later?(entry.fiber, awaited),
           wake(entry, id, stall),
           into: sent,
           do: id
@@ -78,13 +81,18 @@ defmodule Shuttle.IdleWake do
         do: key(parent.fiber)
   end
 
-  defp waits_for_nothing?(%{fiber: fiber}, own_host, scheduled, awaited) do
+  # A seat or a pulse has its own clock, and an armed thread's close wakes its
+  # orchestrator. None of them ends work of the worker's own that is stuck, and
+  # a pulse skips a worker that still counts as busy.
+  defp moved_later?(%{"shuttle" => shuttle} = fiber, awaited),
+    do: shuttle["seat"] == true or not is_nil(shuttle["pulse"]) or key(fiber) in awaited
+
+  defp waits_for_nothing?(%{fiber: fiber}, own_host, scheduled) do
     shuttle = fiber["shuttle"]
 
     is_map(shuttle) and Poller.fiber_kind(fiber) == "oneshot" and
-      shuttle["seat"] != true and is_nil(shuttle["pulse"]) and is_nil(shuttle["ask"]) and
-      is_nil(Threads.blocked_on(fiber)) and
-      not Map.has_key?(scheduled, key(fiber)) and key(fiber) not in awaited and
+      is_nil(shuttle["ask"]) and is_nil(Threads.blocked_on(fiber)) and
+      not Map.has_key?(scheduled, key(fiber)) and
       Delivery.inbox_gate(fiber, own_host) == :ok
   end
 

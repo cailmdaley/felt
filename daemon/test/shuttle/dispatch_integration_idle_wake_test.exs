@@ -84,6 +84,28 @@ defmodule Shuttle.DispatchIntegrationIdleWakeTest do
     assert text =~ "left background work running"
   end
 
+  # ade0f386@lensing, 24 Dec 2026: the UNIONS seat sat eight hours on a `cat`
+  # waiting for input.
+  test "a seat is asked about its silent background work", %{host: host, events: events} do
+    turns = promised(7 * @hour, %{backgroundTasks: 1})
+    worker = stalled!(host, events, turns, "", &seat(host, &1))
+    poll!(worker.poller)
+    assert eventually(fn -> inbox(worker.id) != [] end)
+  end
+
+  test "a seat at rest is left alone", %{host: host, events: events} do
+    worker = stalled!(host, events, promised(2 * @hour), "", &seat(host, &1))
+    refute_receive {:wake, _}
+    assert inbox(worker.id) == []
+  end
+
+  defp seat(host, id) do
+    path = fiber_file(host, id)
+    seated = Regex.replace(~r/^shuttle:\n( +)/m, File.read!(path), "shuttle:\n\\1seat: true\n\\1")
+    assert seated =~ "seat: true"
+    File.write!(path, seated)
+  end
+
   test "a worker whose background work reported five hours ago is left to it",
        %{host: host, events: events} do
     worker = stalled!(host, events, promised(5 * @hour, %{backgroundTasks: 1}))

@@ -317,9 +317,10 @@ That post is never the fiber's waiting line (`Shuttle.BoardFamily.waiting/1`): t
 A worker can end its turn on "checking again in five minutes" and set no timer.
 `Shuttle.IdleWake`, run on each poll's delivery task, wakes an armed oneshot's live worker when its last turn ended at least 90 minutes ago, was not started by a human, and left no work running and no cron of the session's own.
 When that turn left background work running, the wait is six hours from the session's last event, since a command stuck on its input or in a loop never reports; real waits nearly always report sooner.
+Seats, pulsed constitutions and orchestrators with armed threads are woken for that too: a pulse skips a worker that counts as busy.
 A worker launched with a human's message counts as machine-started: a launch is work to finish, not a conversation.
 It leaves the fiber alone while anything else will move it: an outstanding `ask`, a `blocked_on`, a scheduled check-in, or an armed oneshot thread of its own, whose close wakes it.
-Seats and pulsed constitutions keep their own clocks.
+Seats and pulsed constitutions are otherwise left to their own clocks.
 A fiber whose last launch is under five minutes old waits, since a session reopened with a prompt shows its old turn until the new one starts.
 
 The wake is an entry from `shuttle` with `turn: ask` and `if_costly: fresh`, so a large, cold session is replaced by a fresh one.
