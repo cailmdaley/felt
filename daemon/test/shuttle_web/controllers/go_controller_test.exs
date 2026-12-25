@@ -133,7 +133,9 @@ defmodule ShuttleWeb.GoControllerTest do
     :ok = Shuttle.RexEndpoint.refresh(FakeRex, %{})
   end
 
-  defp query(url), do: url |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query()
+  # The form Rex for iOS copies: rex://session/session:<id>?window_id=window:<id>.
+  defp tab_link(%{"session_id" => session, "window_id" => window}),
+    do: "rex://session/#{session}?window_id=#{window}"
 
   defp requests(method),
     do: for({_, _, opts} <- FakeRex.calls(), r = decoded(opts), r && r["method"] == method, do: r)
@@ -342,7 +344,7 @@ defmodule ShuttleWeb.GoControllerTest do
     assert error =~ "remote-a"
   end
 
-  test "a live worker's link names its server, session and tab, and moves no app" do
+  test "a live worker's link names its session and tab as Rex's own does, and moves no app" do
     assert :ok = Rex.launch(FakeRex, @name, "/tmp", "worker.sh", [])
 
     assert %{"url" => nil, "place" => "live"} =
@@ -350,16 +352,11 @@ defmodule ShuttleWeb.GoControllerTest do
 
     reachable!()
 
-    assert %{"url" => "rex://session?" <> _ = url, "place" => "live"} =
+    assert %{"url" => url, "place" => "live"} =
              link(%{fiber_id: uid("live"), origin: "test-host"}) |> json_response(200)
 
     assert {:ok, %{"bindings" => %{@name => binding}}} = Shuttle.Terminal.RexBindings.read()
-
-    assert query(url) == %{
-             "host" => "https://box-rex.example.test",
-             "session" => binding["session_id"],
-             "tab" => binding["window_id"]
-           }
+    assert url == tab_link(binding)
 
     assert requests("client.perform") == []
     refute activated?()
@@ -387,8 +384,7 @@ defmodule ShuttleWeb.GoControllerTest do
     assert {:ok, doc} = Shuttle.Terminal.RexBindings.read()
 
     for {url, place} <- [{url, doc["places"][uid("quiet")]}, {map, doc["map"]}] do
-      assert %{"session" => session, "tab" => tab} = query(url)
-      assert {session, tab} == {place["session_id"], place["window_id"]}
+      assert url == tab_link(place)
     end
 
     assert requests("client.perform") == []
@@ -396,10 +392,10 @@ defmodule ShuttleWeb.GoControllerTest do
   end
 
   test "an owner makes the link to its own worker; what cannot be linked is refused as go refuses it" do
-    answer = ~s({"url":"rex://session?host=x&session=s","place":"live"})
+    answer = ~s({"url":"rex://session/session:1?window_id=window:1","place":"live"})
     Env.put_app_env(:forward_response, {:ok, 200, answer})
 
-    assert %{"url" => "rex://session?host=x&session=s"} =
+    assert %{"url" => "rex://session/session:1?window_id=window:1"} =
              link(%{fiber_id: "far", origin: "remote-a"}) |> json_response(200)
 
     assert_received {:forward, "http://worker.example.test:4000/api/v1/go/link",

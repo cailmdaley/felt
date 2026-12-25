@@ -63,15 +63,17 @@ defmodule Shuttle.RexEndpoint do
 
   @doc """
   The `rex://` link that opens a session, or one tab of it, of this host's Rex
-  server in any Rex app that has the server among its hosts. `binding` names
-  the session and, for a tab, the window, as `Shuttle.Terminal.Rex` records
-  them. Nil while the server has no address another machine can add.
+  server in any Rex app that has the server among its hosts, in the form Rex's
+  own Copy Session Link and Copy Tab Link write. `binding` names the session
+  and, for a tab, the window, as `Shuttle.Terminal.Rex` records them. Nil while
+  the server has no address another machine can add.
   """
   @spec link(map()) :: String.t() | nil
   def link(%{"session_id" => session} = binding) when is_binary(session) do
     with %{url: url} when is_binary(url) <- report() do
-      tab = if is_binary(binding["window_id"]), do: [tab: binding["window_id"]], else: []
-      "rex://session?" <> URI.encode_query([host: url, session: session] ++ tab)
+      window = binding["window_id"]
+      tab = if is_binary(window), do: "?window_id=" <> URI.encode(window), else: ""
+      "rex://session/" <> URI.encode(session) <> tab
     else
       _ -> nil
     end
