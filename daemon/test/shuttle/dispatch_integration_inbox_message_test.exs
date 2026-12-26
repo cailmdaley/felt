@@ -63,4 +63,70 @@ defmodule Shuttle.DispatchIntegrationInboxMessageTest do
     refute_receive {:wake, _}
     assert launches(id) == 1
   end
+
+  test "POST /api/v1/inbox cancel refuses a live in-flight batch cleanly and cancels once stale",
+       %{host: host} do
+    id = armed(host, "tests/cancel-stale")
+    _poller = poller!(host, boot_quarantine: true)
+    serve_api!(host)
+
+    assert {_, 0} =
+             shuttle([
+               "message",
+               id,
+               "stuck update",
+               "--message-id",
+               "m-stuck",
+               "--from",
+               "life/vizier"
+             ])
+
+    uid = read_frontmatter(host, id)["id"]
+    key_hash = :crypto.hash(:sha256, "fiber:" <> uid) |> Base.encode16(case: :lower)
+    root = Path.join([Shuttle.data_dir(), "mailboxes", "fiber", key_hash])
+    batches_dir = Path.join(root, "batches")
+    File.mkdir_p!(batches_dir)
+    batch_id = :crypto.hash(:sha256, "m-stuck") |> Base.encode16(case: :lower)
+    manifest = Path.join(batches_dir, batch_id <> ".json")
+
+    write_manifest = fn opened_at_ns ->
+      File.write!(
+        manifest,
+        Jason.encode!(%{
+          "batch_id" => batch_id,
+          "conversation" => "shuttle://#{host}/claude/stuck-session",
+          "members" => ["m-stuck"],
+          "opened_at" => opened_at_ns,
+          "variant" => "plain"
+        })
+      )
+    end
+
+    # Live batch (opened 10 s ago) refuses cleanly without an Erlang tuple dump.
+    write_manifest.(System.system_time(:nanosecond) - 10_000_000_000)
+
+    assert {409, %{"error" => err}} =
+             post_api("/api/v1/inbox", %{
+               "fiber_id" => id,
+               "action" => "cancel",
+               "message_id" => "m-stuck"
+             })
+
+    assert err =~ "m-stuck"
+    assert err =~ "delivery in flight"
+    refute err =~ ":command_error"
+
+    # Stale batch (opened 10 min ago) closes ambiguous and cancels cleanly.
+    write_manifest.(System.system_time(:nanosecond) - 600_000_000_000)
+
+    assert {200, %{"cancelled" => "m-stuck"}} =
+             post_api("/api/v1/inbox", %{
+               "fiber_id" => id,
+               "action" => "cancel",
+               "message_id" => "m-stuck"
+             })
+
+    assert inbox(id) == []
+    refute File.exists?(manifest)
+  end
 end

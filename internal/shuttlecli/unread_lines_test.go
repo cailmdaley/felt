@@ -118,6 +118,64 @@ func TestUnreadLinesCarriedWhenAWorkerEnds(t *testing.T) {
 			t.Fatalf("carried %q", got)
 		}
 	})
+
+	t.Run("antigravity >12 KB cut line restored from offered record", func(t *testing.T) {
+		t.Parallel()
+		env := testEnv(t)
+		env.Set("SHUTTLE_HOST", "host")
+		root := t.TempDir()
+		env.Set("SHUTTLE_ANTIGRAVITY_BRAIN_DIR", filepath.Join(root, "brain"))
+		dir, st := newStore(t)
+		seedShuttleRole(t, st, "work", felt.StatusActive, oneshot(), nil)
+		f := mustRead(t, st, "work")
+		key := messaging.FiberKey(f.UID)
+		now := time.Now()
+		// >12 KB dictated human message with distinct head and tail past 8 KiB.
+		large := "HEAD-12KB: " + strings.Repeat("dictated feedback paragraph. ", 450) + "TAIL-12KB-MARKER"
+		if len(large) <= 12<<10 {
+			t.Fatalf("test message too short: %d", len(large))
+		}
+		// Record it in the fiber inbox's offered/ as Delivery.human does on paste.
+		if created, _, err := messaging.BeginRecord(env, key, "cmsg-large-1", "human", large); err != nil || !created {
+			t.Fatalf("BeginRecord: %v %v", created, err)
+		}
+		if err := messaging.SettleRecord(env, key, "cmsg-large-1", "delivered"); err != nil {
+			t.Fatal(err)
+		}
+		// agy truncates history.jsonl display to 8 KiB ending in UTF-8 ellipsis.
+		cutDisplay := large[:8<<10-3] + "…"
+		writeJSONLines(t, filepath.Join(root, "history.jsonl"),
+			map[string]any{"display": cutDisplay, "timestamp": now.UnixMilli(), "conversationId": "agy-s1"})
+		writeJSONLines(t, filepath.Join(root, "brain", "agy-s1", ".system_generated", "logs", "transcript_full.jsonl"),
+			map[string]any{"type": "USER_INPUT", "created_at": now.Add(-time.Minute).UTC().Format(time.RFC3339), "content": "<USER_REQUEST>\nYou are a Shuttle worker.\n</USER_REQUEST>"})
+
+		// 1) TakeUnreadLines (used by shuttle close refusal) restores the full >12 KB text.
+		taken, err := messaging.TakeUnreadLines(env, key, "antigravity", "agy-s1")
+		if err != nil || len(taken) != 1 {
+			t.Fatalf("TakeUnreadLines: %+v %v", taken, err)
+		}
+		if taken[0].Text != large {
+			t.Fatalf("TakeUnreadLines lost tail: len=%d want=%d hasTail=%v", len(taken[0].Text), len(large), strings.Contains(taken[0].Text, "TAIL-12KB-MARKER"))
+		}
+
+		// 2) Receiver transition (handoff/exit) on a second fiber carries the full >12 KB text.
+		key2 := "fiber:carry-large"
+		if created, _, err := messaging.BeginRecord(env, key2, "cmsg-large-2", "human", large); err != nil || !created {
+			t.Fatalf("BeginRecord 2: %v %v", created, err)
+		}
+		if err := messaging.SettleRecord(env, key2, "cmsg-large-2", "delivered"); err != nil {
+			t.Fatal(err)
+		}
+		for _, args := range [][]string{{"w:agy-s1", "shuttle://host/antigravity/agy-s1"}, {"", "-"}} {
+			if out, err := runIn(t, env, dir, append([]string{"context-mailbox", "receiver", key2}, args...)...); err != nil {
+				t.Fatalf("receiver: %v\n%s", err, out)
+			}
+		}
+		entries, err := messaging.PendingEntries(env, key2)
+		if err != nil || len(entries) != 1 || entries[0].Text != large {
+			t.Fatalf("carried pending entry = %+v %v", entries, err)
+		}
+	})
 }
 
 // A worker leaving its own fiber with a line unread is shown it and stays;

@@ -34,8 +34,9 @@ defmodule Shuttle.Delivery do
   `:message_id` (`Shuttle.InboxRecord`, `:source` voice for a spoken one),
   so a repeated id transports nothing; then it is typed into the live worker
   or carried in a From User launch prompt. `:resume_mode` `"continue"` (the
-  default) lets the worker's state choose; any other mode, or nil for the
-  dispatcher's own choice, is used as given. `:force` and `:ad_hoc` default to
+  default) lets the worker's state choose; `nil` with a message also types into
+  a live worker and otherwise lets the dispatcher choose for a dormant launch;
+  any other mode is used as given. `:force` and `:ad_hoc` default to
   true; `:existing_only` and `:project_dir` pass to `Poller.dispatch_fiber/2`.
 
   The human's line on a fiber another person posted from goes back to them as
@@ -78,8 +79,14 @@ defmodule Shuttle.Delivery do
 
     launch = fn _entry ->
       case Keyword.get(opts, :resume_mode, "continue") do
-        "continue" -> human_launch(fiber_id, dispatch, opts[:source])
-        mode -> dispatch.(mode)
+        mode when mode in ["continue", nil] and is_binary(text) ->
+          human_launch(fiber_id, dispatch, opts[:source], mode)
+
+        "continue" ->
+          human_launch(fiber_id, dispatch, opts[:source], "continue")
+
+        mode ->
+          dispatch.(mode)
       end
     end
 
@@ -93,20 +100,19 @@ defmodule Shuttle.Delivery do
 
   # A human's line in the mode the worker's state chooses, through `dispatch`
   # (a function of the resume mode): typed into a live worker (`previous`),
-  # else `continue` (`resume_or_start` for voice), which starts fresh after a
-  # clean handoff and otherwise resumes the session or starts cold. A worker
-  # that appeared between the look and the launch takes the line as typed
-  # input.
-  defp human_launch(fiber_id, dispatch, source) do
+  # else `dormant_mode` (`"continue"` or `nil` for the dispatcher's own choice,
+  # `"resume_or_start"` for voice). A worker that appeared between the look and
+  # the launch takes the line as typed input.
+  defp human_launch(fiber_id, dispatch, source, dormant_mode) do
     mode =
       cond do
         Poller.live_worker(fiber_id) -> "previous"
         source == "voice" -> "resume_or_start"
-        true -> "continue"
+        true -> dormant_mode
       end
 
     case dispatch.(mode) do
-      {:error, :already_running} when mode in ["continue", "resume_or_start"] ->
+      {:error, :already_running} when mode in ["continue", "resume_or_start", nil] ->
         dispatch.("previous")
 
       result ->

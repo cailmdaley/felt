@@ -203,6 +203,8 @@ func messageText(raw json.RawMessage) string {
 	return strings.TrimSpace(strings.Join(parts, "\n"))
 }
 
+const agyCutNotice = "\n(agy keeps only the first 8 KiB of a line, so the rest is missing here; ask the human for it.)"
+
 // unreadAntigravity compares agy's prompt history, written as each line is
 // submitted, with the conversation's transcript, which a queued line enters
 // only when its turn starts, and is read once the model responds. agy's own slash commands never enter it.
@@ -271,7 +273,7 @@ func unreadAntigravity(root, id string) ([]UnreadLine, error) {
 	lines := append(taken, typed...)
 	for i, l := range lines {
 		if cut(l.Text) != l.Text {
-			lines[i].Text += "\n(agy keeps only the first 8 KiB of a line, so the rest is missing here; ask the human for it.)"
+			lines[i].Text += agyCutNotice
 		}
 	}
 	return lines, err
@@ -297,6 +299,53 @@ func eachLine(path string, fn func([]byte)) error {
 	}
 }
 
+// recoverCutAntigravityLine restores the full text of an unread line that agy
+// cut at 8 KiB in history.jsonl when the fiber inbox already holds the full
+// human/voice record that Shuttle pasted into the worker.
+func recoverCutAntigravityLine(env *sysenv.Env, fiber string, l UnreadLine) UnreadLine {
+	if !strings.HasSuffix(l.Text, agyCutNotice) {
+		return l
+	}
+	prefix := strings.TrimSuffix(strings.TrimSuffix(l.Text, agyCutNotice), "…")
+	if prefix == "" {
+		return l
+	}
+	offered := filepath.Join(mailboxDir(env, "fiber", fiber), "offered")
+	files, err := os.ReadDir(offered)
+	if err != nil {
+		return l
+	}
+	const maxDelta = 5 * time.Minute
+	bestText := ""
+	bestDelta := maxDelta + time.Nanosecond
+	for _, file := range files {
+		if file.IsDir() || !strings.HasSuffix(file.Name(), ".json") {
+			continue
+		}
+		e, err := readFiberMailboxEntry(filepath.Join(offered, file.Name()))
+		if err != nil || (e.Disposition != "delivered" && e.Disposition != "unknown") || strings.HasPrefix(e.Request.MessageID, "unread-") {
+			continue
+		}
+		if e.Wishes.Source != "human" && e.Wishes.Source != "voice" {
+			continue
+		}
+		if len(e.Request.Text) <= len(prefix) || !strings.HasPrefix(e.Request.Text, prefix) {
+			continue
+		}
+		delta := time.Unix(0, e.QueuedAt).Sub(l.At)
+		if delta < 0 {
+			delta = -delta
+		}
+		if delta <= maxDelta && delta < bestDelta {
+			bestDelta, bestText = delta, e.Request.Text
+		}
+	}
+	if bestText != "" {
+		l.Text = bestText
+	}
+	return l
+}
+
 // TakeUnreadLines answers the unread lines of a live session that no caller
 // has taken for this fiber, and records each as delivered in the fiber's
 // inbox, so that it is shown once and never carried to the next worker.
@@ -307,6 +356,7 @@ func TakeUnreadLines(env *sysenv.Env, fiber, harnessName, id string) ([]UnreadLi
 	}
 	var taken []UnreadLine
 	for _, l := range lines {
+		l = recoverCutAntigravityLine(env, fiber, l)
 		created, _, err := BeginRecord(env, fiber, l.ID, "human", l.Text)
 		if err != nil {
 			return taken, err
@@ -327,6 +377,7 @@ func carryUnreadLines(env *sysenv.Env, fiber string, from Address) error {
 	lines, err := UnreadLines(env, from.Harness, from.ID)
 	errs := []error{err}
 	for _, l := range lines {
+		l = recoverCutAntigravityLine(env, fiber, l)
 		text := boundedInboxText(l.Text)
 		if text == "" {
 			text = "(The transcript records that a message was queued, but not its text, as for one sent from the Claude app or with an image. If it may matter, ask the human what it said.)"

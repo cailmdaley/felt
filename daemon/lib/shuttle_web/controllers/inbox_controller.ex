@@ -57,6 +57,15 @@ defmodule ShuttleWeb.InboxController do
         {_, {:ok, _}} ->
           json(conn, %{cancelled: params["message_id"]})
 
+        {_, {:command_error, _status, output}} ->
+          msg =
+            case String.trim(to_string(output)) do
+              "" -> "inbox #{params["action"]} failed"
+              text -> text
+            end
+
+          conn |> put_status(409) |> json(%{error: msg})
+
         error ->
           conn |> put_status(409) |> json(%{error: inspect(error)})
       end

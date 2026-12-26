@@ -151,7 +151,7 @@ Its id is `cross-<person>-<sender's message id>`, so the sender's retry under th
 ### The human's lines
 
 Channels replies, the Dock's send and review lines, and `/dispatch user_message` record the line first, as a `source: human` record (`Shuttle.InboxRecord`).
-`/dispatch` with `user_message` and `/deliver` with `from: human` are one implementation, `Shuttle.Delivery.human/3`; `/dispatch` adds its own launch options (`force`, `existing_only`, `project_dir`, images) and, without `resume_mode`, lets the dispatcher choose, where `/deliver` lets the worker's state choose.
+`/dispatch` with `user_message` and `/deliver` with `from: human` are one implementation, `Shuttle.Delivery.human/3`; `/dispatch` adds its own launch options (`force`, `existing_only`, `project_dir`, images), pastes into a live worker when `resume_mode` is absent or `continue`, and without `resume_mode` lets the dispatcher choose for a dormant launch, where `/deliver` lets the worker's state choose.
 The board keeps one `message_id` per composed message: a retry after a failed send reuses it, and a new message, or the same text after a send went through, gets a new one. The owner mints one for callers without it, such as `shuttle dispatch --message`.
 Images are written to disk and represented as `[Image: path]` lines before recording.
 The owner writes the record straight to the inbox's `offered/`, disposition unknown, under the inbox lock, so no reader ever offers it.
@@ -185,7 +185,7 @@ A handoff is not refused, since its successor starts at once.
 | Harness | What shows an unread line |
 |---|---|
 | Claude Code | A `queue-operation` `enqueue` in the transcript and no assistant row after its `remove` or `dequeue`. Typing during a command moves the command to the background and absorbs the line within seconds, so a session that ends there has the line in its transcript and never answered it. A message with an image or from Remote Control is recorded without its text; the entry then says only that something was queued |
-| Antigravity | A line in `history.jsonl`, written on submit, that no `USER_INPUT` step of the conversation contains, or none that a `PLANNER_RESPONSE` follows. agy's slash commands are ignored, and a line over 8 KiB is recorded cut, which the entry says |
+| Antigravity | A line in `history.jsonl`, written on submit, that no `USER_INPUT` step of the conversation contains, or none that a `PLANNER_RESPONSE` follows. agy's slash commands are ignored, and a line over 8 KiB is recorded cut in `history.jsonl` — when Shuttle pasted it, its full text is restored from the fiber's `offered/` record, and otherwise the entry says it was cut |
 | Codex, Pi | Nothing: the transcript gets a line only when a turn takes it, so an unread one is lost |
 
 ### Voice and pulses
@@ -251,7 +251,7 @@ A `force` reminder skips cost and hook windows; a `none` reminder waits as conte
 The reason is the one a `/deliver` receipt would give: the agent gate or launch admission refusal the next poll would meet, or the worker that has yet to take the entry.
 Fiber ids, slugs and uids resolve through the owner to its host-local `fiber:<uid>` key, and a reference that names no fiber is an error; a raw key (`fiber:<uid>`, a store path and id, a `shuttle://` address or `threads`) reads this host.
 `shuttle inbox cancel <fiber> <message-id>` marks a pending entry `cancelled` and moves it to `offered/`, under the inbox lock.
-An entry an open batch holds is refused as `in_flight`: cancellation cannot retract text already emitted.
+An entry an open batch holds is refused as `in_flight` while that delivery is still live, naming its target, status and remaining wait; once the attempt is stale (past its retry window, its conversation has ended, or a dead hook's claim), cancel closes the batch ambiguous (marking any sibling members as possible repeats) and cancels the entry. If the batch's receipt or transcript has already confirmed delivery, cancel settles it delivered and refuses as `not_pending`.
 Both fiber-reference commands use the owner-routed `/api/v1/inbox` endpoint (`action: list|cancel`); an unreachable owner is an error, never an archive fallback.
 The poll's one `inbox pending` call reports each owned fiber's due count and its scheduled entries; the owner feed carries the entries as `scheduled_messages`, and a future entry does not count as waiting for a worker.
 
@@ -477,7 +477,7 @@ A hook claims its emission with a manifest of its own, `<batch_id>.hook`, marked
 The next reader under the inbox lock, a hook or the consumer, live or dormant, closes a hook manifest it finds, since its hook died between output and close: by the outcome the manifest records, when that hook died mid-close, and otherwise ambiguous.
 A launch reservation is no claim: it lives in `launch.json`, requests no emission and is not evidence of a possible repeat.
 A hook claim in a session's mailbox is closed by that session's next hook.
-One left by a session that has ended is inert: nothing that sends reads a session's mailbox; only `inbox ls` of that session shows it, and `inbox cancel` refuses its members as in flight.
+One left by a session that has ended is inert: nothing that sends reads a session's mailbox; `inbox ls` of that session shows it, and `inbox cancel` closes the dead hook claim and cancels its member.
 
 Consume sends a new batch once.
 A confirmed receipt (`accepted`, `context_added`, or a Codex terminal `submitted`) closes it delivered; a rejection releases it at once.

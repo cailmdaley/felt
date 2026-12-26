@@ -80,4 +80,76 @@ defmodule Shuttle.DispatchIntegrationInboxHumanTest do
     assert [_] = Enum.filter(TransportRunner.pastes(), &(&1 =~ "And plot the residuals."))
     assert launches(id) == 1
   end
+
+  test "a >12 KB human launch message delivers end-to-end on dormant launch and when a worker is already running",
+       %{host: host} do
+    id = armed(host, "tests/large-launch")
+    serve_api!(host)
+    TransportRunner.start!(self())
+    poller = poller!(host, runner: TransportRunner)
+
+    make_large = fn tag ->
+      body = String.duplicate("dictated feedback paragraph for #{tag}. ", 320)
+      "BEGIN-#{tag}\n" <> body <> "\nEND-#{tag}"
+    end
+
+    # 1) Dormant launch via POST /api/v1/dispatch with >12 KB user_message and
+    #    omitted resume_mode: full text rides From User in the launch script and
+    #    settles delivered in offered/.
+    launch_msg = make_large.("DORMANT-14KB")
+    assert byte_size(launch_msg) > 12_288
+
+    assert {200, %{"dispatched" => true}} =
+             post_api("/api/v1/dispatch", %{
+               "fiber_id" => id,
+               "force" => true,
+               "user_message" => launch_msg,
+               "message_id" => "large-dormant"
+             })
+
+    assert launches(id) == 1
+    script = read_run_script()
+    assert script =~ "From User:\nBEGIN-DORMANT-14KB"
+    assert script =~ "END-DORMANT-14KB"
+
+    # 2) Live-worker race: POST /api/v1/dispatch with >12 KB user_message and
+    #    omitted resume_mode (the exact call after fiber/create when Poller
+    #    already launched the worker) pastes the full >12 KB message into the
+    #    live worker instead of returning already_running + undeliverable.
+    live_msg = make_large.("LIVE-RACE-14KB")
+    assert byte_size(live_msg) > 12_288
+
+    assert {200, %{"dispatched" => true}} =
+             post_api("/api/v1/dispatch", %{
+               "fiber_id" => id,
+               "user_message" => live_msg,
+               "message_id" => "large-live-race"
+             })
+
+    assert launches(id) == 1
+
+    assert [pasted] =
+             Enum.filter(TransportRunner.pastes(), &(&1 =~ "BEGIN-LIVE-RACE-14KB"))
+
+    assert pasted == live_msg
+
+    # Verify both offered records settled delivered (never undeliverable) with full text.
+    uid = read_frontmatter(host, id)["id"]
+    key_hash = :crypto.hash(:sha256, "fiber:" <> uid) |> Base.encode16(case: :lower)
+    offered_dir = Path.join([Shuttle.data_dir(), "mailboxes", "fiber", key_hash, "offered"])
+
+    for {mid, expected} <- [{"large-dormant", launch_msg}, {"large-live-race", live_msg}] do
+      msg_hash = :crypto.hash(:sha256, mid) |> Base.encode16(case: :lower)
+      record = offered_dir |> Path.join(msg_hash <> ".json") |> File.read!() |> Jason.decode!()
+      assert record["disposition"] == "delivered"
+      assert record["request"]["text"] == expected
+    end
+
+    # 3) A plain /api/v1/dispatch without user_message on a live worker still
+    #    conflicts as already_running.
+    assert {409, %{"reason" => "already_running"}} =
+             post_api("/api/v1/dispatch", %{"fiber_id" => id})
+
+    assert Poller.live_worker(poller, id)
+  end
 end
