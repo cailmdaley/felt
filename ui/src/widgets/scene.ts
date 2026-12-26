@@ -219,6 +219,8 @@ export interface List {
   count: number
   /** The part that draws a row, its top left at (0, 0). */
   row: (i: number) => string
+  /** The part that stands under the last row, where the page has room for one: a phone draws no more of a page than a turn passes over. */
+  after?: string | undefined
   /** Where a finger on a row leads. */
   tap: (i: number, box: Box) => void
   /** The marks' ink, and the ground the rows to come fade into. */
@@ -229,7 +231,9 @@ export interface List {
 export function rolled(parts: Parts, over: Sheet, size: Size, list: List): Roll {
   const { rows: { window, high, fits, back, on, foot }, name, page, count, ink } = list, last = lastPage(count, list.rows)
   const rowsOf = (at: number): number => Math.min(fits, count - at * fits)
-  const held = (at: number): string => at < 0 || at > last ? '' : parts.of(`page:${size}:${place(name, at)}`, () => Array.from({ length: rowsOf(at) }, (_, i): Op => ['use', 0, n(i * high), 1, list.row(at * fits + i)]))
+  const held = (at: number): string => at < 0 || at > last ? '' : parts.of(`page:${size}:${place(name, at)}`, () => [
+    ...Array.from({ length: rowsOf(at) }, (_, i) => list.row(at * fits + i)), ...(at === last && list.after ? [list.after] : []),
+  ].map((part, i): Op => ['use', 0, n(i * high), 1, part]))
   // At a foot the marks stand low, under the first line of the rows to come.
   const mark = ({ x, y, w, h }: Box, way: 1 | -1): void => { over.put(['line', `M${n(x + w / 2 - 7)} ${n(y + h / 2 + (foot ? 9 : 0) - 3.5 * way)}l7 ${7 * way}l7 ${-7 * way}`, ink, 2.2]) }
   const lead = ({ x, y, w, h }: Box, to: number): void => { over.tap(x, y, w, h, { to: place(name, to) }) }

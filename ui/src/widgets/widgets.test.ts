@@ -16,14 +16,14 @@ const terrain = wireTerrain(mapTerrainFixture())
 // The harness's workspace reads its address; the module itself runs with no page at all.
 vi.stubGlobal('location', { search: '' })
 
-/** The daemon, answering from the harness's busy Desk and its map. With `wordy` every post is there a dozen times, long and in Greek. */
-function daemon(now: number, wordy = false) {
+/** The daemon, answering from the harness's busy Desk and its map. When `wordy` every post is there a dozen times, long and in Greek; when `quiet` only two threads wait. */
+function daemon(now: number, mood?: 'wordy' | 'quiet') {
   const example = workspaceExample(now), channels = addDeskFixtures(example, now), feed = servedFeed(example.feed, now), asked: string[] = []
-  if (wordy) channels.board = channels.board.flatMap(record => Array.from({ length: 12 }, (_, k) => ({ ...record, id: `${record.id}-${k}`, timestamp: record.timestamp - k, text: `${k}: ${'κδ, κγ and κκ agree within 5%. '.repeat(20)}` })))
+  if (mood === 'wordy') channels.board = channels.board.flatMap(record => Array.from({ length: 12 }, (_, k) => ({ ...record, id: `${record.id}-${k}`, timestamp: record.timestamp - k, text: `${k}: ${'κδ, κγ and κκ agree within 5%. '.repeat(20)}` })))
   const read = async (path: string): Promise<unknown> => {
     asked.push(path)
     if (path.startsWith('/api/v1/fibers/composite')) return feed
-    if (path.startsWith('/api/v1/board/family')) return { records: channels.board, waiting: channels.waiting, reach_ms: 14 * 86_400_000 }
+    if (path.startsWith('/api/v1/board/family')) return { records: channels.board, waiting: mood === 'quiet' ? Object.fromEntries(Object.entries(channels.waiting).slice(0, 2)) : channels.waiting, reach_ms: 14 * 86_400_000 }
     if (path.startsWith('/api/v1/channels/dismissed')) return { dismissed: [], pinned: {}, order: null }
     if (path.startsWith('/api/v1/map/terrain')) return terrain
     throw new Error(`No answer to ${path}`)
@@ -42,6 +42,8 @@ function painted(s: Scene, view: View): Op[] {
   return [view.under, view.roll?.pages[1] ?? ''].filter(Boolean).flatMap(part => flat(s.parts[part])).concat(flat(view.over))
 }
 const words = (s: Scene, view: View): string[] => painted(s, view).flatMap(op => op[0] === 'text' ? [op[9]] : op[0] === 'caps' ? [op[7]] : op[0] === 'runs' ? op[4].map(run => run[3]) : [])
+/** The lowest line of words a part draws, from its top. */
+const lowest = (s: Scene, part: string): number => Math.max(0, ...s.parts[part].map(op => op[0] === 'use' ? op[2] + op[3] * lowest(s, op[4]) : op[0] === 'text' ? op[2] + (op[4] - 1) * op[7] : op[0] === 'runs' ? op[2] : 0))
 const led = (view: View, does: Tap[0]): string[] => view.taps.filter(tap => tap[0] === does).map(tap => tap[5])
 const at = (id: string): string => `${id}@${WORKSPACE_HOST}`
 
@@ -52,6 +54,7 @@ async function scrolled(ask: Ask & { size: Size }, read: Reader = daemon(NOW).re
   for (;;) {
     const view = s.sizes[ask.size]!.views[name]
     out.push({ name, view, held })
+    if (view.roll) expect(lowest(s, view.roll.pages[1]), `${ask.size} ${name} says nothing under what a phone draws of a page`).toBeLessThanOrEqual(view.roll.step)
     const next = name.replace(/\d+$/, page => String(Number(page) + 1))
     if (!led(view, 'to').includes(next)) return out
     held = next in s.sizes[ask.size]!.views
@@ -75,6 +78,12 @@ describe('the Desk', () => {
     expect(working.indexOf(at('kinematic/rotation'))).toBeGreaterThan(working.indexOf(at('kinematic')))
     expect(await of('review')).toContain(at('paper'))
   })
+  it.each([['waiting', 'working', 'quiet'], ['working', 'review', undefined]] as const)('begins the next folio under the last line of %s, and counts as the Lock Screen does', async (folio, next, mood) => {
+    const { read } = daemon(NOW, mood), of = async (list: string): Promise<string[]> => (await scrolled({ view: 'desk', size: 'extraLarge', at: `${list}#0` }, read)).flatMap(({ view }) => led(view, 'open'))
+    const lines = await of(folio), count = Number(new RegExp(`(\\d+) ${folio}`).exec((await drawn({ view: 'desk', size: 'small' }, NOW, read)).lock.line)?.[1])
+    expect(lines.length).toBeGreaterThan(count)
+    expect(lines.slice(count)).toEqual((await of(next)).slice(0, lines.length - count))
+  })
 })
 
 describe('Posts', () => {
@@ -83,9 +92,10 @@ describe('Posts', () => {
     expect(led(views[first], 'open').slice(0, 2)).toEqual([at('survey'), at('survey/catalogue/shapes/selection')])
     expect(words(s, views[first])).toContain('The selection bias is 0.3% after the new cuts; the plot is in the folder. Nothing to decide.')
     expect(s.lock.side).toBeLessThan(NOW)
+    expect(s.lock.line).toBe(`${s.lock.head} and ${s.lock.count - 1} more`)
   })
   it.each(PHONE)('scrolls from the newest post to the last, each shown once: %s', async size => {
-    const { read } = daemon(NOW, true), pages = await scrolled({ view: 'posts', size }, read), all = pages.flatMap(({ view }) => led(view, 'open'))
+    const { read } = daemon(NOW, 'wordy'), pages = await scrolled({ view: 'posts', size }, read), all = pages.flatMap(({ view }) => led(view, 'open'))
     const widest = (await scrolled({ view: 'posts', size: 'extraLarge' }, read)).flatMap(({ view }) => led(view, 'open'))
     expect(all).toEqual(widest)
     // Some turns are the phone's own, and the rest it asks for.
@@ -93,7 +103,7 @@ describe('Posts', () => {
     for (const { name, view } of pages.slice(1)) expect(led(view, 'to')).toContain(name.replace(/\d+$/, page => String(Number(page) - 1)))
   })
   it('rolls: the page after lies ready under the one on show, and is the next one a turn shows', async () => {
-    const s = await drawn({ view: 'posts', size: 'large' }, NOW, daemon(NOW, true).read), { views } = s.sizes.large!
+    const s = await drawn({ view: 'posts', size: 'large' }, NOW, daemon(NOW, 'wordy').read), { views } = s.sizes.large!
     const [here, next] = [views['all#0'].roll!, views['all#1'].roll!]
     expect([here.at, next.at]).toEqual([0, 1])
     expect(here.pages[0]).toBe('')
@@ -157,7 +167,7 @@ describe('one answer', () => {
     expect((await drawn({ view: 'desk', size: 'large', at: 'waiting#99' })).sizes.large!.first).toMatch(/^waiting#\d$/)
   })
   it('leaves out the farthest pages to fit a phone', async () => {
-    const { read } = daemon(NOW, true)
+    const { read } = daemon(NOW, 'wordy')
     for (const place of ['', 'all#5']) {
       const s = await drawn({ view: 'posts', size: 'extraLarge', at: standing({ extraLarge: place }) }, NOW, read), held = Object.keys(s.sizes.extraLarge!.views), at = Number(s.sizes.extraLarge!.first.split('#')[1])
       expect(bytes(s)).toBeLessThanOrEqual(ROOM)

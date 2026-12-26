@@ -41,8 +41,11 @@ export function posts(
     leaves,
   }
 
-  /** The newest post, on the Lock Screen. */
-  function lockOf(item: Item): Omit<Lock, 'count' | 'word'> { return { head: slug(item.card), side: item.at, body: clip(wordsOf(item), 90), line: slug(item.card) } }
+  /** The newest post, on the Lock Screen, and how many others wait. */
+  function lockOf(item: Item): Omit<Lock, 'count' | 'word'> {
+    const name = slug(item.card), more = waiting - (item.waiting ? 1 : 0)
+    return { head: name, side: item.at, body: clip(wordsOf(item), 90), line: more ? `${name} and ${more} more` : name }
+  }
 
   function leaves(parts: Parts, { size, w, h }: Frame, at: string): Leaves {
     const small = size === 'small', medium = size === 'medium', wide = size === 'extraWide', tight = small || medium
@@ -68,7 +71,7 @@ export function posts(
       }) : undefined
       if (!of.length) over.text(w / 2, h / 2, w - 40, tight ? 'book 600' : 'book 400 italic', 17, ink('--kbn-ink-soft'), 'No posts yet.', { align: 1 })
       if (!tight) for (const { key, x, width } of tabs(list)) if (key !== list || page) over.tap(x, 8, width, FINGER, { to: place(key, 0) })
-      return { ground: ink('--kbn-parchment'), under: under(list), roll, over: over.draw, asOf: small ? [39, 109, 0, quiet, foot(1), w - 55] : [44, h - 17, 0, quiet, foot(0.94), 0], taps: over.taps }
+      return { ground: ink('--kbn-parchment'), under: under(list), roll, over: over.draw, asOf: [small ? 39 : 44, small ? 109 : h - 17, 0, quiet, foot(1), small ? w - 55 : (page ? rows.back : rows.on).x - 48], taps: over.taps }
     }
 
     /** Paper, the strand every thread hangs from, and the rail of channels. */
@@ -121,7 +124,7 @@ export function posts(
       const sheet = new Sheet(), hue = line(item.card)
       hang(sheet, item, 15, [28, 27], hue)
       return sheet.text(39, 32, w - 55, 'sign 600', 16, hue, slug(item.card)).text(39, 52, w - 55, 'book 600', 16, ink('--kbn-ink'), clip(wordsOf(item), 90), { lines: 4, lead: 19 })
-        .text(20, h - 25, 44, 'mono 600', 13, quiet, relativeAge(item.at, now, { short: true })).draw
+        .text(39, h - 25, 36, 'mono 600', 13, quiet, relativeAge(item.at, now, { short: true })).draw
     }
     /** Its thread's fibre leaves the strand and ends in the post's drop, by the hand that draws Channels' margin. */
     function hang(sheet: Sheet, item: Item, from: number, drop: Point, hue: string): void {
