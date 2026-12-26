@@ -835,6 +835,36 @@ func TestDeployPruneKeepsCurrentPreviousAndPiTrees(t *testing.T) {
 	if _, err := os.Stat(paths[5]); !os.IsNotExist(err) {
 		t.Fatalf("released lease still protects tree: %v", err)
 	}
+
+	// A tree that cannot be deleted whole fails no deploy, and goes with a later one.
+	stuck := filepath.Join(deployRoot, commits[6])
+	git("worktree", "add", "--detach", stuck, commits[6])
+	held := filepath.Join(stuck, "held")
+	if err := os.MkdirAll(held, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(held, "open"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(held, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(held, 0o700) })
+	if out, err := env.Command("bash", "-c", command).CombinedOutput(); err != nil || !strings.Contains(string(out), "could not remove all of "+stuck) {
+		t.Fatalf("prune of a tree held open: %v %s", err, out)
+	}
+	if err := os.Chmod(held, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := env.Command("bash", "-c", command).CombinedOutput(); err != nil {
+		t.Fatalf("prune of what was left: %v %s", err, out)
+	}
+	if _, err := os.Stat(stuck); !os.IsNotExist(err) {
+		t.Fatalf("what an interrupted removal left stays: %v", err)
+	}
+	if _, err := os.Stat(stale); err != nil {
+		t.Fatalf("a directory that names no commit is gone: %v", err)
+	}
 }
 
 func TestDeployFinishDoesNotPruneOnHarnessOrReleaseFailure(t *testing.T) {

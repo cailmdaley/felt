@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -14,6 +15,9 @@ import (
 	"github.com/cailmdaley/felt/internal/filelock"
 	"github.com/spf13/cobra"
 )
+
+// deployTreeName is the name of a deploy worktree, its full commit.
+var deployTreeName = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 func (a *app) releasePointerPath() (string, error) {
 	home, err := a.env.UserHomeDir()
@@ -234,8 +238,9 @@ func (a *app) daemonPruneReleasesCmd() *cobra.Command {
 					return err
 				}
 				packages, _ := a.env.Command("pi", "list").Output()
-				// Only registered worktrees are ours to remove. Interrupted Git
-				// operations can leave ordinary directories under the deploy root.
+				// Ours to remove are registered worktrees and what an interrupted
+				// removal left of one: Git forgets a worktree even when it cannot
+				// delete every file, as over NFS while a process holds one open.
 				listed, err := a.env.Command("git", "-C", args[0], "worktree", "list", "--porcelain", "-z").Output()
 				if err != nil {
 					return fmt.Errorf("listing deploy worktrees: %w", err)
@@ -255,7 +260,8 @@ func (a *app) daemonPruneReleasesCmd() *cobra.Command {
 						continue
 					}
 					candidate := filepath.Join(args[1], entry.Name())
-					if !registered[canonicalReleasePath(candidate)] {
+					known := registered[canonicalReleasePath(candidate)]
+					if !known && !deployTreeName.MatchString(entry.Name()) {
 						continue
 					}
 					retain := strings.Contains(string(packages), "    "+candidate)
@@ -287,10 +293,16 @@ func (a *app) daemonPruneReleasesCmd() *cobra.Command {
 						lease.Close()
 						return err
 					}
-					output, removeErr := a.env.Command("git", "-C", args[0], "worktree", "remove", "--force", candidate).CombinedOutput()
+					var output []byte
+					if known {
+						output, err = a.env.Command("git", "-C", args[0], "worktree", "remove", "--force", candidate).CombinedOutput()
+					} else {
+						err = os.RemoveAll(candidate)
+					}
 					lease.Close()
-					if removeErr != nil {
-						return fmt.Errorf("pruning %s: %w: %s", candidate, removeErr, output)
+					if err != nil {
+						// The deploy is live; the next one tries again.
+						fmt.Fprintf(a.env.Stdout, "could not remove all of %s, left for the next deploy: %v %s\n", candidate, err, strings.TrimSpace(string(output)))
 					}
 				}
 				return a.env.Command("git", "-C", args[0], "worktree", "prune").Run()
