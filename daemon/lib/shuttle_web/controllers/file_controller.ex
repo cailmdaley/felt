@@ -158,22 +158,17 @@ defmodule ShuttleWeb.FileController do
   def asset(conn, _params), do: show(conn, %{})
 
   @doc """
-  Return cheap metadata for a file without reading its bytes; with `ignored=1`
-  also whether its repository keeps it out of Git.
+  Return cheap metadata for a file without reading its bytes.
   """
   def info(conn, %{"path" => path} = params) when is_binary(path) and path != "" do
     route_origin(
       conn,
       Map.get(params, "origin"),
-      fn -> FileServe.serve_info(conn, path, params["ignored"] == "1") end,
+      fn -> FileServe.serve_info(conn, path) end,
       fn remote ->
         relay_bytes(
           conn,
-          OriginRouter.forward_get(
-            remote,
-            "/api/v1/file-info",
-            Map.take(params, ["path", "ignored"])
-          )
+          OriginRouter.forward_get(remote, "/api/v1/file-info", %{"path" => path})
         )
       end
     )

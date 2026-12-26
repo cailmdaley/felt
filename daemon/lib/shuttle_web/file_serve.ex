@@ -83,20 +83,10 @@ defmodule ShuttleWeb.FileServe do
     binary_part(page, 0, at) <> script <> binary_part(page, at, byte_size(page) - at)
   end
 
-  # With `ignored`, also whether the file's repository keeps it out of Git.
-  def serve_info(conn, path, ignored \\ false) do
-    if Path.type(path) != :absolute do
-      relative_path(conn)
-    else
-      info = info_for(path)
-
-      info =
-        if ignored,
-          do: Map.put(info, :ignored, Shuttle.MapTerrain.Gitignore.keeps_out?(path)),
-          else: info
-
-      conn |> put_resp_header("cache-control", "no-store") |> json(info)
-    end
+  def serve_info(conn, path) do
+    if Path.type(path) != :absolute,
+      do: relative_path(conn),
+      else: conn |> put_resp_header("cache-control", "no-store") |> json(info_for(path))
   end
 
   def serve_local(conn, path) do

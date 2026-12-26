@@ -14,8 +14,8 @@ import { clip, EDGE, plain, Sheet, type Face, type Frame, type Parts, type Subje
 /** A tapestry, when its page last changed, and the page as it drew itself, by day and by night. */
 interface Leaf { entry: CompositeEntry; at: number; pages?: { light: Drawing; dark: Drawing } }
 
-/** How many tapestries a finger can step through, how many of the likeliest are asked when they last changed, and of how many of the newest it is asked whether they are private. */
-const LEAVES = 12, ASKED = 90, NEWEST = 30
+/** How many tapestries a finger can step through, and how many of the likeliest are asked when they last changed. */
+const LEAVES = 12, ASKED = 90
 /** How many steps away from where a widget stands the pages are drawn before a finger asks for them. */
 const AHEAD = 3
 /** How long an answer may take, in ms: a phone waits for 15 seconds. A page takes about a second to draw, and none when it was drawn before. */
@@ -33,25 +33,18 @@ const within = <T>(ms: number, promise: Promise<T>): Promise<T | undefined> => n
 })
 
 /** What the owner of `entry` says of the file at `path`; nothing where it is away. */
-const about = async (read: Read, { origin }: CompositeEntry, path: string): Promise<{ modified_at?: number; ignored?: boolean } | undefined> =>
-  await within(2_500, read(`/api/v1/file-info?${new URLSearchParams({ path, origin, ignored: '1' })}`)) as { modified_at?: number; ignored?: boolean } | undefined
-/** The note beside a page, `<folder>/<folder's name>.md`. */
-const noteOf = (page: string): string => { const folder = page.slice(0, page.lastIndexOf('/')); return `${folder}/${folder.slice(folder.lastIndexOf('/') + 1)}.md` }
+const about = async (read: Read, { origin }: CompositeEntry, path: string): Promise<{ modified_at?: number } | undefined> =>
+  await within(2_500, read(`/api/v1/file-info?${new URLSearchParams({ path, origin })}`)) as { modified_at?: number } | undefined
 
-/** A folder or store that says it is private: `personal/`, `notes-personal/`, `wedding/`. */
-const PRIVATE = /(^|[/_-])(personal|private|wedding)(?=[/_-])/i
-
-/** The tapestries of every machine that changed last, newest first. A Home Screen is seen by others, so a private thread stays off it: one in a folder that says so, or whose note is kept out of Git. A page alone may be kept out for its size. */
+/** The tapestries of every machine that changed last, newest first. */
 async function latest(read: Read): Promise<Leaf[]> {
   const feeds = await Promise.all([read(LIVE_FEED), read(ARCHIVE_FEED)]), seen = new Set<string>()
-  const rows = feeds.flatMap(feed => parseCompositeFeed(feed).entries).filter(entry => entry.reportPath && !PRIVATE.test(entry.reportPath) && !entry.from && !seen.has(address(entry)) && !!seen.add(address(entry)))
+  const rows = feeds.flatMap(feed => parseCompositeFeed(feed).entries).filter(entry => entry.reportPath && !entry.from && !seen.has(address(entry)) && !!seen.add(address(entry)))
   const told = await Promise.all(rows.sort((a, b) => moved(b) - moved(a)).slice(0, ASKED).map(async (entry): Promise<Leaf[]> => {
     const page = await about(read, entry, entry.reportPath!)
     return page?.modified_at ? [{ entry, at: page.modified_at * 1000 }] : []
   }))
-  const newest = told.flat().sort((a, b) => b.at - a.at).slice(0, NEWEST)
-  const open = await Promise.all(newest.map(async ({ entry }) => (await about(read, entry, noteOf(entry.reportPath!)))?.ignored === false))
-  return newest.filter((_, i) => open[i])
+  return told.flat().sort((a, b) => b.at - a.at)
 }
 
 /** Whether a page came out as a drawing that a phone has room for. */

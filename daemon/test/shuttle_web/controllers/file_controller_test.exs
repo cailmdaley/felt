@@ -190,35 +190,6 @@ defmodule ShuttleWeb.FileControllerTest do
       assert is_integer(mtime)
     end
 
-    @tag :tmp_dir
-    test "file-info says on request whether the repository keeps a file out of Git", %{
-      tmp_dir: dir
-    } do
-      private = Path.join(dir, ".felt/life/private")
-      File.mkdir_p!(Path.join(dir, ".git"))
-      File.mkdir_p!(Path.join(private, "letter"))
-      File.write!(Path.join(dir, ".gitignore"), ".felt/life/private/\n")
-      File.write!(Path.join(dir, ".felt/.gitignore"), "*.tmp\n")
-
-      for {path, ignored} <- [
-            {Path.join(private, "letter/tapestry.html"), true},
-            {Path.join(dir, ".felt/life/open/tapestry.html"), false},
-            {Path.join(dir, ".felt/life/open/page.tmp"), true}
-          ] do
-        url = "/api/v1/file-info?path=#{URI.encode_www_form(path)}"
-
-        assert %{"ignored" => ^ignored} =
-                 get(api_conn(), url <> "&ignored=1") |> json_response(200)
-
-        refute get(api_conn(), url) |> json_response(200) |> Map.has_key?("ignored")
-      end
-
-      # A file in no repository is nobody's secret.
-      assert %{"ignored" => false} =
-               get(api_conn(), "/api/v1/file-info?path=/nowhere/page.html&ignored=1")
-               |> json_response(200)
-    end
-
     test "file-info returns an explicit absent revision for a missing path" do
       conn = get(api_conn(), "/api/v1/file-info?path=#{URI.encode_www_form(tmp_path("missing"))}")
 

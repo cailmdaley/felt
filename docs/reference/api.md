@@ -126,7 +126,7 @@ With `~/.config/shuttle/people.json` active ([Who may call the daemon](../shuttl
 | `GET /agents` | host-addressed | Effective agent registry (`shuttle agents --json`) |
 | `POST /agents/effort` | host-addressed | Set or reset (`effort: null`) an agent's default effort override |
 | `GET /roles` | local | Deduplicated, sorted role charters (`{slug, id, name, outcome, address?}`) |
-| `GET /file-info` | owner-routed | Existence, mtime, size, and `readable` without downloading bytes; `ignored=1` adds `ignored`, whether the file's repository keeps it out of Git |
+| `GET /file-info` | owner-routed | Existence, mtime, size, and `readable` without downloading bytes |
 | `GET /drawing` | local | The first screen of an HTML page as a phone sees it, in the [drawing operations of the phone widgets](../dev/widgets.md#a-page-as-a-drawing): `{light, dark}` for the page at `path` on `origin`, as it was `at` its `modified_at` (`ETag`/304). A headless Chrome on this host draws it in about a second, once for each version of the page; 502 with the reason where it can't |
 | `POST /fibers/<id>/change` | owner-routed | Bake constitution change into host cache (`{origin?, pr?}` → `{path, report}`; coalesced per fiber/PR) |
 | `GET /changes/<id>` | owner-routed | List `shuttle.change.prs` metadata from GitHub via `shuttle change <id> --list --json` |

@@ -47,7 +47,7 @@ A widget that uses a connector can load no picture and no page, so a tapestry re
 
 `GET /api/v1/drawing` answers with both ([API](../reference/api.md)). `Shuttle.PageDrawings` keeps them on disk by the page's address, the time it changed and the drawing code. For a new one, `shuttle draw-page` opens `sdk/drawn.html` in a headless Chrome, which frames the page twice, 390 by 600, in the sandbox the board frames it in; the daemon puts `sdk/drawn-runtime.js` at the head of a page that is asked for so. A host with no Chrome draws nothing, and the widget then shows the thread's name and outcome.
 
-The widget asks when the likeliest ninety pages last changed and steps through the newest twelve. It leaves out private threads: those in a folder or store named `personal`, `private` or `wedding`, and those whose note is kept out of Git; a page kept out alone, for its size, is shown. It has only the pages drawn that a finger can soon reach.
+The widget asks when the likeliest ninety pages last changed and steps through the newest twelve. It has only the pages drawn that a finger can soon reach.
 
 `ui/e2e/drawnPage.mjs` paints a drawing of one page that holds everything `drawn/` knows and compares it with the browser's own picture, part by part; `DRAWN_OUT=<folder>` writes both. A page that comes out wrong is a new part of that page first.
 
