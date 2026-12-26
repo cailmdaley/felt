@@ -15,9 +15,11 @@ defmodule Shuttle.Terminal.RexPageFocus do
     tracks `single_open[client_id]` so the Focus-In arriving right after `✓` dismissal is
     suppressed once (no loop), while explicit taps (`trigger: "tap"`) always open and
     switching sessions re-arms auto-open.
-  - A link handed out to a page (`Shuttle.Go.link/2`) is a wish to see it: `expect/2` has
-    the next focus or tap there open it even where its reader last dismissed it, and open
-    another of this daemon's pages in its place when the link was for that one.
+  - A link handed out to a page (`Shuttle.Go.link/2`) is a wish to see it: from `expect/2` on
+    Rex is asked again and again to open the page, until the phone shows the tab. Rex opens
+    nothing while it is off the screen, and an app that comes back to the tab it left tells
+    the pane of no focus. A focus or tap there that comes first opens it too, even where its
+    reader last dismissed it.
   """
   use Agent
 
@@ -28,11 +30,15 @@ defmodule Shuttle.Terminal.RexPageFocus do
   @tap_debounce_ms 800
   # How long after a link was handed out its page still opens by itself.
   @expected_ms 120_000
+  # How often the phone is looked for: often while it is likely on its way, then less.
+  @look_ms 300
+  @soon_ms 20_000
+  @later_ms 1_500
 
   def start_link(_opts \\ []), do: Agent.start_link(&nothing_open/0, name: __MODULE__)
 
   @doc false
-  def nothing_open, do: %{recent: %{}, single_open: %{}, expected: nil}
+  def nothing_open, do: %{recent: %{}, single_open: %{}, expected: nil, arrived: nil}
 
   @doc "Clear suppressed single-pane dismiss state after iOS navigates elsewhere (e.g. Go)."
   def clear_single_open do
@@ -42,8 +48,9 @@ defmodule Shuttle.Terminal.RexPageFocus do
   end
 
   @doc """
-  Someone is on their way to the page in `block_id` by a link: the next focus or
-  tap there opens it, or `url` in its place.
+  Someone is on their way to the page in `block_id` by a link: `url`, a page of
+  this daemon's, opens as soon as a phone shows that block, or at the next focus
+  or tap there. With no `url` only a focus or tap opens it, with its own page.
   """
   @spec expect(String.t() | nil, String.t() | nil, keyword()) :: :ok
   def expect(block_id, url \\ nil, opts \\ [])
@@ -56,11 +63,65 @@ defmodule Shuttle.Terminal.RexPageFocus do
         {:skip, _} -> nil
       end
 
-    await(%{block_id: block_id, url: url, until: now_ms(opts) + @expected_ms})
+    expected = %{
+      block_id: block_id,
+      url: url,
+      until: now_ms(opts) + @expected_ms,
+      ref: make_ref()
+    }
+
+    await(expected)
+    if url && opts[:runner], do: look_out(opts[:runner], expected)
+    :ok
   end
 
-  defp await(expected) do
-    Agent.update(server(), &%{&1 | expected: expected})
+  # Opens the page once the phone is there. It ends when a focus took the link
+  # first, another link was handed out, or nobody came.
+  defp look_out(runner, expected) do
+    server = server()
+
+    Task.Supervisor.start_child(Shuttle.TaskSupervisor, fn ->
+      with {:ok, _, sid} <- locate_page_block(expected.block_id),
+           do: look(runner, server, sid, expected, now_ms([]))
+    end)
+  end
+
+  defp look(runner, server, sid, expected, since) do
+    waited = now_ms([]) - since
+
+    if waited <= @expected_ms and standing?(server, expected) and
+         not opened_for?(runner, server, sid, expected) do
+      Process.sleep(if waited < @soon_ms, do: @look_ms, else: @later_ms)
+      look(runner, server, sid, expected, since)
+    end
+  end
+
+  defp standing?(server, %{ref: ref}) do
+    match?(%{ref: ^ref}, Agent.get(server, & &1.expected))
+  catch
+    :exit, _ -> false
+  end
+
+  defp opened_for?(runner, server, sid, %{block_id: block_id, url: url, ref: ref} = expected) do
+    with {:ok, owner} <- ios_block_owner(runner, sid, block_id),
+         %{ref: ^ref} <- expected(server, owner, block_id, :single, now_ms([])) do
+      case open_in_ios(runner, owner, url, :single) do
+        :ok ->
+          Agent.update(server, &%{&1 | arrived: {owner, block_id, now_ms([])}})
+          true
+
+        {:error, _} ->
+          rollback_open(server, owner, block_id)
+          await(server, expected)
+          false
+      end
+    else
+      _ -> false
+    end
+  end
+
+  defp await(server \\ server(), expected) do
+    Agent.update(server, &%{&1 | expected: expected})
   catch
     :exit, _ -> :ok
   end
@@ -75,7 +136,7 @@ defmodule Shuttle.Terminal.RexPageFocus do
     with {:ok, direct_url} <- normalize_loopback(url),
          {:ok, kind, sid} <- locate_page_block(block_id),
          {:ok, owner} <- ios_block_owner(runner, sid, block_id) do
-      expected = expected(owner, block_id, kind, now_ms)
+      expected = expected(server(), owner, block_id, kind, now_ms)
       direct_url = (expected && expected.url) || direct_url
 
       case if(expected, do: :open, else: decide(owner, block_id, kind, trigger, now_ms)) do
@@ -88,7 +149,7 @@ defmodule Shuttle.Terminal.RexPageFocus do
               {:ok, %{opened: true, bounced: kind == :split, client_id: owner, url: direct_url}}
 
             {:error, _} = error ->
-              rollback_open(owner, block_id)
+              rollback_open(server(), owner, block_id)
               if expected, do: await(expected)
               error
           end
@@ -203,8 +264,8 @@ defmodule Shuttle.Terminal.RexPageFocus do
     do: Keyword.get_lazy(opts, :now_ms, fn -> System.monotonic_time(:millisecond) end)
 
   # The link that brings `owner` to this page, taken once, or nil.
-  defp expected(owner, block_id, kind, now_ms) do
-    Agent.get_and_update(server(), fn
+  defp expected(server, owner, block_id, kind, now_ms) do
+    Agent.get_and_update(server, fn
       %{expected: %{block_id: ^block_id, until: until} = expected} = state when now_ms <= until ->
         {expected, %{opened(state, owner, block_id, kind, now_ms) | expected: nil}}
 
@@ -222,6 +283,9 @@ defmodule Shuttle.Terminal.RexPageFocus do
       last = Map.get(state.recent, {owner, block_id})
 
       cond do
+        trigger == "focus" and arriving?(state, owner, block_id, now_ms) ->
+          {{:skip, "debounced"}, %{state | arrived: nil}}
+
         kind == :single and trigger == "focus" and Map.get(state.single_open, owner) == block_id ->
           next_single = Map.delete(state.single_open, owner)
           {{:skip, "dismiss_suppressed"}, %{state | single_open: next_single}}
@@ -237,6 +301,12 @@ defmodule Shuttle.Terminal.RexPageFocus do
     :exit, _ -> :open
   end
 
+  # The focus of an arrival may come just after its page opened, and is no dismissal.
+  defp arriving?(%{arrived: {owner, block_id, at}}, owner, block_id, now_ms),
+    do: now_ms - at < @focus_debounce_ms
+
+  defp arriving?(_, _, _, _), do: false
+
   defp opened(state, owner, block_id, kind, now_ms) do
     single_open =
       if kind == :single,
@@ -246,8 +316,8 @@ defmodule Shuttle.Terminal.RexPageFocus do
     %{state | recent: Map.put(state.recent, {owner, block_id}, now_ms), single_open: single_open}
   end
 
-  defp rollback_open(owner, block_id) do
-    Agent.update(server(), fn state ->
+  defp rollback_open(server, owner, block_id) do
+    Agent.update(server, fn state ->
       %{
         state
         | recent: Map.delete(state.recent, {owner, block_id}),

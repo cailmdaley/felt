@@ -225,12 +225,56 @@ defmodule ShuttleWeb.RexPageFocusControllerTest do
 
     assert desk["page_block_id"] == desk_bid
 
-    assert %{"opened" => true, "url" => "http://127.0.0.1:4000/thread?f=" <> _} =
-             post_focus(%{block_id: desk_bid, url: url}) |> json_response(200)
+    # The phone is on that tab, so the page opens without waiting for a focus.
+    wait_until(fn ->
+      match?(
+        %{"args" => %{"url" => "http://127.0.0.1:4000/thread?f=" <> _}},
+        List.last(performs())
+      )
+    end)
 
     for show <- ["https://example.com/", "//example.com/", "desk"] do
       assert post(api_conn(), "/api/v1/go/link", Jason.encode!(%{target: "desk", show: show}))
              |> json_response(400)
+    end
+  end
+
+  test "a link opens its page once the phone shows the tab with Rex on the screen, with no focus told, and once" do
+    assert {:ok, %{"session_id" => sid, "page_block_id" => bid}} =
+             RexLayout.ensure_surface(FakeRex, :channels)
+
+    url = "http://127.0.0.1:4000/channels"
+    page = "http://localhost:4000/channels"
+    opens = fn -> Enum.count(performs(), &(&1["action"] == "client.url.open")) end
+
+    # The Mac holds the tab, so nothing opens.
+    set_owner(sid, bid, "client:mac")
+    RexPageFocus.expect(bid, page, runner: FakeRex)
+    Process.sleep(400)
+    assert opens.() == 0
+
+    # The phone takes it, but Rex is still off the screen and refuses.
+    FakeRex.reply("client.perform", {"Rex is not on screen", 1})
+    set_owner(sid, bid, "client:ios")
+    wait_until(fn -> opens.() > 0 end)
+    FakeRex.clear_reply("client.perform")
+    tried = opens.()
+    wait_until(fn -> opens.() > tried end)
+
+    # The focus of the arrival opens nothing more, nor does the page's dismissal.
+    assert {:ok, %{reason: "debounced"}} = RexPageFocus.handle(FakeRex, bid, page)
+    assert {:ok, %{reason: "dismiss_suppressed"}} = RexPageFocus.handle(FakeRex, bid, page)
+    opened = opens.()
+    Process.sleep(700)
+    assert opens.() == opened
+    assert %{"args" => %{"url" => ^url}} = List.last(performs())
+  end
+
+  defp wait_until(fun, left \\ 60) do
+    cond do
+      fun.() -> :ok
+      left == 0 -> flunk("it did not happen in time")
+      true -> Process.sleep(50) && wait_until(fun, left - 1)
     end
   end
 

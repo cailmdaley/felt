@@ -177,8 +177,7 @@ defmodule Shuttle.Go do
   def surface_link(kind, show \\ nil) do
     if desk?() do
       with {:ok, entry} <- RexLayout.ensure_surface(runner(), kind) do
-        base = show && Shuttle.Terminal.RexPages.local_base()
-        RexPageFocus.expect(entry["page_block_id"], base && base <> show)
+        expect(entry, show || "/#{kind}")
         {:ok, %{url: RexEndpoint.link(entry), place: Atom.to_string(kind)}}
       end
     else
@@ -191,7 +190,8 @@ defmodule Shuttle.Go do
       nil ->
         if pages?() do
           with {:ok, place} <- RexLayout.ensure_place(runner(), fiber) do
-            RexPageFocus.expect(place["page_block_id"])
+            thread = "#{fiber["uid"] || fiber_id}@#{Poller.own_host_id()}"
+            expect(place, "/thread?f=" <> URI.encode_www_form(thread))
             {:ok, %{url: RexEndpoint.link(place), place: "view"}}
           end
         else
@@ -204,6 +204,12 @@ defmodule Shuttle.Go do
           _ -> {:ok, %{url: nil, place: "live"}}
         end
     end
+  end
+
+  # The page at `path` opens on the phone that follows the link to `entry`.
+  defp expect(entry, path) do
+    base = Terminal.RexPages.local_base()
+    RexPageFocus.expect(entry["page_block_id"], base && base <> path, runner: runner())
   end
 
   @doc "The HTTP status and words for a refused go."
