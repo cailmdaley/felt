@@ -172,7 +172,7 @@ describe('the latest tapestries', () => {
     }
     const slide = { top: 160, head: [680, 720] as [number, number] }, late = { top: 20, head: [270, 390] as [number, number] }
     expect(await Promise.all((['medium', 'large', 'extraLarge'] as const).map(size => from({}, size)))).toEqual([0, 0, 0])
-    expect(await Promise.all((['medium', 'large', 'extraLarge'] as const).map(size => from(late, size)))).toEqual([256, 0, 0])
+    expect(await Promise.all((['medium', 'large', 'extraLarge'] as const).map(size => from(late, size)))).toEqual([262, 0, 0])
     const [medium, large, whole] = await Promise.all((['medium', 'large', 'extraLarge'] as const).map(size => from(slide, size)))
     for (const start of [medium, large]) { expect(start).toBeGreaterThan(80); expect(start).toBeLessThan(160) }
     expect(whole).toBe(0)

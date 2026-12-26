@@ -122,6 +122,8 @@ export class Pen {
   }
 
   put(op: Op): void { this.items.push({ key: [...this.at, 0, this.items.length], op }) }
+  /** Puts down what belongs to a line of words of `size` on `base`, in a frame that shows where the line does and not where it doesn't. */
+  private beside(x: number, w: number, base: number, size: number, op: Op): void { this.put(['within', n(x), n(base - size * 0.75), n(w), n(size * 1.2), [op]]) }
 
   /** An element, its ground and edges first, then what it holds. */
   element(el: HTMLElement, opacity = 1): void {
@@ -295,8 +297,9 @@ export class Pen {
     if (!first) return
     const own = getComputedStyle(el, '::marker'), color = hexOf(colorOf(own.color), opacity), size = px(cs.fontSize), y = first.top + first.height / 2, x = box.x + px(cs.borderLeftWidth) + px(cs.paddingLeft)
     if (y > this.clip.y + this.clip.h) return
-    if (/disclosure/.test(kind)) this.put(['fill', kind === 'disclosure-open' ? `M${n(x)} ${n(y - 2)}h8l-4 6z` : `M${n(x + 1)} ${n(y - 4)}v8l6-4z`, color])
-    else if (/disc|circle|square/.test(kind)) this.put(['dots', [n(x - size * 0.78), n(y + size * 0.04)], n(size * 0.17), color, ...(kind === 'circle' ? [1] : [])] as Op)
+    const mark = (op: Op): void => this.beside(x - size * 1.2, size * 2, y + size * 0.34, size, op)
+    if (/disclosure/.test(kind)) mark(['fill', kind === 'disclosure-open' ? `M${n(x)} ${n(y - 2)}h8l-4 6z` : `M${n(x + 1)} ${n(y - 4)}v8l6-4z`, color])
+    else if (/disc|circle|square/.test(kind)) mark(['dots', [n(x - size * 0.78), n(y + size * 0.04)], n(size * 0.17), color, ...(kind === 'circle' ? [1] : [])] as Op)
     else {
       const items = [...el.parentElement?.children ?? []].filter(each => each.tagName === 'LI'), place = (Number(el.parentElement?.getAttribute('start') ?? 1) || 1) + items.indexOf(el)
       const words = /alpha/.test(kind) ? String.fromCharCode((/upper/.test(kind) ? 64 : 96) + place) : /^".*"$/.test(kind) ? kind.slice(1, -1) : String(place)
@@ -343,7 +346,7 @@ export class Pen {
     else this.put(['set', n(rect.left), n(base), n(rect.width), faceOf(cs), n(size), ink, words])
     for (let each: Element | null = el; each && !svg; each = each.parentElement) {
       const own = getComputedStyle(each)
-      if (/underline/.test(own.textDecorationLine)) { this.put(['line', `M${n(rect.left)} ${n(base + size * 0.13)}h${n(rect.width)}`, hexOf(colorOf(own.textDecorationColor), opacity), Math.max(0.7, n(size * 0.055))]); break }
+      if (/underline/.test(own.textDecorationLine)) { this.beside(rect.left - 1, rect.width + 2, base, size, ['line', `M${n(rect.left)} ${n(base + size * 0.13)}h${n(rect.width)}`, hexOf(colorOf(own.textDecorationColor), opacity), Math.max(0.7, n(size * 0.055))]); break }
       if (!/^inline/.test(own.display)) break
     }
   }
