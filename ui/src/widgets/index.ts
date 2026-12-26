@@ -18,6 +18,7 @@ import { desk } from './desk.js'
 import { map } from './map.js'
 import { posts } from './posts.js'
 import { tapestries } from './tapestry.js'
+import { withThreads } from './thread.js'
 import { frameOf, Parts, SIZES, type Scene, type Size, type Subject } from './scene.js'
 
 export type { Op, Scene, Tap, View } from './scene.js'
@@ -43,6 +44,8 @@ interface FamilyAnswer { records?: BoardRecord[]; reach_ms?: number; waiting?: R
 interface RailAnswer { dismissed?: string[]; pinned?: Record<string, number> }
 
 const REACH_MS = 14 * 86_400_000
+/** What the fleet's workers wrote. */
+const FAMILY = (now: number): string => `/api/v1/board/family?all=true&since_ms=${now - REACH_MS}`
 
 const store: WorldStore = { shapes: new Map(), atlas: null, land: null, towns: null }
 interface Charted { from: unknown; bundle: TerrainBundle; atlas: AtlasLayout; land: Land }
@@ -76,26 +79,26 @@ async function subject(ask: Ask, now: number, read: Read, standing: readonly str
   const hour = localHour(now, zone(ask.zone ?? 'UTC')), night = isNightHour(hour)
   if (ask.view === 'tapestries') return tapestries(read, { now, night, standing, startOfDay: now - hour * 3_600_000 })
   if (ask.view === 'map') {
-    const [terrain, live] = await Promise.all([read('/api/v1/map/terrain'), read(LIVE_FEED)]), { atlas, land, bundle } = world(terrain)
+    const [terrain, live, family] = await Promise.all([read('/api/v1/map/terrain'), read(LIVE_FEED), read(FAMILY(now)) as Promise<FamilyAnswer>]), { atlas, land, bundle } = world(terrain)
     carryStates(atlas, { ...bundle, cities: mergeCompositeSnapshot(bundle.cities, live).cities })
-    return map({ atlas, land }, { now, hour })
+    return withThreads(map({ atlas, land }, { now, hour }), boardCards(buildKanbanResponseFromComposite(parseCompositeFeed(live), { nowMs: now })), family.records ?? [], { now, night })
   }
   const [live, family, rail] = await Promise.all([
     read(LIVE_FEED),
-    read(`/api/v1/board/family?all=true&since_ms=${now - REACH_MS}`) as Promise<FamilyAnswer>,
+    read(FAMILY(now)) as Promise<FamilyAnswer>,
     ask.view === 'posts' ? read('/api/v1/channels/dismissed') as Promise<RailAnswer> : undefined,
   ])
   const board = buildKanbanResponseFromComposite(parseCompositeFeed(live), { nowMs: now }), index = threadIndexFor(board)
   const records = family.records ?? [], byId = new Map(records.map(record => [record.id, record])), waits = settleWaits(Object.entries(family.waiting ?? {}), id => byId.get(id))
-  if (ask.view === 'desk') return desk(index, waits, { now, night })
-  return posts(boardCards(board), index, records, waits, {
+  const cards = boardCards(board), shown = ask.view === 'desk' ? desk(index, waits, { now, night }) : posts(cards, index, records, waits, {
     now, night, reachMs: family.reach_ms ?? REACH_MS, dismissed: rail?.dismissed, pinned: new Map(Object.entries(rail?.pinned ?? {})),
   })
+  return withThreads(shown, cards, records, { now, night })
 }
 
 /**
  * Every size drawn where it opens, `own` where it stands; then each where it
- * stands; and then the places a finger can step to from there, the nearest
+ * stands; and then the places that taps lead to from there, the nearest
  * first and on before back, for as long as they fit. A tap that leads to a
  * place left out asks for it (`Ask.at`).
  */
@@ -119,17 +122,19 @@ function bound(shown: Subject, now: number, own: Size, stands: Partial<Record<Si
     (out.sizes[size] ??= { first: place, views: {} }).views[place] = view
     return true
   }
-  const standing = (size: Size): number => Math.max(0, places.indexOf(stands[size] ?? ''))
+  const standing = (size: Size): string => { const at = stands[size] ?? ''; return places.includes(at) || shown.knows?.(at) ? at : places[0] }
   // An iPad's wide frame is drawn only for an iPad.
   const sizes = SIZES.filter(size => size !== 'extraWide' || size in stands).sort((a, b) => Number(b === own) - Number(a === own))
-  for (const size of sizes) hold(size, places[size === own ? standing(size) : 0])
-  for (const size of sizes) if (hold(size, places[standing(size)])) out.sizes[size]!.first = places[standing(size)]
-  const using = sizes.filter(size => size in stands)
-  for (let away = 1, room = true; room && away < places.length; away++) {
-    for (const way of [away, -away]) for (const size of using) {
-      const place = places[standing(size) + way]
-      if (room && place !== undefined && shown.ahead?.(place) !== false) room = hold(size, place)
-    }
+  for (const size of sizes) hold(size, size === own ? standing(size) : places[0])
+  for (const size of sizes) if (hold(size, standing(size))) out.sizes[size]!.first = standing(size)
+  // From there on, wherever the taps of what is drawn lead, a step at a time and on before back.
+  let reached = sizes.filter(size => size in stands).map(size => [size, standing(size)] as const), room = true
+  const seen = new Set(reached.map(String))
+  while (room && reached.length) {
+    const next = reached.flatMap(([size, place]) => (out.sizes[size]?.views[place]?.taps ?? []).filter(([does]) => does !== 'open').sort(([a], [b]) => Number(a === 'back') - Number(b === 'back')).map(tap => [size, tap[5]] as const))
+      .filter(each => !seen.has(String(each)) && !!seen.add(String(each)) && shown.ahead?.(each[1]) !== false)
+    reached = []
+    for (const [size, place] of next) { if (!(room = hold(size, place))) break; reached.push([size, place]) }
   }
   return out
 }

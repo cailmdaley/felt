@@ -15,19 +15,20 @@ scene({ view, size, at?, zone?, now? }, read): Promise<Scene>
 `scene.ts` is the whole format, plain data:
 
 - **Every size in one answer.** iOS gives a widget 64 KB to remember for all its sizes together, so a scene holds a `Book` for each size of a phone (`sizes`), whichever size asked. An iPad's wide frame is drawn when `Ask.at` names it.
-- **A picture and its taps.** A `View` is what to draw, in order (`draw`), and what lies under a finger (`taps`). iOS gives a widget no scrolling, so the Desk, Posts and the Map are still: each shows what matters most in the room it has, says in its foot what it left out, and is one tap from the page itself.
-- **Every tap leads somewhere.** `open` goes to Rex: to a thread (`<uid>@<origin>`), to a thread's tapestry (`page:<uid>@<origin>`) or to one of Shuttle's own pages (`desk`, `map`, `channels`). A view first lays its threads, and `Sheet.rest` gives every gap between them to its page. iOS keeps 8 points at each edge, and a finger needs 32.
+- **A picture and its taps.** A `View` is what to draw, in order (`draw`), and what lies under a finger (`taps`). iOS gives a widget no scrolling, so the Desk, Posts and the Map each show what matters most in the room they have and say in their foot what they left out.
+- **Every tap leads somewhere.** `on` goes a step further inside the widget and `back` returns: a thread opens there (`thread.ts`), and the map goes closer to a land. `open` goes to Rex: to a thread (`<uid>@<origin>`), to a thread's tapestry (`page:<uid>@<origin>`) or to one of Shuttle's own pages (`desk`, `map`, `channels`). A view first lays its threads, and `Sheet.rest` gives every gap between them to its page. iOS keeps 8 points at each edge, and a finger needs 32.
 - **Parts.** What several views draw alike, such as a post or the land, is a part, kept once in `parts` and drawn with the op `use`, moved and scaled.
-- **Places.** A widget that steps through things, as the tapestries do, names them in `Subject.places`, and the taps `on` and `back` turn to the one beside.
+- **Places.** `on` and `back` name the place they lead to. The first of `Subject.places` is where a widget opens, and one that steps through things, as the tapestries do, lists them all there; `Subject.knows` says which other places it can draw. A thread's place is the one it was opened from, `>`, and `<uid>@<origin>`; a land's is its continent's id.
 - **The Lock Screen.** `lock` says the same in a few words, which iOS sets itself: a count in the circle, a heading over two lines in the rectangle, and one line over the clock.
 
-`scene` holds what it sends to 58,000 bytes. Every size is drawn where it opens; then each where it stands (`Ask.at`, as JSON where a phone shows more than one: `{"large":"…","small":""}`); then the places beside those, nearest first, while they fit. A tap that leads to a place left out asks for it.
+`scene` holds what it sends to 58,000 bytes. Every size is drawn where it opens; then each where it stands (`Ask.at`, as JSON where a phone shows more than one: `{"large":"…","small":""}`); then the places their taps lead to, a step at a time, while they fit. A tap that leads to a place left out asks for it.
 
 | File | Draws | From |
 |---|---|---|
 | `desk.ts` | the folios one under another, what waits first, for as long as there is room | `deskOrder`, `turnOf`, `lastActive` |
 | `posts.ts` | the newest posts across channels, and how many more wait in each | `composeChannels`, `composeStream`, `lineHue`, `ink.ts` |
-| `map.ts` | the world, one picture for every size, and a key of its threads | `buildWorld`, `carryStates`, `nowView`, `SIGNS`, `roseParts` |
+| `map.ts` | the world, one picture for every size, or one land from close to, over a key of its threads | `buildWorld`, `carryStates`, `nowView`, `SIGNS`, `roseParts` |
+| `thread.ts` | a thread opened from the Desk, Posts or the Map: what it asks and the last it wrote, under a head that leads back and on to Rex | `turnOf`, the family feed |
 | `tapestry.ts` | the first screen of the page that changed last, over a foot that names its thread and steps to the next most recent | the feeds' `report_path`, `GET /file-info`, `GET /drawing` |
 | `pigments.ts` | nothing: it reads the board's and the map's colors out of `palette.css` and `map.css` | |
 | `cells.ts` | nothing: it packs a picture into a palette and a letter a cell, and traces the coast | |

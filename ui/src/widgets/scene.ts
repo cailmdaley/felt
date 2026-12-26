@@ -41,8 +41,8 @@ export type Op =
 /**
  * What lies under a finger in a frame. `open` goes to Rex: to a thread
  * (`<uid>@<origin>`), to a thread's tapestry (`page:<uid>@<origin>`), or to one
- * of Shuttle's own pages (`desk`, `map`, `channels`). `on` and `back` turn to
- * another place of the widget.
+ * of Shuttle's own pages (`desk`, `map`, `channels`). `on` goes to another
+ * place of the widget, the next or one further in, and `back` returns.
  */
 export type Tap = [does: 'open' | 'on' | 'back', x: number, y: number, w: number, h: number, where: string]
 
@@ -124,13 +124,15 @@ export class Parts {
 /** What Shuttle has to show in a widget, whatever the size. */
 export interface Subject {
   lock: Lock
-  /** Where the widget can stand, in the order a finger steps through them; it opens on the first. A still picture has one place. */
+  /** Where the widget can stand, in the order a finger steps through them; it opens on the first. */
   places: string[]
+  /** Whether it can stand at a place that only a tap leads to, such as a thread. */
+  knows?(place: string): boolean
   /** Whether a place can be drawn before a finger asks for it; every one can where this is absent. */
   ahead?(place: string): boolean
   view(parts: Parts, frame: Frame, place: string): View
 }
-/** The one place of a still picture. */
+/** The one place of a picture that has no next. */
 export const STILL = ['']
 
 /** Things being drawn, and what lies under a finger. */

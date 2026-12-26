@@ -56,7 +56,7 @@ const words = (s: Scene, view: View): string[] => painted(s, view).flatMap(op =>
 const PAGES = ['desk', 'map', 'channels']
 const VIEWS = ['desk', 'posts', 'map', 'tapestries'] as const
 /** The threads a view leads to, top to bottom. */
-const threads = (view: View): string[] => view.taps.filter(tap => tap[0] === 'open' && !PAGES.includes(tap[5])).sort((a, b) => a[2] - b[2]).map(tap => tap[5])
+const threads = (view: View): string[] => view.taps.filter(tap => tap[0] === 'open' ? !PAGES.includes(tap[5]) : tap[5].includes('>')).sort((a, b) => a[2] - b[2]).map(tap => tap[5].split('>').pop()!)
 const shown = (s: Scene, size: Size): View => s.sizes[size]!.views[s.sizes[size]!.first]
 const at = (id: string): string => `${id}@${WORKSPACE_HOST}`
 
@@ -168,7 +168,7 @@ describe('the latest tapestries', () => {
       if (path.startsWith('/api/v1/drawing') && about(path) === rows[1].report_path) throw new Error('No drawing')
       return read(path)
     }
-    expect(Object.keys((await drawn({ view: 'tapestries', size: 'large' }, NOW, patchy)).sizes.large!.views)).toEqual([0, 2, 3].map(place))
+    expect(Object.keys((await drawn({ view: 'tapestries', size: 'large' }, NOW, patchy)).sizes.large!.views)).not.toContain(place(1))
     const s = await drawn({ view: 'tapestries', size: 'large', at: place(1) }, NOW, patchy)
     expect(words(s, shown(s, 'large'))).toContain(rows[1].fiber.name)
   })
@@ -195,6 +195,37 @@ describe('the latest tapestries', () => {
     const [medium, large, whole] = await Promise.all((['medium', 'large', 'extraLarge'] as const).map(size => from(slide, size)))
     for (const start of [medium, large]) { expect(start).toBeGreaterThan(80); expect(start).toBeLessThan(160) }
     expect(whole).toBe(0)
+  })
+})
+
+describe('a step further in', () => {
+  it.each([['desk', 'The second-moment PSF leaves'], ['posts', 'The selection bias is 0.3%']] as const)('opens a thread in the widget, with what it wrote, a way back and a way on to Rex: %s', async (about, says) => {
+    const { read } = daemon(NOW), s = await drawn({ view: about, size: 'large' }, NOW, read), to = shown(s, 'large').taps.filter(tap => tap[5].includes('>')).map(tap => tap[5])
+    const opened = await Promise.all(to.map(async at => { const inside = await drawn({ view: about, size: 'large', at }, NOW, read); return [inside, shown(inside, 'large')] as const }))
+    expect(opened.some(([inside, view]) => words(inside, view).some(text => text.startsWith(says)))).toBe(true)
+    opened.forEach(([inside, view], i) => {
+      expect(view.taps.find(tap => tap[0] === 'back')?.[5]).toBe('')
+      expect(new Set(view.taps.filter(tap => tap[0] === 'open').map(tap => tap[5]))).toEqual(new Set([to[i].split('>')[1]]))
+      expect(inside.sizes.large!.views['']).toBeDefined()
+    })
+    // The first answer holds the first threads already, so that a tap shows one at once.
+    expect(Object.keys(s.sizes.large!.views)).toContain(to[0])
+  })
+  it('goes closer to every land of the map, to its threads, and back', async () => {
+    const { read } = daemon(NOW), at = async (place: string, size: Size = 'extraLarge'): Promise<[Scene, View]> => { const s = await drawn({ view: 'map', size, at: place }, NOW, read); return [s, shown(s, size)] }
+    const [, whole] = await at(''), lands = [...new Set(whole.taps.filter(tap => tap[0] === 'on' && !tap[5].includes('>')).map(tap => tap[5]))]
+    expect(lands.sort()).toEqual(mapTerrainFixture().continents.map(land => land.id).sort())
+    for (const land of lands) for (const size of ['medium', 'large', 'extraLarge'] as const) {
+      const [s, view] = await at(land, size)
+      expect(bytes(s)).toBeLessThanOrEqual(ROOM)
+      expect(view.taps.find(tap => tap[0] === 'back')?.[5]).toBe('')
+    }
+    // The map's threads and the Desk's are two fixtures: a thread that the board does not know still opens in Rex.
+    expect((await Promise.all(lands.map(land => at(land)))).flatMap(([, view]) => threads(view)).length).toBeGreaterThan(2)
+  })
+  it('is back at its first place where the thread it stood on is gone', async () => {
+    const s = await drawn({ view: 'desk', size: 'large', at: '>nobody@nowhere' })
+    expect(s.sizes.large!.first).toBe('')
   })
 })
 
@@ -233,7 +264,7 @@ describe('every scene', () => {
         view.taps.forEach((a, i) => view.taps.slice(i + 1).forEach(b => expect(crosses(a, b), `${size} ${name}: ${a} and ${b} share no ground`).toBe(false)))
         // Nearly everywhere a finger lands leads somewhere, and what leads to no thread leads to the widget's own page.
         expect(view.taps.reduce((sum, [, , , wide, high]) => sum + wide * high, 0) / ((w - 16) * (h - 16)), `${size} ${name} answers a finger`).toBeGreaterThan(0.87)
-        expect(view.taps.map(tap => tap[5])).toContain({ desk: 'desk', posts: 'channels', map: 'map', tapestries: `page:${name}` }[about])
+        expect(view.taps.filter(tap => tap[0] === 'open').map(tap => tap[5])).toContain(name.includes('>') ? name.split('>')[1] : { desk: 'desk', posts: 'channels', map: 'map', tapestries: `page:${name}` }[about])
       }
     }
     expect(Object.keys(s.parts).filter(part => !used.has(part))).toEqual([])
