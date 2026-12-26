@@ -4,7 +4,6 @@
 // deployed board, Channels and Fleet Map would.
 import { LIVE_FEED } from '../board/archive.js'
 import { settleWaits, type BoardRecord, type Wait } from '../board/boardFeed.js'
-import { bygone } from '../board/channels.js'
 import { parseCompositeFeed } from '../board/KanbanComposite.js'
 import { buildKanbanResponseFromComposite } from '../board/KanbanReadModel.js'
 import { boardCards, threadIndexFor } from '../board/threads.js'
@@ -18,7 +17,7 @@ import { localHour, zone } from '../sdk/civilDay.js'
 import { desk } from './desk.js'
 import { map } from './map.js'
 import { posts } from './posts.js'
-import { frameOf, Parts, SIZES, type Leaves, type Scene, type Size, type Subject } from './scene.js'
+import { frameOf, Parts, SIZES, type Scene, type Size, type Subject } from './scene.js'
 
 export type { Op, Scene, Tap, View } from './scene.js'
 
@@ -27,8 +26,8 @@ export interface Ask {
   /** The size that asks, as iOS names it; one with no picture of its own counts as the smallest. */
   size?: string
   /**
-   * Where the widget stands: a place a tap named (`Tap.to`). A phone that shows
-   * more than one size says where each stands, as JSON: `{"large":"waiting#1","small":""}`.
+   * Where the widget stands: a place that a tap of the last scene named. A phone that shows
+   * more than one size says where each stands, as JSON: `{"large":"…","small":""}`.
    */
   at?: string
   /** The phone's time zone, an IANA name. */
@@ -40,7 +39,7 @@ export interface Ask {
 export type Read = (path: string) => Promise<unknown>
 
 interface FamilyAnswer { records?: BoardRecord[]; reach_ms?: number; waiting?: Record<string, Wait> }
-interface RailAnswer { dismissed?: string[]; pinned?: Record<string, number>; order?: { keys: string[] } | null }
+interface RailAnswer { dismissed?: string[]; pinned?: Record<string, number> }
 
 const REACH_MS = 14 * 86_400_000
 
@@ -88,44 +87,47 @@ async function subject(ask: Ask, now: number, read: Read): Promise<Subject> {
   const records = family.records ?? [], byId = new Map(records.map(record => [record.id, record])), waits = settleWaits(Object.entries(family.waiting ?? {}), id => byId.get(id))
   if (ask.view === 'desk') return desk(index, waits, { now, night })
   return posts(boardCards(board), index, records, waits, {
-    now, night, reachMs: family.reach_ms ?? REACH_MS, dismissed: rail?.dismissed, pinned: new Map(Object.entries(rail?.pinned ?? {})), order: rail?.order?.keys.filter(key => !bygone(key)),
+    now, night, reachMs: family.reach_ms ?? REACH_MS, dismissed: rail?.dismissed, pinned: new Map(Object.entries(rail?.pinned ?? {})),
   })
 }
 
 /**
- * `own` opened where it stands and every other size at home, then where those
- * stand, and then the places near for as long as they fit. A tap that leads to
- * a place left out asks for it (`Ask.at`).
+ * Every size drawn where it opens, `own` where it stands; then each where it
+ * stands; and then the places a finger can step to from there, the nearest
+ * first and on before back, for as long as they fit. A tap that leads to a
+ * place left out asks for it (`Ask.at`).
  */
 function bound(shown: Subject, now: number, own: Size, stands: Partial<Record<Size, string>>): Scene {
-  const parts = new Parts(), out: Scene = { v: 2, at: now, lock: shown.lock, sizes: {}, parts: {} }
+  const parts = new Parts(), out: Scene = { v: 3, at: now, lock: shown.lock, sizes: {}, parts: {} }, { places } = shown
   let weight = bytes(out)
   /** Adds a view with the parts it is the first to draw, if there is room. */
-  const hold = (size: Size, leaves: Leaves, name: string): boolean => {
-    const view = leaves.view(name), fresh = new Map<string, unknown>(), queue = [view.under, ...(view.roll?.pages ?? []), ...used(view.over)]
+  const hold = (size: Size, place: string): boolean => {
+    if (out.sizes[size]?.views[place]) return true
+    const view = shown.view(parts, frameOf(size), place), fresh = new Map<string, unknown>(), queue = used([...view.draw, ...view.fresh])
     while (queue.length) {
       const part = queue.pop()!, ops = parts.drawn.get(part)
-      if (!part || !ops || part in out.parts || fresh.has(part)) continue
+      if (!ops || part in out.parts || fresh.has(part)) continue
       fresh.set(part, ops)
       queue.push(...used(ops))
     }
-    const more = bytes({ [name]: view }) + bytes(Object.fromEntries(fresh)) + 40
+    const more = bytes({ [place]: view }) + bytes(Object.fromEntries(fresh)) + 40
     if (weight + more > WEIGHT) return false
     weight += more
     Object.assign(out.parts, Object.fromEntries(fresh));
-    (out.sizes[size] ??= { first: name, views: {} }).views[name] = view
+    (out.sizes[size] ??= { first: place, views: {} }).views[place] = view
     return true
   }
+  const standing = (size: Size): number => Math.max(0, places.indexOf(stands[size] ?? ''))
   // An iPad's wide frame is drawn only for an iPad.
-  const books = SIZES.filter(size => size !== 'extraWide' || size in stands).sort((a, b) => Number(b === own) - Number(a === own)).map(size => ({ size, leaves: shown.leaves(parts, frameOf(size), stands[size] ?? '') }))
-  for (const { size, leaves } of books) hold(size, leaves, size === own ? leaves.first : leaves.home)
-  for (const { size, leaves } of books) {
-    const book = out.sizes[size]
-    if (book && (book.views[leaves.first] || hold(size, leaves, leaves.first))) book.first = leaves.first
-  }
-  const near = books.filter(({ size }) => size in stands)
-  for (let i = 0, room = true; room && near.some(({ leaves }) => i < leaves.near.length); i++) {
-    for (const { size, leaves } of near) if (room && i < leaves.near.length && !out.sizes[size]?.views[leaves.near[i]]) room = hold(size, leaves, leaves.near[i])
+  const sizes = SIZES.filter(size => size !== 'extraWide' || size in stands).sort((a, b) => Number(b === own) - Number(a === own))
+  for (const size of sizes) hold(size, places[size === own ? standing(size) : 0])
+  for (const size of sizes) if (hold(size, places[standing(size)])) out.sizes[size]!.first = places[standing(size)]
+  const using = sizes.filter(size => size in stands)
+  for (let away = 1, room = true; room && away < places.length; away++) {
+    for (const way of [away, -away]) for (const size of using) {
+      const place = places[standing(size) + way]
+      if (room && place !== undefined) room = hold(size, place)
+    }
   }
   return out
 }

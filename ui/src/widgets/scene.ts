@@ -34,36 +34,21 @@ export type Op =
   /** One of {@link Scene.parts}, moved to (x, y) and scaled by k. */
   | ['use', x: number, y: number, k: number, part: string]
 
-/** What lies under a finger in a frame: `to` shows another view of it, `open` goes to a place in Rex. */
-export type Tap = [does: 'to' | 'open', x: number, y: number, w: number, h: number, where: string]
-
 /**
- * A list longer than its window. The page on show fills the window from the
- * top, and the pages before and after it lie right above and below, out of
- * sight but for the rows that show at its foot: so turning a page moves the
- * list by `step`, as a finger would scroll it.
+ * What lies under a finger in a frame. `open` goes to Rex, to a thread
+ * (`<uid>@<origin>`) or to one of Shuttle's own pages (`desk`, `map`,
+ * `channels`); `on` and `back` turn to another place of the widget.
  */
-export interface Roll {
-  x: number; y: number; w: number; h: number
-  /** How high a page is, and how much of the next one shows under it. */
-  step: number
-  peek: number
-  /** Which page is on show, from 0. */
-  at: number
-  /** The parts that hold the page before, the page on show and the page after; empty where there is none. */
-  pages: [before: string, here: string, after: string]
-}
+export type Tap = [does: 'open' | 'on' | 'back', x: number, y: number, w: number, h: number, where: string]
 
 export interface View {
   /** The color at the frame's edges. */
   ground: string
-  /** The part under everything, which stands still while the list rolls. */
-  under: string
-  roll?: Roll | undefined
-  /** Drawn last, and as still. */
-  over: Op[]
-  /** Where the words that give an old picture's age stand, their ink, and the plate under them: its color, and how wide it is at least. */
-  asOf: [x: number, y: number, align: Align, ink: string, plate: string, wide: number]
+  draw: Op[]
+  /** What stands where an old picture gives its age, drawn for as long as the picture is fresh. */
+  fresh: Op[]
+  /** What stands there once it is old. The phone puts the age ("As of 9:58") into the `text` that has no words. */
+  old: Op[]
   taps: Tap[]
 }
 
@@ -86,7 +71,7 @@ export interface Lock {
 }
 
 export interface Scene {
-  v: 2
+  v: 3
   /** When it was drawn, epoch ms. */
   at: number
   lock: Lock
@@ -131,21 +116,15 @@ export class Parts {
   }
 }
 
-/** What Shuttle has to show in a view, whatever the size. */
+/** What Shuttle has to show in a widget, whatever the size. */
 export interface Subject {
   lock: Lock
-  /** The view in one frame, for a widget that stands at `at`. */
-  leaves(parts: Parts, frame: Frame, at: string): Leaves
+  /** Where the widget can stand, in the order a finger steps through them; it opens on the first. A still picture has one place. */
+  places: string[]
+  view(parts: Parts, frame: Frame, place: string): View
 }
-/** One size of a view, drawn a place at a time. */
-export interface Leaves {
-  /** The place to open on: `at` where there is such a place, else home. */
-  first: string
-  home: string
-  /** The places a next tap is likely to want, the likeliest first. */
-  near: string[]
-  view(name: string): View
-}
+/** The one place of a still picture. */
+export const STILL = ['']
 
 /** Things being drawn, and what lies under a finger. */
 export class Sheet {
@@ -163,100 +142,45 @@ export class Sheet {
   text(x: number, y: number, w: number, face: Face, size: number, color: string, words: string, o: { lines?: number; lead?: number; align?: Align; halo?: string } = {}): this {
     return words ? this.put(['text', n(x), n(y), n(w), o.lines ?? 1, face, size, o.lead ?? Math.round(size * 1.28), color, words, o.align, o.halo]) : this
   }
+  /** This sheet as a view on `ground`. What is `fresh` gives way to the picture's age at (x, y), on `under` where the picture is too bright for words. */
+  view(ground: string, taps: Tap[], [x, y, w, color, align]: [x: number, y: number, w: number, color: string, align: Align], fresh: Op[] = [], under: Op[] = []): View {
+    return { ground, draw: this.draw, fresh, old: [...under, ['text', n(x), n(y), n(w), 1, 'book 600', 13, 16, color, '', align]], taps }
+  }
+  /** The sign, its point at (x, y), that a tap leads on to more. */
+  onward(x: number, y: number, color: string): this { return this.put(['line', `M${n(x - 5)} ${n(y - 5.5)}l5.5 5.5l-5.5 5.5`, color, 1.8]) }
   caps(x: number, y: number, w: number, face: Face, size: number, color: string, words: string, align: Align = 0, halo?: string): this {
     return this.put(['caps', n(x), n(y), n(w), face, size, color, words, align, halo])
   }
-  tap(x: number, y: number, w: number, h: number, { to, open }: { to?: string | undefined; open?: string | undefined }): this {
-    const where = to ?? open
-    if (where !== undefined) this.taps.push([to === undefined ? 'open' : 'to', n(x), n(y), n(w), n(h), where])
+  tap(x: number, y: number, w: number, h: number, does: Tap[0], where: string): this { this.taps.push([does, n(x), n(y), n(w), n(h), where]); return this }
+  /** Lets what is left of the frame open `where`, in every gap between the places that lead elsewhere that a finger can hit. */
+  rest({ w, h }: Frame, where: string): this {
+    const cuts = [...new Set([EDGE, h - EDGE, ...this.taps.flatMap(([, , y, , high]) => [y, n(y + high)])])].filter(y => y >= EDGE && y <= h - EDGE).sort((a, b) => a - b)
+    const gaps: Box[] = []
+    let above: Box[] = []
+    cuts.slice(1).forEach((end, i) => {
+      const y = cuts[i], beside = this.taps.filter(([, , top, , high]) => top < end && y < n(top + high)).sort((a, b) => a[1] - b[1]), here: Box[] = []
+      let x = EDGE
+      for (const [left, right] of [...beside.map(([, left, , wide]) => [left, n(left + wide)]), [w - EDGE, w]]) {
+        if (left > x) {
+          // A gap under one just as wide goes on with it.
+          const gap = above.find(each => each.x === x && n(each.x + each.w) === left)
+          if (gap) gap.h = n(end - gap.y)
+          else gaps.push({ x, y, w: n(left - x), h: n(end - y) })
+          here.push(gap ?? gaps[gaps.length - 1])
+        }
+        x = Math.max(x, right)
+      }
+      above = here
+    })
+    for (const gap of gaps) if (gap.w >= LEAST && gap.h >= LEAST) this.tap(gap.x, gap.y, gap.w, gap.h, 'open', where)
     return this
   }
 }
 
 export interface Box { x: number; y: number; w: number; h: number }
-
-/** A place in a list: the list's name and the page. */
-export const place = (list: string, page: number): string => `${list}#${page}`
-export function placed(name: string): { list: string; page: number } {
-  const cut = name.lastIndexOf('#')
-  return { list: cut < 0 ? name : name.slice(0, cut), page: cut < 0 ? 0 : Number(name.slice(cut + 1)) || 0 }
-}
-
-/** The places of `lists`, each with its last page, nearest to `here` first: on before back, and another list's top before what lies two pages off. */
-export function nearest(lists: ReadonlyArray<readonly [list: string, last: number]>, here: string): string[] {
-  const at = placed(here), far = (list: string, page: number): number => list === at.list ? Math.abs(page - at.page) - (page > at.page ? 0.1 : 0) : page + 1.5
-  return lists.flatMap(([list, last]) => Array.from({ length: last + 1 }, (_, page) => ({ name: place(list, page), far: far(list, page) })))
-    .filter(each => each.name !== here).sort((a, b) => a.far - b.far).map(each => each.name)
-}
-
-/** How a list lies in its window. */
-export interface Rows {
-  window: Box
-  /** How high a row is, and how many of them a turn passes over. */
-  high: number
-  fits: number
-  /** Where a finger turns back and on. */
-  back: Box
-  on: Box
-  /** The window's foot, where the first `peek` points of the page to come show: all of it turns on, but for `back`. */
-  foot?: Box
-  peek?: number
-}
-/** A finger's height; the space between two places for one; and the height of a foot, which ends clear of its window's end. */
-export const FINGER = 44, GAP = 4, FOOT = 54
-/** A list turned at its foot: as many whole rows as stand above that, none lower than `least`. */
-export function footed(window: Box, least: number, peek = FOOT - 12): Rows {
-  const room = window.h - FOOT, fits = Math.max(1, Math.floor(room / least)), y = window.y + room, right = window.x + window.w - 8
-  return { window, fits, high: room / fits, back: { x: right - 100 - GAP, y, w: 50, h: FINGER }, on: { x: right - 50, y, w: 50, h: FINGER }, foot: { x: window.x + 8, y, w: window.w - 16, h: FINGER }, peek }
-}
-export const lastPage = (count: number, { fits }: Rows): number => Math.max(0, Math.ceil(count / fits) - 1)
-
-export interface List {
-  rows: Rows
-  /** Its name in a place, and the page on show. */
-  name: string
-  page: number
-  count: number
-  /** The part that draws a row, its top left at (0, 0). */
-  row: (i: number) => string
-  /** The part that stands under the last row, where the page has room for one: a phone draws no more of a page than a turn passes over. */
-  after?: string | undefined
-  /** Where a finger on a row leads. */
-  tap: (i: number, box: Box) => void
-  /** The marks' ink, and the ground the rows to come fade into. */
-  ink: string
-  ground: (alpha: number) => string
-}
-/** What of `list` rolls; and on `over`, the marks that turn it and what lies under a finger. */
-export function rolled(parts: Parts, over: Sheet, size: Size, list: List): Roll {
-  const { rows: { window, high, fits, back, on, foot }, name, page, count, ink } = list, last = lastPage(count, list.rows)
-  const rowsOf = (at: number): number => Math.min(fits, count - at * fits)
-  const held = (at: number): string => at < 0 || at > last ? '' : parts.of(`page:${size}:${place(name, at)}`, () => [
-    ...Array.from({ length: rowsOf(at) }, (_, i) => list.row(at * fits + i)), ...(at === last && list.after ? [list.after] : []),
-  ].map((part, i): Op => ['use', 0, n(i * high), 1, part]))
-  // At a foot the marks stand low, under the first line of the rows to come.
-  const mark = ({ x, y, w, h }: Box, way: 1 | -1): void => { over.put(['line', `M${n(x + w / 2 - 7)} ${n(y + h / 2 + (foot ? 9 : 0) - 3.5 * way)}l7 ${7 * way}l7 ${-7 * way}`, ink, 2.2]) }
-  const lead = ({ x, y, w, h }: Box, to: number): void => { over.tap(x, y, w, h, { to: place(name, to) }) }
-  for (let i = 0; i < rowsOf(page); i++) {
-    // iOS keeps the frame's last 8 points for itself.
-    const y = window.y + i * high, top = Math.max(8, y + 1), end = Math.min(FRAMES[size].h - 8, y + high - 1)
-    list.tap(page * fits + i, { x: window.x, y: top, w: window.w, h: end - top })
-  }
-  if (foot && page < last) {
-    // Of the rows to come the first line stands clear, and the rest fades out downwards, and to the side where the marks
-    // stand on it. Beside a picture that fades into the list, only past that.
-    const end = window.y + window.h, side = (page ? back : on).x - 14, start = window.x ? window.x + 26 : -12
-    over.fade(start, foot.y + 26, window.x + window.w + 12 - start, end - foot.y - 26, list.ground(0), list.ground(1)).fade(side, foot.y + 22, 34, end - foot.y - 22, list.ground(0), list.ground(0.94), 1).rect(side + 34, foot.y + 22, window.x + window.w + 12 - side - 34, end - foot.y - 22, list.ground(0.94))
-  }
-  if (page > 0) { mark(back, -1); lead(back, page - 1) }
-  if (page < last) {
-    mark(on, 1)
-    if (!foot) lead(on, page + 1)
-    else if (page) { lead(on, page + 1); lead({ ...foot, w: back.x - GAP - foot.x }, page + 1) }
-    else lead(foot, page + 1)
-  }
-  return { x: n(window.x), y: n(window.y), w: n(window.w), h: n(window.h), step: n(high * fits), peek: list.rows.peek ?? 0, at: page, pages: [held(page - 1), held(page), held(page + 1)] }
-}
+/** What iOS keeps of a frame at each edge, and the least a finger can hit. */
+export const EDGE = 8
+const LEAST = 32
 
 export const plate = (x: number, y: number, w: number, h: number, r: number): string =>
   `M${n(x + r)} ${n(y)}h${n(w - 2 * r)}a${r} ${r} 0 0 1 ${r} ${r}v${n(h - 2 * r)}a${r} ${r} 0 0 1 ${-r} ${r}h${n(2 * r - w)}a${r} ${r} 0 0 1 ${-r} ${-r}v${n(2 * r - h)}a${r} ${r} 0 0 1 ${r} ${-r}z`
