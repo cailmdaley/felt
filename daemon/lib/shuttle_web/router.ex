@@ -107,6 +107,8 @@ defmodule ShuttleWeb.Router do
     post("/project-dir/resolve", ProjectDirController, :resolve)
     post("/felt-edit", FeltEditController, :create)
     post("/felt-nest", FeltNestController, :create)
+    # Unified fiber + transcript search (`shuttle find`), stable Core route.
+    get("/find", FindController, :show)
     # Body search across the record, for the board's Find bar. The board
     # matches names and ids client-side off the feed it already holds; only the
     # BODY of every constitution needs the daemon, which is what this shells

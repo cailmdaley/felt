@@ -123,11 +123,12 @@ type FindResult struct {
 }
 
 type findBlock struct {
-	shown     []*felt.Felt
-	collapsed map[string]int
-	bodyHits  map[string]*bodyHit
-	store     string // the .felt directory its ids are relative to
-	name      string // the store's configured name, for a block reached by it
+	shown      []*felt.Felt
+	collapsed  map[string]int
+	bodyHits   map[string]*bodyHit
+	matchLines map[string]string
+	store      string // the .felt directory its ids are relative to
+	name       string // the store's configured name, for a block reached by it
 }
 
 // id spells a hit's id as an argument from where the search ran.
@@ -221,6 +222,14 @@ func findIn(storage *felt.Storage, name string, search lsSearch, seen map[string
 	if err != nil {
 		return block, err
 	}
+	if jsonMode && len(block.bodyHits) > 0 {
+		block.matchLines = make(map[string]string, len(block.bodyHits))
+		for id, bh := range block.bodyHits {
+			if line := bh.line(); line != "" {
+				block.matchLines[id] = line
+			}
+		}
+	}
 	if jsonMode && includeBody && !bodiesLoaded {
 		if block.shown, err = hydrateBodies(storage, block.shown); err != nil {
 			return block, err
@@ -245,7 +254,12 @@ func (r *FindResult) Hits() []FindHit {
 			shown = limitOuter(shown, r.limit, r.limitExplicit)
 		}
 		for _, f := range shown {
-			hits = append(hits, FindHit{Felt: f, Store: block.store, StoreName: block.name})
+			hits = append(hits, FindHit{
+				Felt:      f,
+				Store:     block.store,
+				StoreName: block.name,
+				MatchLine: block.matchLines[f.ID],
+			})
 		}
 	}
 	return hits
@@ -297,6 +311,7 @@ type FindHit struct {
 	*felt.Felt
 	Store     string
 	StoreName string
+	MatchLine string
 }
 
 // MarshalJSON splices the store into the fiber's own JSON. Felt marshals itself
@@ -318,6 +333,11 @@ func (h FindHit) MarshalJSON() ([]byte, error) {
 	fields["store"] = store
 	if h.StoreName != "" {
 		if fields["store_name"], err = json.Marshal(h.StoreName); err != nil {
+			return nil, err
+		}
+	}
+	if h.MatchLine != "" {
+		if fields["match_line"], err = json.Marshal(h.MatchLine); err != nil {
 			return nil, err
 		}
 	}

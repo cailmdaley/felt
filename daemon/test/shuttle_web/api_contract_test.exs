@@ -19,7 +19,7 @@ defmodule ShuttleWeb.ApiContractTest do
       assert is_binary(operation["description"])
     end
 
-    for path <- ~w(/version /fleet /peers /fibers/composite /fibers/{id} /sent-files /file) do
+    for path <- ~w(/version /fleet /peers /fibers/composite /fibers/{id} /find /sent-files /file) do
       assert document()["paths"][path]["get"]
     end
 

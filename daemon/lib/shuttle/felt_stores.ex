@@ -135,6 +135,26 @@ defmodule Shuttle.FeltStores do
   @spec configured_stores() :: store_list()
   def configured_stores, do: tolerant_expansion(:infinity)
 
+  @doc """
+  Configured stores that are not mounted as symlinked substores inside another
+  configured store. `shuttle find` already traverses mounted substores, so
+  searching these roots covers every store without walking the enclosing store
+  multiple times.
+  """
+  @spec top_level_stores() :: store_list()
+  def top_level_stores do
+    case configured_stores() do
+      [] ->
+        []
+
+      expanded ->
+        case :persistent_term.get(Shuttle.Env.scope_key({__MODULE__, :top_level_stores}), :none) do
+          top when is_list(top) -> top
+          :none -> expanded
+        end
+    end
+  end
+
   @doc "Expanded stores, retaining the last good list or reporting a cold registry failure."
   @spec read_configured_stores() :: {:ok, store_list()} | {:error, :unavailable}
   def read_configured_stores, do: cached_expansion(:infinity)
@@ -183,7 +203,7 @@ defmodule Shuttle.FeltStores do
         base = Enum.uniq(starting ++ notes_only)
         fallback = if warm?, do: elem(cached, 1), else: base
 
-        {expanded, excluded, failures} =
+        {expanded, top_level, excluded, failures} =
           expand_with_symlinked_substores(base, marks(lists), fallback)
 
         publish_excluded(excluded)
@@ -195,6 +215,11 @@ defmodule Shuttle.FeltStores do
         :persistent_term.put(
           Shuttle.Env.scope_key(@expanded_cache_key),
           {lists, expanded, System.monotonic_time(:millisecond)}
+        )
+
+        :persistent_term.put(
+          Shuttle.Env.scope_key({__MODULE__, :top_level_stores}),
+          top_level
         )
 
         {:ok, expanded}
@@ -691,7 +716,15 @@ defmodule Shuttle.FeltStores do
         |> Enum.sort_by(&felt_symlink?/1)
         |> Enum.uniq_by(&store_felt_realpath/1)
 
-      {expanded, excluded ++ late_excluded, failures}
+      mounted_realpaths = MapSet.new(discovered, &store_felt_realpath/1)
+
+      top_level =
+        case Enum.reject(expanded, &MapSet.member?(mounted_realpaths, store_felt_realpath(&1))) do
+          [] -> expanded
+          roots -> roots
+        end
+
+      {expanded, top_level, excluded ++ late_excluded, failures}
     end)
   end
 

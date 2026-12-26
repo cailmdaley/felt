@@ -100,6 +100,9 @@ func TestFindSearchesBodiesByDefault(t *testing.T) {
 	if len(rows) != 1 || rows[0]["body"] != nil && rows[0]["body"] != "" {
 		t.Fatalf("default find JSON should omit body content: %#v", rows)
 	}
+	if rows[0]["match_line"] != "Kinematic histories align here." {
+		t.Fatalf("default find JSON should include match_line for body-dependent hits: %#v", rows)
+	}
 
 	jsonWithBody, err := runCommand(t, subProj, "find", "--json", "--body", "kinematic align")
 	if err != nil {

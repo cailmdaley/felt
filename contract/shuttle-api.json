@@ -1885,6 +1885,190 @@
         }
       }
     },
+    "/find": {
+      "get": {
+        "summary": "Search fibers and session transcripts together.",
+        "description": "The HTTP counterpart of `shuttle find`: searches fibers (bodies included, across configured stores) and session transcripts (across the host's configured search backend, local or fleet-wide). Returns compact fiber hits (id, origin, name, outcome, match_line) and transcript hits (host, session, address, harness, timestamp, fibers, line, matches, snippet). A partial failure in one half is reported in errors while the other half still returns.",
+        "tags": [
+          "core"
+        ],
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": true,
+            "description": "Search words (space-separated AND; uppercase OR for alternatives in transcripts).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "scope",
+            "in": "query",
+            "required": false,
+            "description": "Which half to search: all (default), fibers, or transcripts.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "all",
+                "fibers",
+                "transcripts"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Maximum hits returned per half (1 to 100, default 15).",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "description": "Sessions only: limit transcript matches to messages since a duration (e.g. 30d) or date.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "host",
+            "in": "query",
+            "required": false,
+            "description": "Sessions only: filter transcripts to one or more hosts (repeatable).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "fiber",
+            "in": "query",
+            "required": false,
+            "description": "Sessions only: filter transcripts to sessions linked to one fiber.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": false,
+            "description": "Sessions only: filter transcripts by project path prefix.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "harness",
+            "in": "query",
+            "required": false,
+            "description": "Sessions only: filter transcripts by harness (claude, codex, pi, antigravity).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "backend",
+            "in": "query",
+            "required": false,
+            "description": "Sessions only: override the configured transcript search backend.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "tag",
+            "in": "query",
+            "required": false,
+            "description": "Fibers only: filter fibers by tag (repeatable, AND).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "description": "Fibers only: filter fibers by status (open, active, closed, all).",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "open",
+                "active",
+                "closed",
+                "all"
+              ]
+            }
+          },
+          {
+            "name": "no_body",
+            "in": "query",
+            "required": false,
+            "description": "Fibers only: search names and metadata only when true.",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Matching fibers and session transcripts, capped at limit per half.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FindResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "q is missing or a filter parameter is invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "shuttle find failed or returned unexpected output.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Boot is incomplete or held; no action is attempted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BootUnavailable"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "shuttle find timed out.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/sent-files": {
       "get": {
         "summary": "Read a fiber’s sent-artifact trail.",
@@ -3618,6 +3802,162 @@
           "basename",
           "timestamp",
           "sessionId"
+        ]
+      },
+      "FindFiberHit": {
+        "type": "object",
+        "description": "One matching fiber from GET /find.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The fiber's canonical path (prefixed with store_name: for a named store)."
+          },
+          "uid": {
+            "type": "string"
+          },
+          "origin": {
+            "type": "string",
+            "description": "Owning host (shuttle.host when set, else this daemon's host)."
+          },
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "match_line": {
+            "type": "string",
+            "description": "The clipped body line that matched, present on body-dependent hits."
+          },
+          "modified_at": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "id",
+          "origin",
+          "name"
+        ]
+      },
+      "FindTranscriptFiber": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ]
+      },
+      "FindTranscriptHit": {
+        "type": "object",
+        "description": "One matching session transcript from GET /find.",
+        "properties": {
+          "host": {
+            "type": "string"
+          },
+          "session": {
+            "type": "string"
+          },
+          "address": {
+            "type": "string",
+            "description": "The address `shuttle show` opens this hit at."
+          },
+          "harness": {
+            "type": "string"
+          },
+          "timestamp": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "fibers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FindTranscriptFiber"
+            }
+          },
+          "line": {
+            "type": "integer"
+          },
+          "matches": {
+            "type": "integer"
+          },
+          "snippet": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "host",
+          "session",
+          "address",
+          "harness",
+          "line",
+          "matches",
+          "snippet"
+        ]
+      },
+      "FindResponse": {
+        "type": "object",
+        "description": "Combined fiber and transcript search results from GET /find.",
+        "properties": {
+          "query": {
+            "type": "string"
+          },
+          "host": {
+            "type": "string"
+          },
+          "fibers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FindFiberHit"
+            }
+          },
+          "fibers_total": {
+            "type": "integer"
+          },
+          "transcripts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FindTranscriptHit"
+            }
+          },
+          "scope": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "query",
+          "host",
+          "fibers",
+          "fibers_total",
+          "transcripts",
+          "errors"
         ]
       }
     }
