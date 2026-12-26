@@ -46,11 +46,22 @@ defmodule Shuttle.Harness.Antigravity do
   @impl true
   def dialog_answer(screen), do: if(quota_dialog(screen), do: [:escape], else: [])
 
-  # The line under the menu names the model in use.
+  # The last line names the model in use, under the menu and under the prompt.
   @impl true
   def quota_stop(screen) do
-    if footer = quota_dialog(screen),
+    if footer = quota_dialog(screen) || quota_notice(screen),
       do: if(footer =~ ~r/Claude|GPT/, do: "claude_gpt", else: "gemini")
+  end
+
+  # Closing the menu leaves the notice as the last thing said, above the prompt
+  # and the footer.
+  defp quota_notice(screen) do
+    lines = screen |> Shuttle.Terminal.screen_tail() |> Enum.reject(&(&1 =~ ~r/^─+$/u))
+    {said, prompt} = Enum.split(lines, -2)
+
+    if List.last(said, "") =~ ~r/^Error ID: / and
+         said |> Enum.take(-8) |> Enum.any?(&(&1 =~ ~r/^⚠ You've reached your .*quota limit/u)),
+       do: List.last(prompt)
   end
 
   defp quota_dialog(screen) do

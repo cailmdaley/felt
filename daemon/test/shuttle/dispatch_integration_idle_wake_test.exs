@@ -75,15 +75,24 @@ defmodule Shuttle.DispatchIntegrationIdleWakeTest do
     def cmd("shuttle", ["quota", "--json"], _opts), do: Shuttle.Env.app(:quota_answer)
 
     def cmd("tmux", ["capture-pane" | _], _opts),
-      do: {File.read!("test/fixtures/antigravity/quota-dialog-screen.txt"), 0}
+      do: {File.read!("test/fixtures/antigravity/#{Shuttle.Env.app(:quota_screen)}.txt"), 0}
 
     def cmd(command, args, opts), do: TransportRunner.cmd(command, args, opts)
   end
 
   # 25 Dec 2026: the five-hour limit stopped 56 Antigravity threads mid-turn,
-  # and nothing started them when it reset.
-  test "a worker its quota stopped goes on after the reset, once, unless host.json says no",
-       %{host: host, events: events} do
+  # and nothing started them when it reset. The next night a script had closed
+  # the dialog of six, and those stayed stopped.
+  for screen <- ["quota-dialog-screen", "quota-dialog-closed-screen"] do
+    @tag screen: screen
+    test "a worker its quota stopped goes on after the reset, once, unless host.json says no (#{screen})",
+         context do
+      continues_once!(context)
+    end
+  end
+
+  defp continues_once!(%{host: host, events: events, screen: screen}) do
+    Env.put_app_env(:quota_screen, screen)
     config = Path.join(host, "host.json")
     Env.put_env("SHUTTLE_HOST_CONFIG_FILE", config)
     File.write!(config, ~s({"resume_after_quota": false}))

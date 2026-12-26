@@ -329,7 +329,7 @@ Its id is `idle-<uid>-<UTC date>`, which limits a fiber to one wake for each day
 ### A worker its quota stopped
 
 `Shuttle.QuotaResume` runs beside the idle wake and continues a live worker whose subscription's limit ended its turn, unless host.json says `"resume_after_quota": false`.
-It acts on the first quota reading taken after that turn ended which shows more than 5% left in every window of the group, and then looks at the terminal: the harness recognizes its own limit dialog (`quota_stop/1`, Antigravity only).
+It acts on the first quota reading taken after that turn ended which shows more than 5% left in every window of the group, and then looks at the terminal: the harness recognizes its own limit dialog, or the notice that stays when someone has closed it (`quota_stop/1`, Antigravity only).
 The entry is `turn: force` from `shuttle`, in the same conversation whatever its size, because the work was cut off before the worker could write it down.
 Its id is `quota-<session>-<when the turn ended>`, so one turn is continued once. The paste closes the dialog first (`Shuttle.Terminal.paste/3`).
 
