@@ -136,17 +136,25 @@ describe('the latest tapestries', () => {
     // All nine changed since midnight.
     expect(s.lock).toMatchObject({ count: 9, side: NOW, body: 'Page 0, as it stands' })
   })
-  it('goes by when a page changed, and leaves out one that Git leaves out and one whose machine says nothing', async () => {
-    const { read, rows, place, drawings } = shelf(), [away, kept, old] = rows.map(row => row.report_path!)
+  it('goes by when a page changed, and leaves out a private thread and one whose machine says nothing, but not a page that Git leaves out alone', async () => {
+    const { read, rows, place, drawings } = shelf(), [away, kept, old, heavy] = rows.map(row => row.report_path!)
     const s = await drawn({ view: 'tapestries', size: 'large' }, NOW, async path => {
       const answer = await read(path) as object
       if (!path.startsWith('/api/v1/file-info')) return answer
       if (about(path) === away) throw new Error('No answer from its machine')
-      return about(path) === kept ? { ...answer, ignored: true } : about(path) === old ? { ...answer, modified_at: NOW / 1000 - 86_400 } : answer
+      if (about(path) === kept.replace('tapestry.html', `${kept.split('/').at(-2)}.md`) || about(path) === heavy) return { ...answer, ignored: true }
+      return about(path) === old ? { ...answer, modified_at: NOW / 1000 - 86_400 } : answer
     })
     expect(leads(shown(s, 'large'))).toEqual([`page:${place(3)}`, place(4), undefined])
     expect(s.lock.count).toBe(6)
     for (const page of [away, kept, old]) expect(drawings()).not.toContain(page)
+  })
+  it('never asks about a page in a folder or a store that says it is private', async () => {
+    const { read, rows, place, drawings } = shelf(), kept = ['/home/a/notes-personal/.felt/money/tapestry.html', '/home/a/notes/.felt/life/wedding/list/tapestry.html']
+    kept.forEach((path, i) => { rows[i].report_path = path })
+    const asked: string[] = [], s = await drawn({ view: 'tapestries', size: 'large' }, NOW, async path => { asked.push(about(path)); return read(path) })
+    expect(leads(shown(s, 'large'))[0]).toBe(`page:${place(2)}`)
+    for (const path of kept) { expect(asked).not.toContain(path); expect(drawings()).not.toContain(path) }
   })
   it('has only those pages drawn that a widget stands on or a finger soon reaches, the one it stands on first', async () => {
     const opened = shelf(), gone = shelf()
