@@ -21,7 +21,7 @@ Anywhere a verb accepts a fiber id, `store:path` targets a [named store](../conc
 | `felt init` | Create or repair `.felt/` and `.felt/.gitignore` (`*.md.lock`, `.*.tmp`, `.move-pending.json*`) |
 | `felt add <slug> <name>` | Create a fiber (`-b` body, `-o` outcome, `-s` status, `-t` tag, `-D` due, `-R` role defaulting for open work to `git config felt.person`, `--top-level`, `--namespace`, `--uid`). Enforces [the slug convention](../concepts/fibers.md#the-slug-convention) |
 | `felt edit <id>` | Edit native fields (`--name`, `-o`, `-s`, `-t`/`--untag`, `-b`, `-D`, `-R`, `--set`/`--unset` for opaque scalars) |
-| `felt tried <id> "<question>" "<what>"` | File one thing the note tried on a question (`--answered yes\|partly\|no`, `--how` in a sentence, `--at` a past date), and name the notes that ask it ([questions](../concepts/fibers.md#questions-tried-and-asked)) |
+| `felt tried <id> "<question>" "<what>"` | File one thing the note tried on a question (`--leaves answered\|partly\|open`, `--how` in a sentence, `--at` a past date), and name the notes that ask it ([questions](../concepts/fibers.md#questions-tried-and-asked)) |
 | `felt asks <id> "<question>"` | File a question the note leaves open. Both refuse a near copy of a question on file and show it; `--new` files it anyway |
 | `felt show <id>[#<heading>]` | Show a fiber, or one section of it (`-d summary` lists the headings and their word counts). Flags: `-d name\|compact\|summary\|full`, `--body`, `--citations`, `--consumers`, `--field`, `--exact`, `--path-hint` |
 | `felt rm <id>` | Delete a fiber file and name the fibers whose links that breaks (leaving nested children in place; refuses guessed ids) |

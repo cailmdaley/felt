@@ -46,21 +46,21 @@ func TestTriedNamesWhoeverAsks(t *testing.T) {
 	out, _ = mustFelt(t, dir, "questions", "--open")
 	wantIn(t, out, breadQuestion, "asked by bakery/rye")
 
-	out, _ = mustFelt(t, dir, "tried", "ovens/steam", breadQuestion, "Lower the oven", "--answered", "no", "--how", "It fell at 190 degrees too.")
-	wantIn(t, out, "The question stays open", "--answered yes")
+	out, _ = mustFelt(t, dir, "tried", "ovens/steam", breadQuestion, "Lower the oven", "--leaves", "open", "--how", "It fell at 190 degrees too.")
+	wantIn(t, out, "The question stays open")
 	if strings.Contains(out, "Waiting") {
 		t.Fatalf("an attempt that did nothing for the question sent somebody word:\n%s", out)
 	}
-	out, _ = mustFelt(t, dir, "tried", "ovens/steam", breadQuestion, "Vent the steam", "--answered", "yes", "--at", "2026-03-14")
+	out, _ = mustFelt(t, dir, "tried", "ovens/steam", breadQuestion, "Vent the steam", "--leaves", "answered", "--at", "2026-03-14")
 	wantIn(t, out, "Waiting for this", "bakery/rye", "kept by bakery/orchestrator @baker/sam")
 
 	out, _ = mustFelt(t, dir, "show", "bakery/rye")
-	wantIn(t, out, "Asks:     "+breadQuestion, "ovens/steam: 2026-03-14  yes     Vent the steam. Venting at 20 minutes")
+	wantIn(t, out, "Asks:     "+breadQuestion, "ovens/steam: 2026-03-14  answered  Vent the steam. Venting at 20 minutes")
 	if strings.Contains(out, "Frontmatter:") {
 		t.Fatalf("show printed the lines twice:\n%s", out)
 	}
 	out, _ = mustFelt(t, dir, "show", "ovens/steam", "-d", "summary")
-	wantIn(t, out, "Tried:    "+breadQuestion+"  2026-03-14  yes     Vent the steam")
+	wantIn(t, out, "Tried:    "+breadQuestion+"  2026-03-14  answered  Vent the steam")
 
 	out, _ = mustFelt(t, dir, "questions", breadQuestion)
 	wantIn(t, out, "answered, 2 tried", "Lower the oven. It fell", "Asked by:", "bakery/rye")
@@ -79,7 +79,7 @@ func TestNearCopyOfAQuestionIsShownAndNotFiled(t *testing.T) {
 	near := "Does the bread collapse in the oven?"
 	for _, args := range [][]string{
 		{"asks", "b", near},
-		{"tried", "b", near, "Wait", "--answered", "no", "--how", "It fell."},
+		{"tried", "b", near, "Wait", "--leaves", "open", "--how", "It fell."},
 	} {
 		if _, _, err := executeCLI(t, dir, args...); err == nil || !strings.Contains(err.Error(), breadQuestion) {
 			t.Fatalf("felt %v: want a refusal that shows the question on file, got %v", args, err)
@@ -108,12 +108,12 @@ func TestTriedCorrectsItsOwnLine(t *testing.T) {
 	t.Parallel()
 	dir, storage := newStore(t)
 	mustFelt(t, dir, "add", "a", "A")
-	if _, _, err := executeCLI(t, dir, "tried", "a", breadQuestion, "Wait", "--answered", "yes"); err == nil {
+	if _, _, err := executeCLI(t, dir, "tried", "a", breadQuestion, "Wait", "--leaves", "answered"); err == nil {
 		t.Fatal("a note without an outcome filed an attempt that doesn't say how far it got")
 	}
-	mustFelt(t, dir, "tried", "a", breadQuestion, "Wait", "--answered", "yes", "--how", "It: held.", "--at", "2026-03-14")
+	mustFelt(t, dir, "tried", "a", breadQuestion, "Wait", "--leaves", "answered", "--how", "It: held.", "--at", "2026-03-14")
 	before := mustRead(t, storage, "a")
-	out, _ := mustFelt(t, dir, "tried", "a", breadQuestion, "Wait", "--answered", "partly")
+	out, _ := mustFelt(t, dir, "tried", "a", breadQuestion, "Wait", "--leaves", "partly")
 	wantIn(t, out, "Corrected on a")
 	after := mustRead(t, storage, "a")
 	want := felt.Attempt{Question: breadQuestion, What: "Wait", Answered: "partly", How: "It: held.", At: "2026-03-14"}
@@ -130,7 +130,7 @@ func TestQuestionsRenameMergesInEveryStore(t *testing.T) {
 	loomProj, subProj := newCrossStoreFixture(t)
 	mustFelt(t, subProj, "asks", "debug", breadQuestion)
 	mustFelt(t, subProj, "asks", "debug", "What makes a loaf fall?")
-	mustFelt(t, loomProj, "tried", "commons", "What makes a loaf fall?", "Wait", "--answered", "partly", "--how", "Less.")
+	mustFelt(t, loomProj, "tried", "commons", "What makes a loaf fall?", "Wait", "--leaves", "partly", "--how", "Less.")
 
 	out, _ := mustFelt(t, subProj, "questions", "--rename", "what makes a loaf fall", breadQuestion)
 	wantIn(t, out, "Changed 2 notes", "on file already")
@@ -187,8 +187,8 @@ func TestLinesWrittenByHand(t *testing.T) {
 	out, _ := mustFelt(t, dir, "check")
 	wantIn(t, out, `tried[0]: answered must be yes, partly or no, got "maybe"`, "tried[1]: needs a question", "asks[0]: is not a question")
 	out, _ = mustFelt(t, dir, "show", "a")
-	wantIn(t, out, "2026-03-14  maybe", "Nothing asked", "the flour?")
-	mustFelt(t, dir, "tried", "a", breadQuestion, "Wait", "--answered", "no", "--how", "Fell.")
+	wantIn(t, out, "2026-03-14  open", "Nothing asked", "the flour?")
+	mustFelt(t, dir, "tried", "a", breadQuestion, "Wait", "--leaves", "open", "--how", "Fell.")
 	if tried := mustRead(t, storage, "a").Tried(); len(tried) != 1 || tried[0].Answered != "no" || tried[0].At != "2026-03-14" {
 		t.Fatalf("tried = %+v", tried)
 	}

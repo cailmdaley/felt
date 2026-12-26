@@ -69,7 +69,7 @@ felt find "word"                            # does a fiber on this exist? whole 
 felt tree -L 1                              # orient
 felt add <parent>/<slug> "name" -o "outcome" [-t tag] [-s open]
 felt edit <id> -s closed -o "what was learned"
-felt tried <id> "<question>" "<what>" --answered yes|partly|no --how "<one sentence>"   # one thing you tried
+felt tried <id> "<question>" "<what>" --leaves answered|partly|open --how "<one sentence>"   # one thing you tried
 felt asks <id> "<question>"                 # a question the note leaves open
 felt questions "words"                      # what has been asked, what was tried on it, who waits for it
 felt ls [-t tag]                            # open and active work, role as @<role> (--person <name>: one person's)
@@ -91,7 +91,7 @@ Plain queries search bodies by default, placing name/slug hits before metadata h
 
 **File while it's fresh.** When a decision, finding or correction from the user lands, file it under its parent then, without asking — reconstructed later, it has drifted. No empty stubs.
 
-**Say what you tried and what you leave open.** Before you try something, `felt questions "words"` shows what others tried on that question. When you file a result, add one `felt tried` line for each thing you tried, failures included, and one `felt asks` for each question left open: a question a person would ask out loud, in the words already on file if it is there. It need not be a task: a question nobody has a method for yet belongs here too. `--answered` says whether the question is settled, not which way: finding that the answer is No is a `yes`, and a check that ran well and settled nothing is a `no`. When felt names a note that was waiting for your answer, tell whoever keeps it.
+**Say what you tried and what you leave open.** Before you try something, `felt questions "words"` shows what others tried on that question. When you file a result, add one `felt tried` line for each thing you tried, failures included, and one `felt asks` for each question left open: a question a person would ask out loud, in the words already on file if it is there. It need not be a task: a question nobody has a method for yet belongs here too. `--leaves` says how the question stands afterward: finding that the answer is No leaves it `answered`, and a check that ran well and settled nothing leaves it `open`. When felt names a note that was waiting for your answer, tell whoever keeps it.
 
 **Correct, don't append.** A body says what is true now. When understanding moves, rewrite the sentences it moved, outcome first; git holds the history. No "Update:" paragraphs or "v2" markers.
 

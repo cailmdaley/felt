@@ -60,7 +60,7 @@ it from the other side, starting from a question:
 ```bash
 felt questions "noisy covariance"
 felt tried damping-prior "Why is the covariance noisy at large scales?" \
-  "More jackknife patches" --answered partly --how "The scatter fell from 9% to 4% with 200 patches."
+  "More jackknife patches" --leaves partly --how "The scatter fell from 9% to 4% with 200 patches."
 felt asks damping-prior "Does the mask change the covariance below 10 arcmin?"
 ```
 
@@ -72,9 +72,9 @@ near copy already on file and file nothing until you use its words or pass
 `--new`. `felt questions --rename "old" "new"` changes the words everywhere, and
 merges two questions when the new words are already on file.
 
-`--answered` says what an attempt did for its question: `yes` when it is
-answered, also when the answer is No, `partly` when a part is settled or ruled
-out, `no` when it stands as before. When an attempt helps with a question other notes ask, `felt tried`
+`--leaves` says how the question stands after an attempt: `answered`, also when
+the answer is No, `partly` when a part is settled or ruled out, `open` when it
+stands as before. When an attempt helps with a question other notes ask, `felt tried`
 names those notes and the live work that keeps them (the nearest open or active
 fiber at or above each, or the `orchestrator` directly under one). `felt show`
 on a note that asks prints the attempt that got furthest.

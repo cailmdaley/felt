@@ -79,7 +79,7 @@ a command or a [[pando:cmbx/covariance]] link.
 Common paths:
   felt add analysis/covariance "Covariance method" -o "one-line outcome"
   felt edit analysis/covariance -o "what was learned" -s closed
-  felt tried analysis/covariance "Why is it noisy at large scales?" "More patches" --answered partly
+  felt tried analysis/covariance "Why is it noisy at large scales?" "More patches" --leaves partly
   felt asks analysis/covariance "Does the mask change it?"
   felt questions "noisy"            what has been asked, and what was tried on it
   felt ls                           your open and active fibers in this view

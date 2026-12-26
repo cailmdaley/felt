@@ -108,6 +108,7 @@ When the new words are a question already on file, the two become one.`,
 
 func (a *app) triedCmd() *cobra.Command {
 	var attempt felt.Attempt
+	var leaves string
 	var isNew bool
 	command := &cobra.Command{
 		Use:   `tried <id> "<question>" "<what>"`,
@@ -117,10 +118,10 @@ words, what that did for the question, and today's date. File one line for each
 thing tried; an attempt that failed is worth as much to the next one as one
 that worked.
 
---answered says what the attempt did for the question, not what the answer is.
-yes: it is answered, also when the answer is No, or the problem is solved.
-partly: a part is settled or ruled out. no: it stands as it did before, however
-well the check ran.
+--leaves says how the question stands after the attempt. answered: it is
+settled, also when the answer is No, or the problem is solved. partly: a part is
+settled or ruled out. open: it stands as it did before, however well the check
+ran.
 --how says how far it got in one sentence, with the number that shows it.
 It may be left out when the note's outcome says so already.
 
@@ -132,16 +133,19 @@ same question, or pass --new.
 
 When the attempt helps with a question other notes ask, felt names them and who
 keeps them: tell them. The same question and what again corrects that line.`,
-		Example: `  felt tried analysis/covariance "Why is the covariance noisy at large scales?" "More jackknife patches" --answered partly --how "The scatter fell from 9% to 4% with 200 patches."`,
+		Example: `  felt tried analysis/covariance "Why is the covariance noisy at large scales?" "More jackknife patches" --leaves partly --how "The scatter fell from 9% to 4% with 200 patches."`,
 		Args:    cobra.ExactArgs(3),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			attempt.What, attempt.How = felt.OneLine(args[2]), felt.OneLine(attempt.How)
 			if attempt.What == "" {
 				return fmt.Errorf("say what was tried, in a few words")
 			}
-			if !slices.Contains([]string{felt.AnsweredYes, felt.AnsweredPartly, felt.AnsweredNo}, attempt.Answered) {
-				return fmt.Errorf("--answered must be yes, partly or no: what the attempt did for the question")
+			grades := []string{felt.AnsweredYes, felt.AnsweredPartly, felt.AnsweredNo}
+			grade := slices.IndexFunc(grades, func(g string) bool { return answerWord(g) == leaves })
+			if grade < 0 {
+				return fmt.Errorf("--leaves must be answered (also when the answer is No), partly or open: how the question stands after the attempt")
 			}
+			attempt.Answered = grades[grade]
 			if attempt.At != "" {
 				if _, err := time.Parse(time.DateOnly, attempt.At); err != nil {
 					return fmt.Errorf("invalid --at (use YYYY-MM-DD): %w", err)
@@ -171,7 +175,7 @@ keeps them: tell them. The same question and what again corrects that line.`,
 			}
 			fmt.Fprintf(a.env.Stdout, "%s %s%s: %s — %s\n", verb, f.ID, target.Location(), attempt.Question, answerWord(attempt.Answered))
 			if attempt.Answered == felt.AnsweredNo {
-				fmt.Fprintln(a.env.Stdout, `The question stays open. If the attempt found that its answer is "No", that answers it: run this again with --answered yes.`)
+				fmt.Fprintln(a.env.Stdout, "The question stays open.")
 			} else {
 				if same, _ := felt.SameAs(questions, attempt.Question); same != nil {
 					writeWaiting(a.env.Stdout, same, f.Path)
@@ -181,7 +185,7 @@ keeps them: tell them. The same question and what again corrects that line.`,
 		},
 	}
 	command.GroupID = groupFibers
-	command.Flags().StringVar(&attempt.Answered, "answered", "", "What it did for the question: yes, partly or no")
+	command.Flags().StringVar(&leaves, "leaves", "", "How the question stands after it: answered, partly or open")
 	command.Flags().StringVar(&attempt.How, "how", "", "How far it got, in one sentence with its number")
 	command.Flags().StringVar(&attempt.At, "at", "", "When it was tried, if not today (YYYY-MM-DD)")
 	command.Flags().BoolVar(&isNew, "new", false, "File the question although one close to it is on file")
@@ -312,7 +316,7 @@ func (a *app) renameQuestion(questions []*felt.Question, old, text string) error
 func (a *app) remindLines(storage *felt.Storage, f *felt.Felt, id string) {
 	w := a.env.Stderr
 	fmt.Fprintf(w, `If it tried something or leaves a question open, file that, one line for each:
-  felt tried %s "<question>" "<what was tried>" --answered yes|partly|no --how "<one sentence>"
+  felt tried %s "<question>" "<what was tried>" --leaves answered|partly|open --how "<one sentence>"
   felt asks %s "<question it leaves open>"
 `, id, id)
 	questions, err := storage.Questions()
@@ -365,7 +369,7 @@ func attemptLine(a felt.Attempt, outcome string) string {
 	if at == "" {
 		at = "undated"
 	}
-	line := fmt.Sprintf("%s  %-6s  %s", at, a.Answered, a.What)
+	line := fmt.Sprintf("%s  %-8s  %s", at, answerWord(a.Answered), a.What)
 	if how := cmp.Or(a.How, felt.OneLine(outcome)); how != "" {
 		line += ". " + how
 	}

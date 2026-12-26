@@ -52,7 +52,7 @@ you may also edit in the file ([Questions, tried and asked](fibers.md#questions-
 tried:
   - question: Why is the covariance noisy at large scales?
     what: More jackknife patches
-    answered: partly          # yes, partly or no
+    answered: partly          # is it answered: yes, partly or no
     how: The scatter fell from 9% to 4% with 200 patches.
     at: "2026-10-26"
 asks:
