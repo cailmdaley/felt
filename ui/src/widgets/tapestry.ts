@@ -57,12 +57,12 @@ async function latest(read: Read): Promise<Leaf[]> {
 /** Whether a page came out as a drawing that a phone has room for. */
 const drawing = (it: Partial<Drawing> | undefined): it is Drawing => Array.isArray(it?.ops) && JSON.stringify(it.ops).length < MOST
 
-/** Asks for the pages of `leaves` one after another, until `until`. */
+/** Asks for the pages of `leaves` one after another, until `until`. A slow one holds up the others for five seconds at most; the daemon goes on with it and has it at the next ask. */
 async function draw(leaves: readonly Leaf[], until: number, read: Read): Promise<void> {
   for (const leaf of leaves) {
     const left = until - Date.now()
     if (left < 200) return
-    const pages = await within(left, read(`/api/v1/drawing?${new URLSearchParams({ path: leaf.entry.reportPath!, origin: leaf.entry.origin, at: String(leaf.at / 1000) })}`)) as Leaf['pages']
+    const pages = await within(Math.min(left, 5_000), read(`/api/v1/drawing?${new URLSearchParams({ path: leaf.entry.reportPath!, origin: leaf.entry.origin, at: String(leaf.at / 1000) })}`)) as Leaf['pages']
     if (drawing(pages?.light)) leaf.pages = { light: pages!.light, dark: drawing(pages!.dark) ? pages!.dark : pages!.light }
   }
 }

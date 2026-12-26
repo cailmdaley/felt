@@ -172,6 +172,17 @@ describe('the latest tapestries', () => {
     const s = await drawn({ view: 'tapestries', size: 'large', at: place(1) }, NOW, patchy)
     expect(words(s, shown(s, 'large'))).toContain(rows[1].fiber.name)
   })
+  it('goes on to the other pages where one takes too long to draw', async () => {
+    vi.useFakeTimers()
+    try {
+      const { read, rows, place } = shelf(), slow = async (path: string): Promise<unknown> => path.startsWith('/api/v1/drawing') && about(path) === rows[0].report_path ? new Promise(() => {}) : read(path)
+      const asked = drawn({ view: 'tapestries', size: 'large' }, NOW, slow)
+      await vi.advanceTimersByTimeAsync(6_000)
+      const s = await asked
+      expect(words(s, shown(s, 'large'))).toContain(rows[0].fiber.name)
+      expect(Object.keys(s.sizes.large!.views)).toContain(place(1))
+    } finally { vi.useRealTimers() }
+  })
   it('starts a short frame past a bare top, and the shortest at the heading', async () => {
     const { read } = shelf(), from = async (it: Partial<Drawing>, size: Size): Promise<number> => {
       const s = await drawn({ view: 'tapestries', size }, NOW, async path => path.startsWith('/api/v1/drawing') ? { light: { ...page('A page', '#ede2ce'), ...it } } : read(path))
