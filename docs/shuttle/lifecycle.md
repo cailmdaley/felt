@@ -30,6 +30,7 @@ A standing run that needs human input calls `shuttle ask` before handing off; on
 
 ### Thread review
 
+Threads whose role names another person than the orchestrator's stand in a group of that person's, outside these counts.
 A closed child thread without a verdict lands in `orchestrator_review` (**To review** in `shuttle threads`). Its orchestrator reads it against `## Desired State` and resolves it:
 
 ```bash

@@ -28,6 +28,7 @@ type ThreadNode struct {
 	ID              string       `json:"id"`
 	UID             string       `json:"uid,omitempty"`
 	Name            string       `json:"name,omitempty"`
+	Person          string       `json:"person,omitempty"` // who it answers to, when not who the orchestrator does
 	Host            string       `json:"host,omitempty"`
 	Column          string       `json:"column"`
 	State           string       `json:"state"`
@@ -65,6 +66,7 @@ type threadRow struct {
 	ID              string `json:"id"`
 	UID             string `json:"uid,omitempty"`
 	Name            string `json:"name,omitempty"`
+	Person          string `json:"person,omitempty"`
 	Host            string `json:"host,omitempty"`
 	Column          string `json:"column"`
 	State           string `json:"state"`
@@ -98,6 +100,9 @@ Read each against its Desired State, then temper it (shuttle close <thread>
 --temper), discard it (--discard) or mark it for the human
 (shuttle close <thread> --review "<why>"). For the human are the threads
 so marked, waiting on the human's verdict.
+
+Threads that answer to another person than the orchestrator does, by their
+roles, stand in a group of that person's, whatever their state.
 
 --all adds the archived threads as their own group.
 
@@ -213,23 +218,24 @@ func flattenThreads(nodes []ThreadNode) []ThreadNode {
 // serves each level in address order, which a stable sort keeps within a
 // state), and counts the archived ones at every depth. A state this build does
 // not name follows the named ones, so a newer daemon's rows are never dropped.
-// Under --all the archived stay as their own group.
+// Another person's threads follow as one group each, and under --all the
+// archived come last.
 func threadRows(nodes []ThreadNode, all bool) ([]threadRow, int) {
 	flat := flattenThreads(nodes)
 	rows := make([]threadRow, 0, len(flat))
 	archived := 0
-	states := append([]string(nil), threadStates...)
+	groups := threadStates[: len(threadStates)-1 : len(threadStates)-1]
 	for _, n := range flat {
-		if !slices.Contains(states, n.State) {
-			states = append(states, n.State)
+		if group := threadGroup(n.Person, n.State); group != "Archived" && !slices.Contains(groups, group) {
+			groups = append(groups, group)
 		}
 	}
-	for _, state := range states {
+	for _, group := range append(groups, "Archived") {
 		for _, n := range flat {
-			if n.State != state {
+			if threadGroup(n.Person, n.State) != group {
 				continue
 			}
-			if state == "Archived" {
+			if group == "Archived" {
 				archived++
 				if !all {
 					continue
@@ -241,8 +247,16 @@ func threadRows(nodes []ThreadNode, all bool) ([]threadRow, int) {
 	return rows, archived
 }
 
+// threadGroup is the heading a thread stands under.
+func threadGroup(person, state string) string {
+	if person != "" && state != "Archived" {
+		return person + "'s"
+	}
+	return state
+}
+
 func toThreadRow(n ThreadNode) threadRow {
-	return threadRow{ID: n.ID, UID: n.UID, Name: n.Name, Host: n.Host, Column: n.Column, State: n.State, HostUnreachable: n.HostUnreachable, Stale: n.Stale, OwnerCacheState: n.OwnerCacheState, Outcome: n.Outcome, DispatchError: n.DispatchError, Hold: n.Hold, BlockedOn: n.BlockedOn, Until: shuttleNonEmpty(n.Until, n.BlockedOn), Unfinished: unfinishedThreads(n.Threads), PendingResults: n.PendingResults}
+	return threadRow{ID: n.ID, UID: n.UID, Name: n.Name, Person: n.Person, Host: n.Host, Column: n.Column, State: n.State, HostUnreachable: n.HostUnreachable, Stale: n.Stale, OwnerCacheState: n.OwnerCacheState, Outcome: n.Outcome, DispatchError: n.DispatchError, Hold: n.Hold, BlockedOn: n.BlockedOn, Until: shuttleNonEmpty(n.Until, n.BlockedOn), Unfinished: unfinishedThreads(n.Threads), PendingResults: n.PendingResults}
 }
 
 // nameBlockers names, from this host's store, what each thread waits for when
@@ -288,8 +302,8 @@ func (a *app) printThreads(tree *threadTree, rows []threadRow, archived int, all
 	}
 	group := ""
 	for _, row := range rows {
-		if row.State != group {
-			group = row.State
+		if next := threadGroup(row.Person, row.State); next != group {
+			group = next
 			fmt.Fprintf(out, "\n%s\n", group)
 		}
 		printThreadRow(a, row, 1)

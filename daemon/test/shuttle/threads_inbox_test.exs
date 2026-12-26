@@ -981,6 +981,41 @@ defmodule Shuttle.ThreadsInboxTest do
              ) =~ "## Threads"
     end
 
+    # 26 Dec 2026: 23 of the 33 threads the UNIONS launch prompt counted as
+    # waiting for Cail were Calum's.
+    test "another person's threads are one count of their own" do
+      run_by = fn id, role, extra ->
+        [office | _] = parts = String.split(role, "/")
+        above = Path.dirname(id)
+
+        shuttle = %{
+          "role" => office,
+          "person" => List.last(parts),
+          "thread_parent" => %{"uid" => "u-" <> above, "slug" => above}
+        }
+
+        thread(id, Map.merge(%{"status" => "closed", "shuttle" => shuttle}, extra))
+      end
+
+      entries = [
+        run_by.("hub", "orchestrator/ada", %{"status" => "active"}),
+        run_by.("hub/mine", "analyst/ada", %{"outcome" => "Found it."}),
+        run_by.("hub/nobody", "analyst", %{"outcome" => "Unowned."}),
+        run_by.("hub/bo", "orchestrator/bo", %{"status" => "active"}),
+        run_by.("hub/bo/fit", "analyst/bo", %{"outcome" => "Fitted."}),
+        run_by.("hub/desk", "bo", %{"outcome" => "At the desk."}),
+        run_by.("hub/done", "analyst/bo", %{"tempered" => true})
+      ]
+
+      roster = Threads.roster("hub", "/s", entries, MapSet.new())
+
+      assert roster ==
+               "## Threads — 2 to review · 1 archived · 3 of bo's — `shuttle threads hub`\n" <>
+                 "### To review (2)\n- mine — Found it.\n- nobody — Unowned."
+
+      assert Threads.roster("hub/bo", "/s", entries, MapSet.new()) =~ "1 to review"
+    end
+
     test "the launch inbox caps the combined groups and reports overflow" do
       waiting =
         for n <- 1..41 do

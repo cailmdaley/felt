@@ -516,7 +516,8 @@ defmodule Shuttle.Threads do
   The `## Threads` block for an orchestrator's launch prompt: counts for its
   descendant threads at every depth in board order, then the Blocked, Waiting
   and To review inbox. Threads For the human are counted but not listed: they
-  wait on the human. `live` and `reachable` are as `tree/5` takes them.
+  wait on the human. Another person's threads are one count after the others,
+  whatever their state. `live` and `reachable` are as `tree/5` takes them.
   """
   def roster(fiber_id, felt_store, entries, live, reachable \\ nil) do
     case tree(fiber_id, felt_store, entries, live, reachable) |> flatten_tree() do
@@ -526,6 +527,7 @@ defmodule Shuttle.Threads do
       threads ->
         {archived, rows} = Enum.split_with(threads, &(&1["state"] == "Archived"))
 
+        {rows, theirs} = Enum.split_with(rows, &is_nil(&1["person"]))
         groups = Enum.group_by(rows, & &1["state"])
 
         count_items =
@@ -539,7 +541,11 @@ defmodule Shuttle.Threads do
         count_items =
           count_items ++ if(archived == [], do: [], else: [{"Archived", length(archived)}])
 
-        counts = Enum.map(count_items, &count_label(&1, groups))
+        others =
+          for {person, n} <- Enum.frequencies_by(theirs, & &1["person"]),
+              do: "#{n} of #{person}'s"
+
+        counts = Enum.map(count_items, &count_label(&1, groups)) ++ others
 
         summary =
           "## Threads — " <>
@@ -652,7 +658,9 @@ defmodule Shuttle.Threads do
   reconciled local and owner-feed constitutions; `live` holds the running workers' runtime keys
   (uid, else id) across the fleet; `reachable` is the set of hosts whose
   workers `live` covers (`with_fleet/4`), or nil when the fleet is unknown. An
-  Armed thread on a host outside `reachable` is `host_unreachable`.
+  Armed thread on a host outside `reachable` is `host_unreachable`. `person` is
+  set on a thread that answers to someone other than the orchestrator does, by
+  their roles.
   """
   def tree(fiber_id, felt_store, entries, live, reachable \\ nil) do
     index = index(entries)
@@ -668,7 +676,32 @@ defmodule Shuttle.Threads do
         end
       end)
 
-    grow(children, {store, fiber_id}, {live, reachable, by_uid(entries)})
+    other =
+      other_person(
+        Enum.find(entries, &(store_key(&1) == store and address(&1.fiber) == fiber_id)),
+        entries
+      )
+
+    grow(children, {store, fiber_id}, {live, reachable, by_uid(entries), other})
+  end
+
+  # Who a fiber answers to, when that is not who `root` does. A role of one
+  # segment is a person's own desk or an office with nobody named, so it counts
+  # only for someone another role names as `<office>/<person>`.
+  defp other_person(root, entries) do
+    people =
+      for %{fiber: %{"shuttle" => %{"role" => office, "person" => person}}} <- entries,
+          person != office,
+          into: MapSet.new(),
+          do: person
+
+    person = fn fiber ->
+      name = get_in(fiber, ["shuttle", "person"])
+      if name in people, do: name
+    end
+
+    own = root && person.(root.fiber)
+    fn fiber -> if own && person.(fiber) != own, do: person.(fiber) end
   end
 
   defp tree_store(fiber_id, felt_store, entries) do
@@ -678,7 +711,7 @@ defmodule Shuttle.Threads do
     end
   end
 
-  defp grow(children, key, {live, reachable, by_uid} = seen) do
+  defp grow(children, key, {live, reachable, by_uid, other} = seen) do
     now_ms = System.system_time(:millisecond)
 
     children
@@ -708,6 +741,7 @@ defmodule Shuttle.Threads do
         "id" => address(fiber),
         "uid" => fiber["uid"],
         "name" => fiber["name"],
+        "person" => other.(fiber),
         "host" => host,
         "column" => column,
         "state" => state,

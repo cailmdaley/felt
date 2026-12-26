@@ -13,6 +13,7 @@ const threadsTreeJSON = `{"fiber_id":"hub","uid":"01HUB","name":"Hub","felt_stor
  {"id":"hub/a","name":"A","column":"awaiting_review","state":"To review","outcome":"Found it. Then more.","threads":[
    {"id":"hub/a/deep","name":"Deep","column":"in_flight","state":"Working","threads":[]}]},
  {"id":"hub/b","name":"B","column":"tempered","state":"Archived","threads":[]},
+ {"id":"hub/theirs","name":"Theirs","person":"bo","column":"awaiting_review","state":"For the human","threads":[]},
  {"id":"hub/c","name":"C","column":"in_flight","state":"Waiting","outcome":"Which one?","threads":[]},
  {"id":"hub/e","name":"E","host":"nersc","column":"in_flight","state":"Armed","host_unreachable":true,"threads":[]},
  {"id":"hub/f","name":"F","host":"laptop","column":"in_flight","state":"Armed","host_unreachable":false,"threads":[]},
@@ -64,6 +65,9 @@ Armed
 Draft
   hub/d  Draft  D
 
+bo's
+  hub/theirs  For the human  Theirs
+
 (2 archived; --all to show)
 `
 	if out != want {
@@ -107,7 +111,7 @@ func TestThreadsJSONCarriesColumnsAndCounts(t *testing.T) {
 	for _, r := range got.Threads {
 		ids = append(ids, r.ID+"="+r.Column)
 	}
-	if got.FiberID != "hub" || got.Archived != 2 || strings.Join(ids, ",") != "hub/c=in_flight,hub/a=awaiting_review,hub/a/deep=in_flight,hub/e=in_flight,hub/f=in_flight,hub/d=drafts" || got.Threads[1].Unfinished != 1 || !got.Threads[3].HostUnreachable || got.Threads[4].HostUnreachable {
+	if got.FiberID != "hub" || got.Archived != 2 || strings.Join(ids, ",") != "hub/c=in_flight,hub/a=awaiting_review,hub/a/deep=in_flight,hub/e=in_flight,hub/f=in_flight,hub/d=drafts,hub/theirs=awaiting_review" || got.Threads[1].Unfinished != 1 || !got.Threads[3].HostUnreachable || got.Threads[4].HostUnreachable {
 		t.Fatalf("unexpected %s", out)
 	}
 }
