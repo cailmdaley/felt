@@ -32,7 +32,7 @@ defmodule ShuttleWeb.FindController do
   @harnesses Enum.map(Shuttle.Harness.modules(), & &1.name())
 
   def show(conn, params) do
-    with {:ok, opts} <- parse_params(params) do
+    with {:ok, opts} <- parse_params(conn, params) do
       run(conn, opts)
     else
       {:error, message} ->
@@ -40,14 +40,14 @@ defmodule ShuttleWeb.FindController do
     end
   end
 
-  defp parse_params(params) do
+  defp parse_params(conn, params) do
     with {:ok, query} <- query_param(params),
          {:ok, scope} <- scope_param(params["scope"]),
          {:ok, harness} <- harness_param(params["harness"]),
          {:ok, status} <- status_param(params["status"]),
          {:ok, no_body} <- bool_param(params["no_body"], "no_body"),
-         tags = list_param(params["tag"]),
-         hosts = list_param(params["host"]),
+         tags = repeated_param(conn, params, "tag"),
+         hosts = repeated_param(conn, params, "host"),
          since = scalar(params["since"]) |> String.trim(),
          fiber = scalar(params["fiber"]) |> String.trim(),
          project = scalar(params["project"]) |> String.trim(),
@@ -96,7 +96,13 @@ defmodule ShuttleWeb.FindController do
 
     case run_cli(args) do
       {:ok, doc} ->
-        hits = doc |> Map.get("hits", []) |> Enum.take(opts.limit) |> Enum.map(&compact_transcript(&1, own_host))
+        hits =
+          doc
+          |> Map.get("hits", [])
+          |> list_of_maps()
+          |> Enum.take(opts.limit)
+          |> Enum.map(&compact_transcript(&1, own_host))
+
         errors = string_list(doc["errors"])
 
         json(
@@ -381,6 +387,30 @@ defmodule ShuttleWeb.FindController do
       v when v in ["", "false", "0"] -> {:ok, false}
       v when v in ["true", "1"] -> {:ok, true}
       _ -> {:error, "#{name} must be true or false"}
+    end
+  end
+
+  # Plug.Conn.Query.decode/1 uses last-value-wins for repeated bare keys
+  # (`?host=a&host=b`), while bracketed keys (`host[]=a&host[]=b`) decode to a
+  # list in `params`. Read bare repetitions from the raw query string and fall
+  # back to `params` so both forms work.
+  defp repeated_param(conn, params, key) do
+    bare =
+      if is_binary(conn.query_string) and conn.query_string != "" do
+        conn.query_string
+        |> URI.query_decoder()
+        |> Enum.flat_map(fn
+          {^key, v} -> [String.trim(v)]
+          _ -> []
+        end)
+        |> Enum.reject(&(&1 == ""))
+      else
+        []
+      end
+
+    case bare do
+      [] -> list_param(params[key])
+      values -> values
     end
   end
 

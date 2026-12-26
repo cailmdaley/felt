@@ -197,6 +197,18 @@ defmodule ShuttleWeb.FindControllerTest do
     assert_contract(bad2, "/find")
   end
 
+  test "repeatable bare host and tag query params preserve all values" do
+    conn = get(api_conn(), "/api/v1/find?q=covariance&host=box-a&host=box-b&tag=finding&tag=sky")
+    assert conn.status == 200
+    assert_contract(conn, "/find")
+    assert_received {:argv, argv}
+    assert "--host=box-a" in argv
+    assert "--host=box-b" in argv
+    assert Enum.count(argv, &(&1 == "--tag")) == 2
+    assert "finding" in argv
+    assert "sky" in argv
+  end
+
   test "validates required query, enum parameters, and maps CLI failures" do
     for params <- [
           %{"q" => "   "},
