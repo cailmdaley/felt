@@ -73,6 +73,8 @@ export interface Lock {
   side: string | number
   body: string
   line: string
+  /** Where a tap on the rectangle leads, as the tap `open` does. */
+  open: string
 }
 
 export interface Scene {

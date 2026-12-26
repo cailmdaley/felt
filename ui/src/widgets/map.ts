@@ -65,6 +65,7 @@ export function map({ atlas, land }: { atlas: AtlasLayout; land: Land }, o: { no
     lock: {
       count: working.length, word: 'working', head: `${working.length} working`, side: '',
       body: busy.length ? busy.map(({ name, n }) => `${name} ${n}`).join(', ') : 'Nothing is running', line: needs.length ? `${asked}, ${working.length} working` : `${working.length} working`,
+      open: PAGE,
     },
     places: STILL,
     knows: place => !!landOf(place),

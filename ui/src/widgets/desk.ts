@@ -62,7 +62,7 @@ export function desk(index: ThreadIndex, waits: Waits, o: { now: number; night: 
   const folios = DESK_COLUMNS.map(folio => ({ folio, lines: linesOf(folio, families) }))
   const opening = folios.find(each => each.lines.length) ?? folios[0], waiting = folios[0].lines, working = folios[1].lines
   return {
-    lock: { count: waiting.length, word: 'waiting', head: `${waiting.length} waiting`, side: waiting[0]?.at ?? '', body: waiting[0] ? clip(`${slug(waiting[0].card)}: ${waiting[0].words}`, 90) : 'Nothing waits on you', line: `${waiting.length} waiting, ${working.length} working` },
+    lock: { count: waiting.length, word: 'waiting', head: `${waiting.length} waiting`, side: waiting[0]?.at ?? '', body: waiting[0] ? clip(`${slug(waiting[0].card)}: ${waiting[0].words}`, 90) : 'Nothing waits on you', line: `${waiting.length} waiting, ${working.length} working`, open: waiting[0] ? address(waiting[0].card) : PAGE },
     places: STILL,
     view: (parts, frame) => frame.size === 'small' ? glance(parts, frame) : frame.size === 'extraWide' ? spread(parts, frame) : column(parts, frame),
   }

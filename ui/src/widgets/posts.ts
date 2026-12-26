@@ -40,7 +40,7 @@ export function posts(
   const once = new Set<string>(), told = said.filter(({ item }) => { const key = `${item.card.id} ${wordsOf(item).slice(0, 80)}`; return !once.has(key) && !!once.add(key) })
   const line = (card: KanbanCard): string => ink(`--kbn-line-${lineHue(card)}`), quiet = ink('--kbn-ink-soft', 0.84)
   return {
-    lock: { count: waiting, word: waiting === 1 ? 'post' : 'posts', ...(said[0] ? lockOf(said[0].item) : { head: 'Posts', side: '', body: 'No posts yet', line: 'No posts yet' }) },
+    lock: { count: waiting, word: waiting === 1 ? 'post' : 'posts', ...(said[0] ? lockOf(said[0].item) : { head: 'Posts', side: '', body: 'No posts yet', line: 'No posts yet', open: PAGE }) },
     places: STILL,
     view,
   }
@@ -48,7 +48,7 @@ export function posts(
   /** The newest post, on the Lock Screen, and how many others wait. */
   function lockOf(item: Item): Omit<Lock, 'count' | 'word'> {
     const name = slug(item.card), more = waiting - (item.waiting ? 1 : 0)
-    return { head: name, side: item.at, body: clip(wordsOf(item), 90), line: more ? `${name} and ${more} more` : name }
+    return { head: name, side: item.at, body: clip(wordsOf(item), 90), line: more ? `${name} and ${more} more` : name, open: address(item.card) }
   }
 
   function view(parts: Parts, frame: Frame): View {

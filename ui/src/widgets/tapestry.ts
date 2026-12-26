@@ -80,8 +80,8 @@ export async function tapestries(read: Read, o: { now: number; night: boolean; s
   const headline = ({ entry, pages }: Leaf): string => pages?.light.heading || entry.fiber.name
   return {
     lock: first
-      ? { count: today, word: 'today', head: slug(first.entry.fiber), side: first.at, body: clip(headline(first), 90), line: clip(`${slug(first.entry.fiber)}: ${headline(first)}`, 60) }
-      : { count: 0, word: 'today', head: 'Tapestries', side: '', body: 'No tapestries yet', line: 'No tapestries yet' },
+      ? { count: today, word: 'today', head: slug(first.entry.fiber), side: first.at, body: clip(headline(first), 90), line: clip(`${slug(first.entry.fiber)}: ${headline(first)}`, 60), open: `page:${address(first.entry)}` }
+      : { count: 0, word: 'today', head: 'Tapestries', side: '', body: 'No tapestries yet', line: 'No tapestries yet', open: 'desk' },
     places: leaves.length ? leaves.map(leaf => address(leaf.entry)) : [''],
     ahead: place => !!leaves[at(place)]?.pages,
     view,
