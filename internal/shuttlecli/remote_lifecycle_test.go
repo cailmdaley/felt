@@ -609,6 +609,9 @@ func TestRemoteForwardFailuresSayOwnerUnreachableAndActionMayHaveApplied(t *test
 			if err == nil || !strings.Contains(err.Error(), `owning host "worker" is unreachable`) || !strings.Contains(err.Error(), "action may have been applied") || !strings.Contains(err.Error(), "shuttle close task") {
 				t.Fatalf("forward failure = %v", err)
 			}
+			if takeover := "shuttle set " + mustRead(t, storage, "task").UID + " host=hub"; !strings.Contains(err.Error(), takeover) {
+				t.Fatalf("forward failure %q does not offer %q", err, takeover)
+			}
 			if mustRead(t, storage, "task").Status != felt.StatusActive {
 				t.Fatal("forward failure mutated the mirror")
 			}

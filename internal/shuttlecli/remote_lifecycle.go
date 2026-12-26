@@ -387,7 +387,13 @@ func (a *app) forwardLifecycleAction(cmd *cobra.Command, args []string, owner, a
 				return false, nil
 			}
 		}
-		return true, remoteRouteError(cmd, args, owner, err)
+		routeErr := remoteRouteError(cmd, args, owner, err)
+		if _, unreachable := ownerForwardFailure(err, owner); unreachable {
+			if own, _, ownErr := a.resolveOwnHostSourced(""); ownErr == nil {
+				routeErr = fmt.Errorf("%w. If %s stays down, `shuttle set %s host=%s` takes the fiber over (an active one starts here); then repeat the command", routeErr, owner, shellQuote(fiberAddress(fiber)), own)
+			}
+		}
+		return true, routeErr
 	}
 	a.printDaemonBody([]byte(output))
 	return true, nil
