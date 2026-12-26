@@ -4,6 +4,7 @@ import { mapTerrainFixture } from '../../harness/map-fixtures.js'
 import { wireTerrain } from '../../harness/map-wire.js'
 import { workspaceExample, WORKSPACE_HOST } from '../../harness/workspace-fixtures.js'
 import { servedFeed } from '../board/testFixtures.js'
+import type { Drawing } from '../drawn/page.js'
 import { seasonOf } from '../map/land/season.js'
 import { still } from '../map/land/still.js'
 import { shoreline } from './cells.js'
@@ -16,10 +17,13 @@ const terrain = wireTerrain(mapTerrainFixture())
 // The harness's workspace reads its address; the module itself runs with no page at all.
 vi.stubGlobal('location', { search: '' })
 
-interface Row { turn?: string; fiber: { uid?: string; shuttle?: { ask?: unknown; thread_parent?: { uid: string } } } }
-/** The daemon, answering from the harness's busy Desk and its map. When `wordy` every post is there a dozen times, long and in Greek; when `quiet` only two threads wait. */
+interface Row { turn?: string; report_path?: string; fiber: { uid?: string; name: string; shuttle?: { ask?: unknown; thread_parent?: { uid: string } } } }
+/** A page as it drew itself: a band across its top with the heading on it. */
+const page = (heading: string, ground: string): Drawing => ({ w: 390, h: 600, heading, head: [20, 84], top: 20, ground, ops: [['fill', 'M0 0h390v120h-390z', '#204050'], ['set', 20, 60, 300, 'book 700', 28, '#f4f1e4', heading]] })
+/** The daemon, answering from the harness's busy Desk and its map, where every thread has a tapestry and each changed 40 minutes before the last. When `wordy` every post is there a dozen times, long and in Greek; when `quiet` only two threads wait. */
 function daemon(now: number, mood?: 'wordy' | 'quiet') {
   const example = workspaceExample(now), channels = addDeskFixtures(example, now), feed = servedFeed(example.feed, now), rows = feed.fibers as unknown as Row[], asked: string[] = []
+  for (const row of rows) row.report_path = `/pages/${row.fiber.uid}/tapestry.html`
   // On a quiet day the first two that ask are the only ones.
   if (mood === 'quiet') for (const row of rows.filter(({ turn, fiber }) => fiber.shuttle?.ask || turn === 'question' || turn === 'blocked').slice(2)) {
     row.turn = 'working'
@@ -32,6 +36,9 @@ function daemon(now: number, mood?: 'wordy' | 'quiet') {
     if (path.startsWith('/api/v1/board/family')) return { records: channels.board, waiting: mood === 'quiet' ? {} : channels.waiting, reach_ms: 14 * 86_400_000 }
     if (path.startsWith('/api/v1/channels/dismissed')) return { dismissed: [], pinned: {}, order: null }
     if (path.startsWith('/api/v1/map/terrain')) return terrain
+    const nth = rows.findIndex(row => row.report_path === new URL(path, 'http://daemon').searchParams.get('path')), heading = `Page ${nth}, as it stands`
+    if (path.startsWith('/api/v1/file-info')) return { exists: true, modified_at: Math.floor(now / 1000) - nth * 2400, ignored: false }
+    if (path.startsWith('/api/v1/drawing')) return { light: page(heading, '#f4f1e4'), dark: page(heading, '#101418') }
     throw new Error(`No answer to ${path}`)
   }
   return { read, asked, rows }
@@ -42,11 +49,12 @@ const bytes = (s: Scene): number => new TextEncoder().encode(JSON.stringify(s)).
 
 /** What a view draws, its parts laid out. */
 function painted(s: Scene, view: View): Op[] {
-  const flat = (ops: readonly Op[]): Op[] => ops.flatMap(op => op[0] === 'use' ? flat(s.parts[op[4]]) : [op])
+  const flat = (ops: readonly Op[]): Op[] => ops.flatMap(op => op[0] === 'use' ? flat(s.parts[op[4]]) : op[0] === 'within' ? flat(op[5]) : [op])
   return flat([...view.draw, ...view.fresh])
 }
-const words = (s: Scene, view: View): string[] => painted(s, view).flatMap(op => op[0] === 'text' ? [op[9]] : op[0] === 'caps' ? [op[7]] : op[0] === 'runs' ? op[4].map(run => run[3]) : [])
+const words = (s: Scene, view: View): string[] => painted(s, view).flatMap(op => op[0] === 'text' ? [op[9]] : op[0] === 'caps' || op[0] === 'set' ? [op[7]] : op[0] === 'runs' ? op[4].map(run => run[3]) : [])
 const PAGES = ['desk', 'map', 'channels']
+const VIEWS = ['desk', 'posts', 'map', 'tapestries'] as const
 /** The threads a view leads to, top to bottom. */
 const threads = (view: View): string[] => view.taps.filter(tap => tap[0] === 'open' && !PAGES.includes(tap[5])).sort((a, b) => a[2] - b[2]).map(tap => tap[5])
 const shown = (s: Scene, size: Size): View => s.sizes[size]!.views[s.sizes[size]!.first]
@@ -112,8 +120,67 @@ describe('the Fleet Map', () => {
   })
 })
 
+describe('the latest tapestries', () => {
+  const about = (path: string): string => new URL(path, 'http://daemon').searchParams.get('path') ?? ''
+  /** The daemon with nine threads, and what was asked of it for drawings. */
+  const shelf = () => { const { read, rows, asked } = daemon(NOW); rows.splice(9); return { read, rows, place: (nth: number): string => `${rows[nth].fiber.uid}@${WORKSPACE_HOST}`, drawings: (): string[] => asked.filter(path => path.startsWith('/api/v1/drawing')).map(about) } }
+  const leads = (view: View): Array<string | undefined> => (['open', 'on', 'back'] as const).map(does => view.taps.find(tap => tap[0] === does)?.[5])
+  it('opens on the page that changed last, leads into it, and steps to the next most recent and back', async () => {
+    const { read, place } = shelf(), ask = { view: 'tapestries', size: 'extraLarge' } as const, s = await drawn(ask, NOW, read)
+    expect(words(s, shown(s, 'extraLarge'))).toContain('Page 0, as it stands')
+    expect(leads(shown(s, 'extraLarge'))).toEqual([`page:${place(0)}`, place(1), undefined])
+    // The next page is there before a finger asks for it.
+    expect(words(s, s.sizes.extraLarge!.views[place(1)])).toContain('Page 1, as it stands')
+    expect(leads(shown(await drawn({ ...ask, at: place(1) }, NOW, read), 'extraLarge'))).toEqual([`page:${place(1)}`, place(2), place(0)])
+    expect(leads(shown(await drawn({ ...ask, at: place(8) }, NOW, read), 'extraLarge'))).toEqual([`page:${place(8)}`, undefined, place(7)])
+    // All nine changed since midnight.
+    expect(s.lock).toMatchObject({ count: 9, side: NOW, body: 'Page 0, as it stands' })
+  })
+  it('goes by when a page changed, and leaves out one that Git leaves out and one whose machine says nothing', async () => {
+    const { read, rows, place, drawings } = shelf(), [away, kept, old] = rows.map(row => row.report_path!)
+    const s = await drawn({ view: 'tapestries', size: 'large' }, NOW, async path => {
+      const answer = await read(path) as object
+      if (!path.startsWith('/api/v1/file-info')) return answer
+      if (about(path) === away) throw new Error('No answer from its machine')
+      return about(path) === kept ? { ...answer, ignored: true } : about(path) === old ? { ...answer, modified_at: NOW / 1000 - 86_400 } : answer
+    })
+    expect(leads(shown(s, 'large'))).toEqual([`page:${place(3)}`, place(4), undefined])
+    expect(s.lock.count).toBe(6)
+    for (const page of [away, kept, old]) expect(drawings()).not.toContain(page)
+  })
+  it('has only those pages drawn that a widget stands on or a finger soon reaches, the one it stands on first', async () => {
+    const opened = shelf(), gone = shelf()
+    await drawn({ view: 'tapestries', size: 'large' }, NOW, opened.read)
+    expect(opened.drawings()).toEqual([0, 1, 2, 3].map(nth => opened.rows[nth].report_path))
+    await drawn({ view: 'tapestries', size: 'large', at: gone.place(5) }, NOW, gone.read)
+    expect(gone.drawings()).toEqual([5, 0, 6, 4, 7, 3, 8, 2].map(nth => gone.rows[nth].report_path))
+  })
+  it("shows a thread's own words where its page did not come out, and never sends that ahead", async () => {
+    const { read, rows, place } = shelf(), patchy = async (path: string): Promise<unknown> => {
+      if (path.startsWith('/api/v1/drawing') && about(path) === rows[1].report_path) throw new Error('No drawing')
+      return read(path)
+    }
+    expect(Object.keys((await drawn({ view: 'tapestries', size: 'large' }, NOW, patchy)).sizes.large!.views)).toEqual([0, 2, 3].map(place))
+    const s = await drawn({ view: 'tapestries', size: 'large', at: place(1) }, NOW, patchy)
+    expect(words(s, shown(s, 'large'))).toContain(rows[1].fiber.name)
+  })
+  it('starts a short frame past a bare top, and the shortest at the heading', async () => {
+    const { read } = shelf(), from = async (it: Partial<Drawing>, size: Size): Promise<number> => {
+      const s = await drawn({ view: 'tapestries', size }, NOW, async path => path.startsWith('/api/v1/drawing') ? { light: { ...page('A page', '#ede2ce'), ...it } } : read(path))
+      const [, , , , , [[, , y, k]]] = shown(s, size).draw.find(op => op[0] === 'within') as ['within', number, number, number, number, [['use', number, number, number, string]]]
+      return Math.round(-y / k)
+    }
+    const slide = { top: 160, head: [680, 720] as [number, number] }, late = { top: 20, head: [270, 390] as [number, number] }
+    expect(await Promise.all((['medium', 'large', 'extraLarge'] as const).map(size => from({}, size)))).toEqual([0, 0, 0])
+    expect(await Promise.all((['medium', 'large', 'extraLarge'] as const).map(size => from(late, size)))).toEqual([256, 0, 0])
+    const [medium, large, whole] = await Promise.all((['medium', 'large', 'extraLarge'] as const).map(size => from(slide, size)))
+    for (const start of [medium, large]) { expect(start).toBeGreaterThan(80); expect(start).toBeLessThan(160) }
+    expect(whole).toBe(0)
+  })
+})
+
 describe('one answer', () => {
-  it.each(['desk', 'posts', 'map'] as const)('holds every size a phone shows, whichever asks: %s', async view => {
+  it.each(VIEWS)('holds every size a phone shows, whichever asks: %s', async view => {
     const { read } = daemon(NOW), whole = await drawn({ view, size: 'large' }, NOW, read)
     for (const size of PHONE) {
       const { sizes } = await drawn({ view, size }, NOW, read)
@@ -129,11 +196,11 @@ describe('one answer', () => {
 
 describe('every scene', () => {
   const crosses = (a: Tap, b: Tap): boolean => a[1] < b[1] + b[3] - 0.2 && b[1] < a[1] + a[3] - 0.2 && a[2] < b[2] + b[4] - 0.2 && b[2] < a[2] + a[4] - 0.2
-  it.each((['desk', 'posts', 'map'] as const).flatMap(view => [NOW, NIGHT].map(now => [view, now === NOW ? 'day' : 'night', now] as const)))('%s fits a phone and a finger in every size by %s', async (about, _, now) => {
+  it.each(VIEWS.flatMap(view => [NOW, NIGHT].map(now => [view, now === NOW ? 'day' : 'night', now] as const)))('%s fits a phone and a finger in every size by %s', async (about, _, now) => {
     const s = await drawn({ view: about, size: 'extraWide' }, now)
     expect(bytes(s)).toBeLessThanOrEqual(ROOM)
     expect(Object.keys(s.sizes).sort()).toEqual(Object.keys(FRAMES).sort())
-    const used = new Set<string>(), use = (ops: readonly Op[]): void => { for (const op of ops) if (op[0] === 'use') { expect(s.parts[op[4]]).toBeDefined(); used.add(op[4]); use(s.parts[op[4]]) } }
+    const used = new Set<string>(), use = (ops: readonly Op[]): void => { for (const op of ops) if (op[0] === 'use') { expect(s.parts[op[4]]).toBeDefined(); used.add(op[4]); use(s.parts[op[4]]) } else if (op[0] === 'within') use(op[5]) }
     for (const [size, { first, views }] of Object.entries(s.sizes)) {
       const { w, h } = FRAMES[size as Size]
       expect(views[first]).toBeDefined()
@@ -147,7 +214,7 @@ describe('every scene', () => {
         view.taps.forEach((a, i) => view.taps.slice(i + 1).forEach(b => expect(crosses(a, b), `${size} ${name}: ${a} and ${b} share no ground`).toBe(false)))
         // Nearly everywhere a finger lands leads somewhere, and what leads to no thread leads to the widget's own page.
         expect(view.taps.reduce((sum, [, , , wide, high]) => sum + wide * high, 0) / ((w - 16) * (h - 16)), `${size} ${name} answers a finger`).toBeGreaterThan(0.87)
-        expect(view.taps.map(tap => tap[5])).toContain({ desk: 'desk', posts: 'channels', map: 'map' }[about])
+        expect(view.taps.map(tap => tap[5])).toContain({ desk: 'desk', posts: 'channels', map: 'map', tapestries: `page:${name}` }[about])
       }
     }
     expect(Object.keys(s.parts).filter(part => !used.has(part))).toEqual([])

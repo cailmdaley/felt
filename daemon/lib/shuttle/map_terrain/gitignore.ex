@@ -101,6 +101,31 @@ defmodule Shuttle.MapTerrain.Gitignore do
     end
   end
 
+  @doc """
+  Whether the repository that the absolute `path` lies in keeps it out of Git,
+  by any `.gitignore` from the repository's root down to the file. False for a
+  file in no repository.
+  """
+  @spec keeps_out?(Path.t()) :: boolean()
+  def keeps_out?(path) do
+    {inside, above} =
+      path
+      |> Path.dirname()
+      |> Stream.iterate(&Path.dirname/1)
+      |> Enum.take(length(Path.split(path)))
+      |> Enum.split_while(&(not FS.exists?(Path.join(&1, ".git"))))
+
+    case above do
+      [] ->
+        false
+
+      [root | _] ->
+        Enum.any?([root | inside], fn dir ->
+          ignored?(Path.relative_to(path, dir), load_gitignore(Path.join(dir, ".gitignore")))
+        end)
+    end
+  end
+
   defp path_ignored?(path, is_dir?, rules) do
     basename = Path.basename(path)
 
@@ -230,5 +255,4 @@ defmodule Shuttle.MapTerrain.Gitignore do
   defp escape_class_char("^"), do: "\\^"
   defp escape_class_char("-"), do: "\\-"
   defp escape_class_char(ch), do: ch
-
 end

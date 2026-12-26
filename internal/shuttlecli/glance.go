@@ -229,30 +229,36 @@ func chromeSandboxBlocked() bool {
 	return false
 }
 
+// headlessChrome is Chrome with a window of this size and a profile of its own
+// under tmp, told what to do by args.
+func (a *app) headlessChrome(ctx context.Context, tmp string, width, height int, args ...string) (*exec.Cmd, error) {
+	chrome, err := a.findChrome()
+	if err != nil {
+		return nil, err
+	}
+	flags := []string{
+		"--headless", "--disable-gpu", "--hide-scrollbars", "--no-first-run", "--no-default-browser-check",
+		"--user-data-dir=" + filepath.Join(tmp, "profile"),
+		fmt.Sprintf("--window-size=%d,%d", width, height),
+	}
+	if chromeSandboxBlocked() {
+		flags = append(flags, "--no-sandbox")
+	}
+	return a.env.CommandContext(ctx, chrome, append(flags, args...)...), nil
+}
+
 // screenshotFirstScreen renders page at desktop width in headless Chrome and
 // returns the PNG's path.
 func (a *app) screenshotFirstScreen(ctx context.Context, page, tmp string) (string, error) {
-	chrome, err := a.findChrome()
-	if err != nil {
-		return "", err
-	}
 	abs, err := filepath.Abs(page)
 	if err != nil {
 		return "", err
 	}
 	shot := filepath.Join(tmp, "first-screen.png")
-	args := []string{
-		"--headless", "--disable-gpu", "--hide-scrollbars", "--no-first-run", "--no-default-browser-check",
-		"--user-data-dir=" + filepath.Join(tmp, "profile"),
-		fmt.Sprintf("--window-size=%d,%d", glanceWidth, glanceHeight),
-		"--virtual-time-budget=3000",
-		"--screenshot=" + shot,
-		(&url.URL{Scheme: "file", Path: abs}).String(),
+	cmd, err := a.headlessChrome(ctx, tmp, glanceWidth, glanceHeight, "--virtual-time-budget=3000", "--screenshot="+shot, (&url.URL{Scheme: "file", Path: abs}).String())
+	if err != nil {
+		return "", err
 	}
-	if chromeSandboxBlocked() {
-		args = append([]string{"--no-sandbox"}, args...)
-	}
-	cmd := a.env.CommandContext(ctx, chrome, args...)
 	out, runErr := cmd.CombinedOutput()
 	if info, err := os.Stat(shot); err == nil && info.Size() > 0 {
 		return shot, nil

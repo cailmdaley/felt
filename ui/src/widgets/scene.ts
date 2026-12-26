@@ -4,21 +4,23 @@
 // tapped. So a scene is plain data: what to draw, in order, and what lies
 // under a finger.
 
-/** `book`, `mono` and `sign` are the board's three voices (styles/type.css); the painter sets each in the phone's nearest face. */
-export type Voice = 'book' | 'mono' | 'sign'
+/** `book`, `mono` and `sign` are the board's three voices (styles/type.css), the others those that a worker's own page may speak in; the painter sets each in the phone's nearest face. */
+export type Voice = 'book' | 'mono' | 'sign' | 'sans' | 'rounded' | 'georgia' | 'palatino' | 'baskerville' | 'hoefler' | 'didot' | 'cochin' | 'times' | 'avenir' | 'futura' | 'optima'
 /** A voice, its weight, and `italic`: `book 600`, `book 400 italic`. */
 export type Face = `${Voice} ${number}` | `${Voice} ${number} italic`
 export type Align = 0 | 1 | 2
 
 /** One thing to draw. Colors are `#rrggbb` or `#rrggbbaa`; places are points from the frame's top left; text stands on its baseline. */
 export type Op =
-  /** A shape filled, or stroked `width` wide. */
+  /** A shape filled, or stroked `width` wide, in dashes where they are given. */
   | ['fill', path: string, color: string]
-  | ['line', path: string, color: string, width: number]
+  | ['line', path: string, color: string, width: number, dash?: number[]]
   /** A drawing in its own units, moved to (x, y) and scaled by k. */
   | ['mark', x: number, y: number, k: number, path: string, color: string, width?: number]
   /** Words wrapped to `w`, at most `lines` of them, `lead` apart; the last ends in an ellipsis where words are left over. */
   | ['text', x: number, y: number, w: number, lines: number, face: Face, size: number, lead: number, color: string, words: string, align?: Align | undefined, halo?: string | undefined]
+  /** One line set to be `w` wide whatever the phone's face makes of it, and turned `turn` degrees round its start. */
+  | ['set', x: number, y: number, w: number, face: Face, size: number, color: string, words: string, turn?: number]
   /** One line in small caps, tracked, and set smaller where it is wider than `w`. */
   | ['caps', x: number, y: number, w: number, face: Face, size: number, color: string, words: string, align?: Align | undefined, halo?: string | undefined]
   /** Dots of one kind, their places one after another (x, y, x, y…), filled, or drawn `width` wide. */
@@ -31,13 +33,16 @@ export type Op =
   | ['fade', x: number, y: number, w: number, h: number, from: string, to: string, across?: 1]
   /** A picture in cells, left to right and down: a palette (six hex digits a color) and one letter of {@link CELLS} a cell, a run of one written as the letter, `!`, and its length in base 36, `;`. */
   | ['cells', x: number, y: number, w: number, h: number, columns: number, palette: string, cells: string]
+  /** Things of which only what lies in a rectangle shows. At the outermost one's edges shapes are cut, while a line of words stands whole or not at all, and so does a rectangle no higher than a line can be, 40. */
+  | ['within', x: number, y: number, w: number, h: number, ops: Op[]]
   /** One of {@link Scene.parts}, moved to (x, y) and scaled by k. */
   | ['use', x: number, y: number, k: number, part: string]
 
 /**
- * What lies under a finger in a frame. `open` goes to Rex, to a thread
- * (`<uid>@<origin>`) or to one of Shuttle's own pages (`desk`, `map`,
- * `channels`); `on` and `back` turn to another place of the widget.
+ * What lies under a finger in a frame. `open` goes to Rex: to a thread
+ * (`<uid>@<origin>`), to a thread's tapestry (`page:<uid>@<origin>`), or to one
+ * of Shuttle's own pages (`desk`, `map`, `channels`). `on` and `back` turn to
+ * another place of the widget.
  */
 export type Tap = [does: 'open' | 'on' | 'back', x: number, y: number, w: number, h: number, where: string]
 
@@ -121,6 +126,8 @@ export interface Subject {
   lock: Lock
   /** Where the widget can stand, in the order a finger steps through them; it opens on the first. A still picture has one place. */
   places: string[]
+  /** Whether a place can be drawn before a finger asks for it; every one can where this is absent. */
+  ahead?(place: string): boolean
   view(parts: Parts, frame: Frame, place: string): View
 }
 /** The one place of a still picture. */

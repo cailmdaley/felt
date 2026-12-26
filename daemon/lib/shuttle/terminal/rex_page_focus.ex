@@ -15,6 +15,9 @@ defmodule Shuttle.Terminal.RexPageFocus do
     tracks `single_open[client_id]` so the Focus-In arriving right after `✓` dismissal is
     suppressed once (no loop), while explicit taps (`trigger: "tap"`) always open and
     switching sessions re-arms auto-open.
+  - A link handed out to a page (`Shuttle.Go.link/2`) is a wish to see it: `expect/2` has
+    the next focus or tap there open it even where its reader last dismissed it, and open
+    another of this daemon's pages in its place when the link was for that one.
   """
   use Agent
 
@@ -23,9 +26,13 @@ defmodule Shuttle.Terminal.RexPageFocus do
 
   @focus_debounce_ms 1_500
   @tap_debounce_ms 800
+  # How long after a link was handed out its page still opens by itself.
+  @expected_ms 120_000
 
-  def start_link(_opts \\ []),
-    do: Agent.start_link(fn -> %{recent: %{}, single_open: %{}} end, name: __MODULE__)
+  def start_link(_opts \\ []), do: Agent.start_link(&nothing_open/0, name: __MODULE__)
+
+  @doc false
+  def nothing_open, do: %{recent: %{}, single_open: %{}, expected: nil}
 
   @doc "Clear suppressed single-pane dismiss state after iOS navigates elsewhere (e.g. Go)."
   def clear_single_open do
@@ -34,17 +41,44 @@ defmodule Shuttle.Terminal.RexPageFocus do
     :exit, _ -> :ok
   end
 
+  @doc """
+  Someone is on their way to the page in `block_id` by a link: the next focus or
+  tap there opens it, or `url` in its place.
+  """
+  @spec expect(String.t() | nil, String.t() | nil, keyword()) :: :ok
+  def expect(block_id, url \\ nil, opts \\ [])
+  def expect(nil, _url, _opts), do: :ok
+
+  def expect(block_id, url, opts) do
+    url =
+      case normalize_loopback(url) do
+        {:ok, url} -> url
+        {:skip, _} -> nil
+      end
+
+    await(%{block_id: block_id, url: url, until: now_ms(opts) + @expected_ms})
+  end
+
+  defp await(expected) do
+    Agent.update(server(), &%{&1 | expected: expected})
+  catch
+    :exit, _ -> :ok
+  end
+
   @doc "Process a focus or tap event from a Rex page-holder pane."
   @spec handle(module(), String.t(), String.t(), String.t(), keyword()) ::
           {:ok, map()} | {:error, term()}
   def handle(runner, block_id, url, trigger \\ "focus", opts \\ []) do
-    now_ms = Keyword.get_lazy(opts, :now_ms, fn -> System.monotonic_time(:millisecond) end)
+    now_ms = now_ms(opts)
     trigger = if trigger == "tap", do: "tap", else: "focus"
 
     with {:ok, direct_url} <- normalize_loopback(url),
          {:ok, kind, sid} <- locate_page_block(block_id),
          {:ok, owner} <- ios_block_owner(runner, sid, block_id) do
-      case decide(owner, block_id, kind, trigger, now_ms) do
+      expected = expected(owner, block_id, kind, now_ms)
+      direct_url = (expected && expected.url) || direct_url
+
+      case if(expected, do: :open, else: decide(owner, block_id, kind, trigger, now_ms)) do
         {:skip, reason} ->
           {:ok, %{opened: false, reason: reason}}
 
@@ -55,6 +89,7 @@ defmodule Shuttle.Terminal.RexPageFocus do
 
             {:error, _} = error ->
               rollback_open(owner, block_id)
+              if expected, do: await(expected)
               error
           end
       end
@@ -164,6 +199,22 @@ defmodule Shuttle.Terminal.RexPageFocus do
     end
   end
 
+  defp now_ms(opts),
+    do: Keyword.get_lazy(opts, :now_ms, fn -> System.monotonic_time(:millisecond) end)
+
+  # The link that brings `owner` to this page, taken once, or nil.
+  defp expected(owner, block_id, kind, now_ms) do
+    Agent.get_and_update(server(), fn
+      %{expected: %{block_id: ^block_id, until: until} = expected} = state when now_ms <= until ->
+        {expected, %{opened(state, owner, block_id, kind, now_ms) | expected: nil}}
+
+      state ->
+        {nil, state}
+    end)
+  catch
+    :exit, _ -> nil
+  end
+
   defp decide(owner, block_id, kind, trigger, now_ms) do
     debounce_ms = if trigger == "tap", do: @tap_debounce_ms, else: @focus_debounce_ms
 
@@ -179,18 +230,20 @@ defmodule Shuttle.Terminal.RexPageFocus do
           {{:skip, "debounced"}, state}
 
         true ->
-          next_recent = Map.put(state.recent, {owner, block_id}, now_ms)
-
-          next_single =
-            if kind == :single,
-              do: Map.put(state.single_open, owner, block_id),
-              else: Map.delete(state.single_open, owner)
-
-          {:open, %{state | recent: next_recent, single_open: next_single}}
+          {:open, opened(state, owner, block_id, kind, now_ms)}
       end
     end)
   catch
     :exit, _ -> :open
+  end
+
+  defp opened(state, owner, block_id, kind, now_ms) do
+    single_open =
+      if kind == :single,
+        do: Map.put(state.single_open, owner, block_id),
+        else: Map.delete(state.single_open, owner)
+
+    %{state | recent: Map.put(state.recent, {owner, block_id}, now_ms), single_open: single_open}
   end
 
   defp rollback_open(owner, block_id) do

@@ -38,6 +38,7 @@ felt/
 ├── ui/                      TypeScript board; npm run build produces ui/dist
 │   ├── src/sdk/             the Shuttle primitives, served as /sdk/shuttle-sdk.js
 │   ├── src/widgets/         what phone widgets show, served as /sdk/shuttle-widgets.js
+│   ├── src/drawn/           a page draws itself for a phone widget, served as /sdk/drawn-runtime.js
 │   ├── src/board/views/     the board's registered views (BoardViewPlugin)
 │   ├── src/board/workspace/change/  Git change reader, validation, and review controls
 │   ├── src/map/render/      Three.js theme, texture, and material builders (main thread only)

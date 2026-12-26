@@ -5,7 +5,7 @@
 export const suites = {
   workspace: 185, changeSmoke: 5, consolePicker: 5, actionMenu: 9, modalOverlays: 9, threadPage: 4,
   deskPage: 7, channelsPage: 5, forms: 8, popovers: 8, channels: 37, railGesture: 58,
-  fleetMapGestures: 125, fleetMapSelection: 60, fleetMapWork: 60, requestBudget: 4, performance: 10, voice: 14,
+  fleetMapGestures: 125, fleetMapSelection: 60, fleetMapWork: 60, requestBudget: 4, performance: 10, voice: 14, drawnPage: 4,
 }
 
 /** The suites that `--shard=index/count` names, longest placed first on the lightest shard; all of them without a shard. */

@@ -230,6 +230,7 @@ func (a *app) rootCmd() *cobra.Command {
 		a.pauseCmd(),
 		a.takeCmd(),
 		a.tapestryCmd(),
+		a.drawPageCmd(),
 		a.shuttleInboxCmd(),
 		a.shuttleSayCmd(),
 		a.listenCmd(),

@@ -190,6 +190,35 @@ defmodule ShuttleWeb.FileControllerTest do
       assert is_integer(mtime)
     end
 
+    @tag :tmp_dir
+    test "file-info says on request whether the repository keeps a file out of Git", %{
+      tmp_dir: dir
+    } do
+      private = Path.join(dir, ".felt/life/private")
+      File.mkdir_p!(Path.join(dir, ".git"))
+      File.mkdir_p!(Path.join(private, "letter"))
+      File.write!(Path.join(dir, ".gitignore"), ".felt/life/private/\n")
+      File.write!(Path.join(dir, ".felt/.gitignore"), "*.tmp\n")
+
+      for {path, ignored} <- [
+            {Path.join(private, "letter/tapestry.html"), true},
+            {Path.join(dir, ".felt/life/open/tapestry.html"), false},
+            {Path.join(dir, ".felt/life/open/page.tmp"), true}
+          ] do
+        url = "/api/v1/file-info?path=#{URI.encode_www_form(path)}"
+
+        assert %{"ignored" => ^ignored} =
+                 get(api_conn(), url <> "&ignored=1") |> json_response(200)
+
+        refute get(api_conn(), url) |> json_response(200) |> Map.has_key?("ignored")
+      end
+
+      # A file in no repository is nobody's secret.
+      assert %{"ignored" => false} =
+               get(api_conn(), "/api/v1/file-info?path=/nowhere/page.html&ignored=1")
+               |> json_response(200)
+    end
+
     test "file-info returns an explicit absent revision for a missing path" do
       conn = get(api_conn(), "/api/v1/file-info?path=#{URI.encode_www_form(tmp_path("missing"))}")
 
@@ -570,6 +599,27 @@ defmodule ShuttleWeb.FileControllerTest do
       api_conn()
       |> put_req_header("sec-fetch-dest", "iframe")
       |> get("/api/v1/file?path=#{URI.encode_www_form(path)}&origin=file-owner")
+    end
+
+    @tag :tmp_dir
+    test "asked for as a drawing also gets the script that draws it", %{tmp_dir: dir} do
+      path = Path.join(dir, "deck.html")
+      File.write!(path, "<head></head>")
+      asset = "/api/v1/file-assets/local/#{String.trim_leading(path, "/")}?drawn=1"
+      page = fn -> api_conn() |> put_req_header("sec-fetch-dest", "iframe") |> get(asset) end
+
+      # A bundle that draws no pages leaves the page as it is.
+      assert page.().resp_body == "<head></head>"
+
+      sdk = Path.join(Shuttle.Env.get("SHUTTLE_UI_DIST"), "sdk")
+      File.mkdir_p!(sdk)
+      File.write!(Path.join(sdk, "drawn-runtime.js"), "draw()")
+      conn = page.()
+
+      assert conn.resp_body ==
+               "<head><script data-shuttle-framed-runtime>uncached()draw()</script></head>"
+
+      assert get_resp_header(conn, "content-security-policy") == [@sandbox_policy]
     end
 
     @tag :tmp_dir

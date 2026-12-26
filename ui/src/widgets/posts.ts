@@ -81,12 +81,14 @@ export function posts(
 
     /** A post under its thread's name, on a fibre of its thread's color. */
     function drawn({ item, channel }: Said): Sheet['draw'] {
-      const sheet = new Sheet(), card = item.card, left = 44, base = 18, right = 14 + across, kind = kindWord(item), hue = line(card)
+      const sheet = new Sheet(), card = item.card, left = 44, base = 18, right = 14 + across, name = slug(card), word = kindWord(item), hue = line(card)
+      // What kind of post it is stands whole beside the name, or not at all.
+      const kind = word && name.length * 8.2 + word.length * 6.5 + 7 < right - left - 38 ? word : ''
       hang(sheet, item, 19, [32, base - 5], hue)
       sheet.put(['runs', left, base, right - left - 38, [
-        run('sign 600', 15.5, hue, slug(card)),
+        run('sign 600', 15.5, hue, name),
         ...(kind ? [run('book 600 italic', 13, ink('--kbn-owed-deep'), kind)] : []),
-        ...(channel.misc || channel.name === slug(card) ? [] : [run(tight ? 'sign 600' : 'sign 400', 13, quiet, `#${channel.name}`)]),
+        ...(channel.misc || channel.name === name ? [] : [run(tight ? 'sign 600' : 'sign 400', 13, quiet, `#${channel.name}`)]),
       ]])
       sheet.text(right, base, 40, tight ? 'mono 600' : 'mono 400', tight ? 13 : 12, quiet, relativeAge(item.at, now, { short: true }), { align: 2 })
       return sheet.text(left, base + 18.5, right - left, tight ? 'book 600' : 'book 400', tight ? 16 : 14, ink('--kbn-ink-soft'), clip(wordsOf(item), 156), { lines: tight ? 2 : 3, lead: 17 }).draw

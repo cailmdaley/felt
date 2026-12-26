@@ -24,7 +24,7 @@ defmodule ShuttleWeb.RexPageFocusControllerTest do
     RexFamilyStore.write(dir, [@root, @root <> "/a"])
 
     # Isolate the focus state agent per test.
-    focus_pid = start_supervised!({Agent, fn -> %{recent: %{}, single_open: %{}} end})
+    focus_pid = start_supervised!({Agent, &RexPageFocus.nothing_open/0})
     Env.put_server(RexPageFocus, focus_pid)
 
     FakeRex.clients([
@@ -178,6 +178,72 @@ defmodule ShuttleWeb.RexPageFocusControllerTest do
 
     assert {:ok, %{opened: true}} =
              RexPageFocus.handle(FakeRex, desk_bid, url, "focus", now_ms: 45_200)
+  end
+
+  test "a link opens its page even where the reader last dismissed it, or another page over the tab, once" do
+    assert {:ok, %{"session_id" => sid, "page_block_id" => desk_bid} = desk} =
+             RexLayout.ensure_surface(FakeRex, :desk)
+
+    set_owner(sid, desk_bid, "client:ios")
+    url = "http://localhost:4000/desk"
+    focus = &RexPageFocus.handle(FakeRex, desk_bid, url, "focus", now_ms: &1)
+
+    # The page stands open and Rex is left; coming back alone would take the
+    # focus for the page's dismissal.
+    assert {:ok, %{opened: true}} = focus.(10_000)
+    RexPageFocus.expect(desk_bid, nil, now_ms: 60_000)
+    assert {:ok, %{opened: true, url: "http://127.0.0.1:4000/desk"}} = focus.(61_000)
+    assert {:ok, %{opened: false, reason: "dismiss_suppressed"}} = focus.(65_000)
+
+    # A failed open leaves the link standing for the next focus.
+    RexPageFocus.expect(desk_bid, "http://localhost:4000/thread?f=a@b", now_ms: 100_000)
+    FakeRex.reply("client.perform", {"transient error", 1})
+    assert {:error, _} = focus.(101_000)
+    FakeRex.clear_reply("client.perform")
+
+    assert {:ok, %{opened: true, url: "http://127.0.0.1:4000/thread?f=a@b"}} = focus.(101_200)
+
+    # What it was for is shown once: the tab's own page opens by a tap after.
+    assert {:ok, %{opened: true, url: "http://127.0.0.1:4000/desk"}} =
+             RexPageFocus.handle(FakeRex, desk_bid, url, "tap", now_ms: 110_000)
+
+    # A link nobody followed in time is forgotten.
+    RexPageFocus.expect(desk_bid, "http://localhost:4000/thread?f=a@b", now_ms: 200_000)
+    assert {:ok, %{opened: false, reason: "dismiss_suppressed"}} = focus.(330_000)
+
+    # The route that hands out links says so itself.
+    body = Jason.encode!(%{target: "desk", show: "/thread?f=#{@uid}@hub&view=tapestry"})
+    Env.put_app_env(:terminal_backend, Backend)
+
+    Env.put_env(
+      "SHUTTLE_HOST_CONFIG_FILE",
+      listening(Path.dirname(Shuttle.Env.get("SHUTTLE_HOST_CONFIG_FILE")))
+    )
+
+    assert %{"place" => "desk"} =
+             post(api_conn(), "/api/v1/go/link", body) |> json_response(200)
+
+    assert desk["page_block_id"] == desk_bid
+
+    assert %{"opened" => true, "url" => "http://127.0.0.1:4000/thread?f=" <> _} =
+             post_focus(%{block_id: desk_bid, url: url}) |> json_response(200)
+
+    for show <- ["https://example.com/", "//example.com/", "desk"] do
+      assert post(api_conn(), "/api/v1/go/link", Jason.encode!(%{target: "desk", show: show}))
+             |> json_response(400)
+    end
+  end
+
+  # This host's config with a TCP port that Chrome and Rex's own browser reach.
+  defp listening(dir) do
+    path = Path.join(dir, "listening.json")
+
+    File.write!(
+      path,
+      ~s({"listen":"tcp://127.0.0.1:4000","pages":{"enabled":true,"base":"http://hub.test:4000","desk":true}})
+    )
+
+    path
   end
 
   test "recognizes Tab 1 family views stored in bindings doc[\"views\"]" do

@@ -17,12 +17,13 @@ import { localHour, zone } from '../sdk/civilDay.js'
 import { desk } from './desk.js'
 import { map } from './map.js'
 import { posts } from './posts.js'
+import { tapestries } from './tapestry.js'
 import { frameOf, Parts, SIZES, type Scene, type Size, type Subject } from './scene.js'
 
 export type { Op, Scene, Tap, View } from './scene.js'
 
 export interface Ask {
-  view: 'desk' | 'posts' | 'map'
+  view: 'desk' | 'posts' | 'map' | 'tapestries'
   /** The size that asks, as iOS names it; one with no picture of its own counts as the smallest. */
   size?: string
   /**
@@ -68,11 +69,12 @@ const bytes = (value: unknown): number => new TextEncoder().encode(JSON.stringif
 export async function scene(ask: Ask, read: Read): Promise<Scene> {
   const now = ask.now ?? Date.now(), own = frameOf(ask.size).size
   const stands: Partial<Record<Size, string>> = { [own]: '', ...(ask.at?.startsWith('{') ? JSON.parse(ask.at) as object : { [own]: ask.at ?? '' }) }
-  return bound(await subject(ask, now, read), now, own, stands)
+  return bound(await subject(ask, now, read, Object.values(stands)), now, own, stands)
 }
 
-async function subject(ask: Ask, now: number, read: Read): Promise<Subject> {
+async function subject(ask: Ask, now: number, read: Read, standing: readonly string[]): Promise<Subject> {
   const hour = localHour(now, zone(ask.zone ?? 'UTC')), night = isNightHour(hour)
+  if (ask.view === 'tapestries') return tapestries(read, { now, night, standing, startOfDay: now - hour * 3_600_000 })
   if (ask.view === 'map') {
     const [terrain, live] = await Promise.all([read('/api/v1/map/terrain'), read(LIVE_FEED)]), { atlas, land, bundle } = world(terrain)
     carryStates(atlas, { ...bundle, cities: mergeCompositeSnapshot(bundle.cities, live).cities })
@@ -126,10 +128,10 @@ function bound(shown: Subject, now: number, own: Size, stands: Partial<Record<Si
   for (let away = 1, room = true; room && away < places.length; away++) {
     for (const way of [away, -away]) for (const size of using) {
       const place = places[standing(size) + way]
-      if (room && place !== undefined) room = hold(size, place)
+      if (room && place !== undefined && shown.ahead?.(place) !== false) room = hold(size, place)
     }
   }
   return out
 }
 /** The parts that `ops` use. */
-const used = (ops: Scene['parts'][string]): string[] => ops.flatMap(op => op[0] === 'use' ? [op[4]] : [])
+const used = (ops: Scene['parts'][string]): string[] => ops.flatMap(op => op[0] === 'use' ? [op[4]] : op[0] === 'within' ? used(op[5]) : [])

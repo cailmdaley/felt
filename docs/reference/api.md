@@ -109,8 +109,8 @@ With `~/.config/shuttle/people.json` active ([Who may call the daemon](../shuttl
 | `POST /transition` | owner-routed | Verdict write (tempered, discarded, awaiting review) |
 | `POST /attach` | local | Open a live worker or past-session viewer in local Rex/SSH tmux (`select_only: true` focuses an existing Rex window without launching/raising) |
 | `POST /go` | owner-routed | Show a fiber's live worker or view-only Rex place (`{fiber_id, origin, platform?, live_only?}`), or open a global Rex tab (`{"target": "desk"\|"map"\|"channels"}`). The Mac's app moves unless `platform` is `"ios"` or `client_id` names the Rex app that asked |
-| `POST /go/link` | owner-routed | The same place as a link, moving no app (`{fiber_id, origin}` or `{"target": …}` → `{url, place}`). `url` is the session and tab as Rex's own Copy Tab Link writes them (`rex://session/session:<id>?window_id=window:<id>`), which opens wherever Rex has the owner's server among its hosts, or null when no link can lead there |
-| `POST /rex/page-focus` | local | iOS `page-holder.sh` Focus-In/tap hook opening loopback URLs in Rex's in-app browser and bouncing worker splits back to Chat |
+| `POST /go/link` | owner-routed | The same place as a link, moving no app (`{fiber_id, origin}` or `{"target": …}` → `{url, place}`). `url` is the session and tab as Rex's own Copy Tab Link writes them (`rex://session/session:<id>?window_id=window:<id>`), which opens wherever Rex has the owner's server among its hosts, or null when no link can lead there. On a phone that follows it to a page's tab, the page opens over the tab by itself. With a target, `show` is the path and query of another of this daemon's pages (`/thread?f=…&view=tapestry`), which then opens there instead |
+| `POST /rex/page-focus` | local | iOS `page-holder.sh` Focus-In/tap hook opening loopback URLs in Rex's in-app browser and bouncing worker splits back to Chat; for two minutes after `/go/link` led to a tab, its next focus opens what the link was for |
 | `GET /palette` | local (cached) | Entries and contextual lifecycle actions for Rex's `⌘P` palette (`session_id`, `window_id`, `block_id`); `show` is `open`, `finished` or `focused` for a part of it |
 | `GET /now` | local (cached) | What waits on the human, what runs and what just ended across the fleet, one row a thread with the words to read (`items`), and the agents recent threads ran (`starts`), for Rex's **Shuttle: Now…** |
 | `POST /palette/focus` | local | Record the focused fiber for a Rex Desk/Map/Channels tab (`{page, fiber_id?, origin?}`) |
@@ -126,10 +126,11 @@ With `~/.config/shuttle/people.json` active ([Who may call the daemon](../shuttl
 | `GET /agents` | host-addressed | Effective agent registry (`shuttle agents --json`) |
 | `POST /agents/effort` | host-addressed | Set or reset (`effort: null`) an agent's default effort override |
 | `GET /roles` | local | Deduplicated, sorted role charters (`{slug, id, name, outcome, address?}`) |
-| `GET /file-info` | owner-routed | Existence, mtime, size, and `readable` without downloading bytes |
+| `GET /file-info` | owner-routed | Existence, mtime, size, and `readable` without downloading bytes; `ignored=1` adds `ignored`, whether the file's repository keeps it out of Git |
+| `GET /drawing` | local | The first screen of an HTML page as a phone sees it, in the [drawing operations of the phone widgets](../dev/widgets.md#a-page-as-a-drawing): `{light, dark}` for the page at `path` on `origin`, as it was `at` its `modified_at` (`ETag`/304). A headless Chrome on this host draws it in about a second, once for each version of the page; 502 with the reason where it can't |
 | `POST /fibers/<id>/change` | owner-routed | Bake constitution change into host cache (`{origin?, pr?}` → `{path, report}`; coalesced per fiber/PR) |
 | `GET /changes/<id>` | owner-routed | List `shuttle.change.prs` metadata from GitHub via `shuttle change <id> --list --json` |
-| `GET /file-assets/:origin/*path` | owner-routed | Path-shaped `/file` alias so HTML reports resolve relative CSS/images/scripts |
+| `GET /file-assets/:origin/*path` | owner-routed | Path-shaped `/file` alias so HTML reports resolve relative CSS/images/scripts. A page asked for by a frame with `drawn=1` hands that frame a drawing of itself |
 | `GET /felt-stores` | fleet-aggregating | Registered stores and `browser_capable` across hosts |
 | `POST /felt-stores` | host-addressed | Save `felt_stores` / `notes_only` lists (`expected_digest` for `409` optimistic concurrency) |
 | `GET /config` | host-addressed | Metadata for all five operator config files (`stores`, `projects`, `agents`, `remotes`, `host`) |

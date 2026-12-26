@@ -436,7 +436,8 @@ it('every font size, leading, family, tracking and case names a role from styles
   const defined = definedTokens()
   const found = files(SRC).flatMap((path) => {
     const file = relative(SRC, path)
-    if (file === OWNER) return []
+    // `drawn/` draws the pages that workers write, which are set in their own type.
+    if (file === OWNER || file.startsWith('drawn/')) return []
     return violations(file, readFileSync(path, 'utf8'), defined)
   })
   expect(found, `type outside ${OWNER}:\n${found.join('\n')}`).toEqual([])

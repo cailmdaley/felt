@@ -81,7 +81,8 @@ const fiberPath = (card: KanbanCard): string => {
  * One constitution, alone at its own address: the board's view of it
  * ({@link FamilyPage}) with no workspace around it. When the constitution is a
  * family root or has sub-threads, a mode bar toggles between its **Posts**
- * stream and **Tapestry** (defaulting to Posts on a family root). Going
+ * stream and **Tapestry** (defaulting to Posts on a family root, unless its
+ * address asks for the tapestry). Going
  * to another fiber moves Rex there when the page stands in a Rex pane
  * (`in=rex`), and otherwise opens that fiber's page in its place. Its lead
  * tapestry sits full-bleed in place with no fold chrome; a file shown full
@@ -179,6 +180,7 @@ export class ThreadPage {
     this.feed = feed
     this.opts = opts
     this.fiber = opts.route.fiber!
+    if (opts.route.tapestry) this.localTab = 'tapestry'
     this.leads = new Leads(opts.base, () => this.disposed)
     this.usageTracker = new SessionUsageTracker(opts.base, () => {
       const current = this.card()
@@ -366,7 +368,7 @@ export class ThreadPage {
         this.modeCardUid = uid
         this.selectedChangeFile = null
         this.disposeChanges()
-        this.mode = isRoot && hasPostsMode ? 'posts' : 'files'
+        this.mode = isRoot && hasPostsMode && !this.opts.route.tapestry ? 'posts' : 'files'
         this.stream.reset()
       }
       const hasChangeFile = this.feed.sends.sends(card).some(send => isChangeFile(send.fullPath))

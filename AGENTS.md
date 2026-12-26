@@ -31,7 +31,7 @@ the daemon's included); publish with `felt sync --push`.
 | Releases and the plugin | [`docs/dev/releasing.md`](docs/dev/releasing.md) |
 | Codebase layout, suites, headless browser recipe | [`docs/dev/layout.md`](docs/dev/layout.md) |
 | Board elements, navigation, UI SDK | [`elements.md`](docs/dev/elements.md), [`navigation.md`](docs/dev/navigation.md), [`ui-sdk.md`](docs/dev/ui-sdk.md) |
-| Phone widgets: the scenes, the map without a GPU | [`docs/dev/widgets.md`](docs/dev/widgets.md) |
+| Phone widgets: the scenes, the map without a GPU, a page as a drawing | [`docs/dev/widgets.md`](docs/dev/widgets.md) |
 | Writing a test: tiers, fixtures, suite slot, CI | [`docs/dev/testing.md`](docs/dev/testing.md) |
 | Running a change to look at it | [`.agents/skills/verify/SKILL.md`](.agents/skills/verify/SKILL.md) |
 | Installing, keep-alive, Rex, Remote Control | [`docs/shuttle/installation.md`](docs/shuttle/installation.md) |

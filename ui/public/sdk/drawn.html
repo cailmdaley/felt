@@ -1,0 +1,37 @@
+<!doctype html>
+<!--
+  A page as two drawings, by day and by night: `drawn.html?page=<address>&w=<px>&h=<px>`.
+  The address is one of this daemon's, asked for with `drawn=1`, so the page in
+  each frame draws itself (ui/src/drawn/) and posts what it drew. Once both have
+  answered, `#drawn` holds `{light, dark}` as base64 JSON for headless Chrome to
+  print (`shuttle draw-page`); a page that could not be drawn has `{failed}`.
+-->
+<html lang="en">
+<meta charset="utf-8">
+<title>Drawing</title>
+<style>body { margin: 0; white-space: nowrap } iframe { border: 0 } pre { display: none }</style>
+<body>
+<script>
+  const asked = new URLSearchParams(location.search), looks = ['light', 'dark'], drawn = {}
+  const frames = looks.map(look => {
+    const frame = document.createElement('iframe')
+    // A frame's own color scheme is what the page in it takes the reader to prefer.
+    frame.style.cssText = `color-scheme: ${look}; width: ${Number(asked.get('w'))}px; height: ${Number(asked.get('h'))}px`
+    frame.src = new URL(asked.get('page'), location.origin).pathname + new URL(asked.get('page'), location.origin).search
+    return frame
+  })
+  addEventListener('message', event => {
+    const at = frames.findIndex(frame => frame.contentWindow === event.source)
+    if (at < 0 || drawn[looks[at]]) return
+    drawn[looks[at]] = event.data?.drawn ?? { failed: String(event.data?.failed ?? 'nothing drawn') }
+    if (!looks.every(look => drawn[look])) return
+    const bytes = new TextEncoder().encode(JSON.stringify(drawn))
+    const held = document.createElement('pre')
+    held.id = 'drawn'
+    held.textContent = btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join(''))
+    document.body.append(held)
+  })
+  document.body.append(...frames)
+</script>
+</body>
+</html>

@@ -132,6 +132,8 @@ defmodule ShuttleWeb.Router do
     # Cheap owner-routed file metadata for the board's live readers. The UI can
     # detect a changed or newly-created embed without downloading the artifact.
     get("/file-info", FileController, :info)
+    # A page's first screen in drawing operations, for a phone's widget.
+    get("/drawing", DrawingController, :show)
     get("/felt-stores", FeltStoresController, :show)
     post("/felt-stores", FeltStoresController, :create)
     # The operator files as text, owner-routed: the settings page reads and

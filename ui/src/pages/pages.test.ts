@@ -49,6 +49,8 @@ describe('a page\'s address', () => {
       .toStrictEqual({ page: 'thread', fiber: { uid: '01KV', host: 'umber' }, inRex: false, inMap: true })
     expect(parsePageRoute({ protocol: 'http:', pathname: '/thread', search: '?f=01KV@umber&from=map' }))
       .toStrictEqual({ page: 'thread', fiber: { uid: '01KV', host: 'umber' }, inRex: false, inMap: false, from: 'map' })
+    expect(parsePageRoute({ protocol: 'http:', pathname: '/thread', search: '?f=01KV@umber&view=tapestry' }))
+      .toStrictEqual({ page: 'thread', fiber: { uid: '01KV', host: 'umber' }, inRex: false, inMap: false, tapestry: true })
     // An `f` without both halves names no fiber.
     for (const f of ['01KV', '@umber', '01KV@', '']) expect(parsePageRoute({ protocol: 'http:', pathname: '/thread', search: `?f=${f}` }).fiber).toBeUndefined()
   })
@@ -59,8 +61,9 @@ describe('a page\'s address', () => {
     expect(threadHref('file:///d/index.html?example=threads&page=thread&f=a@h', { uid: 'b', host: 'g' })).toBe('file:///d/index.html?example=threads&page=thread&f=b%40g')
     expect(pageHref('http://127.0.0.1:4000/thread?f=a@h', 'desk')).toBe('http://127.0.0.1:4000/desk')
     expect(pageHref('file:///d/index.html?example=threads&page=thread&f=a@h', 'desk')).toBe('file:///d/index.html?example=threads&page=desk')
-    // The words for one thread's box stay with it.
-    expect(threadHref('http://127.0.0.1:4000/thread?f=a@h&say=hi', { uid: 'b', host: 'g' })).toBe('http://127.0.0.1:4000/thread?f=b%40g')
+    // The words for one thread's box stay with it, and so does the tab it was opened on.
+    expect(threadHref('http://127.0.0.1:4000/thread?f=a@h&say=hi&view=tapestry', { uid: 'b', host: 'g' })).toBe('http://127.0.0.1:4000/thread?f=b%40g')
+    expect(pageHref('http://127.0.0.1:4000/thread?f=a@h&view=tapestry', 'desk')).toBe('http://127.0.0.1:4000/desk')
   })
 
   it('a fiber opened from the map says so, and one opened from the map\'s frame opens in the whole tab', () => {
@@ -746,6 +749,13 @@ describe('the thread page', () => {
     const { page: noSessionPage } = await open(`?f=thread-review@${WORKSPACE_HOST}`)
     expect(noSessionPage.el.querySelector<HTMLElement>('[data-part="thread-dock"]')!.hidden).toBe(false)
     expect(noSessionPage.el.querySelector<HTMLElement>('[data-part="thread-dock"] [data-part="context-meter"]')!.hidden).toBe(true)
+  })
+
+  it('opens a family root on its tapestry where its address asks for it', async () => {
+    const { page } = await open(`?f=${WORKSPACE_UID}@${WORKSPACE_HOST}&view=tapestry`)
+    expect(page.el.querySelector('.pg-mode-pill[aria-selected="true"]')!.getAttribute('data-mode')).toBe('files')
+    expect(page.el.querySelector<HTMLElement>('.pg-posts')!.hidden).toBe(true)
+    expect(page.el.querySelector<HTMLElement>('.ws-family-page')!.hidden).toBe(false)
   })
 
   it('defaults a family root to Posts mode, renders its stream, routes post clicks through go/navigate, toggles to Tapestry, and sends composer messages via dispatch', async () => {

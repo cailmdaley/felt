@@ -9,7 +9,9 @@ defmodule ShuttleWeb.FileController do
   fallback, conditional `ETag`/304, and byte ranges); remote paths relay bytes,
   validators, and range metadata from the owning daemon. Every response passes
   through `ShuttleWeb.FileSecurityPlug`. HTML pages loaded into a frame
-  (`Sec-Fetch-Dest: iframe`) receive `framed-runtime.js` at their head.
+  (`Sec-Fetch-Dest: iframe`) receive `framed-runtime.js` at their head, and one
+  asked for with `drawn=1` also the script that hands its frame a drawing of it
+  (`Shuttle.PageDrawings`).
   """
 
   use Phoenix.Controller, formats: [:json]
@@ -21,9 +23,16 @@ defmodule ShuttleWeb.FileController do
   alias ShuttleWeb.FileServe
 
   def show(conn, %{"path" => path} = params) when is_binary(path) and path != "" do
-    if framed_page?(conn, path),
-      do: serve_framed(conn, path, Map.get(params, "origin")),
-      else: serve(conn, path, Map.get(params, "origin"))
+    if framed_page?(conn, path) do
+      scripts =
+        if params["drawn"] == "1", do: [Shuttle.PageDrawings.runtime()], else: []
+
+      serve_framed(conn, path, Map.get(params, "origin"), [
+        Path.join(ShuttleWeb.Assets.dist(), "framed-runtime.js") | scripts
+      ])
+    else
+      serve(conn, path, Map.get(params, "origin"))
+    end
   end
 
   def show(conn, _params) do
@@ -62,9 +71,8 @@ defmodule ShuttleWeb.FileController do
       get_req_header(conn, "range") == [] and MIME.from_path(path) == "text/html"
   end
 
-  defp serve_framed(conn, path, origin) do
-    with {:ok, runtime} <-
-           Shuttle.FS.read(Path.join(ShuttleWeb.Assets.dist(), "framed-runtime.js")),
+  defp serve_framed(conn, path, origin, scripts) do
+    with {:ok, runtime} <- read_all(scripts),
          {:ok, body} <- framed_body(path, origin) do
       page = FileServe.with_framed_runtime(body, runtime)
       etag = FileServe.weak_etag(page)
@@ -83,6 +91,15 @@ defmodule ShuttleWeb.FileController do
       {:resolved, resolution} -> FileServe.serve_resolved(conn, path, resolution)
       _ -> serve(conn, path, origin)
     end
+  end
+
+  defp read_all(paths) do
+    Enum.reduce_while(paths, {:ok, ""}, fn path, {:ok, read} ->
+      case Shuttle.FS.read(path) do
+        {:ok, text} -> {:cont, {:ok, read <> text}}
+        error -> {:halt, error}
+      end
+    end)
   end
 
   defp framed_body(path, origin) do
@@ -131,27 +148,32 @@ defmodule ShuttleWeb.FileController do
   @doc """
   Serve a report-relative asset under an owner-prefixed URL.
   """
-  def asset(conn, %{"origin" => origin, "path" => segments})
+  def asset(conn, %{"origin" => origin, "path" => segments} = params)
       when is_binary(origin) and is_list(segments) and segments != [] do
     conn
     |> assign(:report_asset, true)
-    |> show(%{"origin" => origin, "path" => Path.join(["/" | segments])})
+    |> show(%{params | "path" => Path.join(["/" | segments])})
   end
 
   def asset(conn, _params), do: show(conn, %{})
 
   @doc """
-  Return cheap metadata for a file without reading its bytes.
+  Return cheap metadata for a file without reading its bytes; with `ignored=1`
+  also whether its repository keeps it out of Git.
   """
   def info(conn, %{"path" => path} = params) when is_binary(path) and path != "" do
     route_origin(
       conn,
       Map.get(params, "origin"),
-      fn -> FileServe.serve_info(conn, path) end,
+      fn -> FileServe.serve_info(conn, path, params["ignored"] == "1") end,
       fn remote ->
         relay_bytes(
           conn,
-          OriginRouter.forward_get(remote, "/api/v1/file-info", %{"path" => path})
+          OriginRouter.forward_get(
+            remote,
+            "/api/v1/file-info",
+            Map.take(params, ["path", "ignored"])
+          )
         )
       end
     )

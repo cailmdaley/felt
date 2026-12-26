@@ -21,7 +21,10 @@ defmodule ShuttleWeb.GoController do
 
   `POST /api/v1/go/link {fiber_id, origin}`, or `{target}`: the same place as a
   `rex://` link, moving no app (`Shuttle.Go.link/2`). 200 `{url, place}`, `url`
-  null when no link can lead there; the refusals are those of `go`.
+  null when no link can lead there; the refusals are those of `go`. With a
+  target, `show` names another of this daemon's pages by its path and query
+  (`/thread?f=…`), which then opens over that tab on the phone that follows the
+  link.
   """
 
   use Phoenix.Controller, formats: [:json]
@@ -50,10 +53,13 @@ defmodule ShuttleWeb.GoController do
 
   def create(conn, _params), do: conn |> put_status(400) |> json(%{error: "fiber_id is required"})
 
-  def link(conn, %{"target" => target}) when is_binary(target) do
-    case surface(target) do
-      nil -> refuse(conn, 400, "unknown target: #{target}")
-      kind -> answer(conn, Shuttle.Go.surface_link(kind))
+  def link(conn, %{"target" => target} = params) when is_binary(target) do
+    kind = surface(target)
+
+    cond do
+      kind == nil -> refuse(conn, 400, "unknown target: #{target}")
+      here?(params["show"]) -> answer(conn, Shuttle.Go.surface_link(kind, params["show"]))
+      true -> refuse(conn, 400, "show must be a path on this daemon")
     end
   end
 
@@ -61,6 +67,11 @@ defmodule ShuttleWeb.GoController do
     do: answer(conn, Shuttle.Go.link(fiber_id, params["origin"]))
 
   def link(conn, params), do: create(conn, Map.take(params, []))
+
+  # A page of this daemon's, or none.
+  defp here?(nil), do: true
+  defp here?("/" <> rest), do: not String.starts_with?(rest, ["/", "\\"])
+  defp here?(_), do: false
 
   defp surface(target),
     do: Enum.find(Shuttle.Terminal.RexPages.surface_kinds(), &(Atom.to_string(&1) == target))

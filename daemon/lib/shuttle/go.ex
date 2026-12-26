@@ -167,13 +167,20 @@ defmodule Shuttle.Go do
     end
   end
 
-  @doc "The tab of a global page, as a link (`surface/2`, `link/2`)."
-  @spec surface_link(atom()) ::
+  @doc """
+  The tab of a global page, as a link (`surface/2`, `link/2`). On a phone that
+  follows it the page opens over the tab by itself (`RexPageFocus.expect/2`), or
+  in its place the page of this daemon's at `show`, a path with its query.
+  """
+  @spec surface_link(atom(), String.t() | nil) ::
           {:ok, %{url: String.t() | nil, place: String.t()}} | {:error, term()}
-  def surface_link(kind) do
+  def surface_link(kind, show \\ nil) do
     if desk?() do
-      with {:ok, entry} <- RexLayout.ensure_surface(runner(), kind),
-           do: {:ok, %{url: RexEndpoint.link(entry), place: Atom.to_string(kind)}}
+      with {:ok, entry} <- RexLayout.ensure_surface(runner(), kind) do
+        base = show && Shuttle.Terminal.RexPages.local_base()
+        RexPageFocus.expect(entry["page_block_id"], base && base <> show)
+        {:ok, %{url: RexEndpoint.link(entry), place: Atom.to_string(kind)}}
+      end
     else
       {:ok, %{url: nil, place: "none"}}
     end
@@ -183,8 +190,10 @@ defmodule Shuttle.Go do
     case Poller.live_worker(fiber["uid"] || fiber_id) do
       nil ->
         if pages?() do
-          with {:ok, place} <- RexLayout.ensure_place(runner(), fiber),
-               do: {:ok, %{url: RexEndpoint.link(place), place: "view"}}
+          with {:ok, place} <- RexLayout.ensure_place(runner(), fiber) do
+            RexPageFocus.expect(place["page_block_id"])
+            {:ok, %{url: RexEndpoint.link(place), place: "view"}}
+          end
         else
           {:ok, %{url: nil, place: "none"}}
         end
