@@ -9,7 +9,7 @@ import { turnOf } from '../board/turn.js'
 import { relativeAge } from '../sdk/civilDay.js'
 import { EM, INITIALS } from './initials.js'
 import { board } from './pigments.js'
-import { clip, EDGE, plain, Sheet, STILL, type Face, type Frame, type Op, type Parts, type Subject, type View } from './scene.js'
+import { clip, EDGE, plain, LOCK_LINES, LOCK_WORDS, Sheet, STILL, type Face, type Frame, type Op, type Parts, type Subject, type View } from './scene.js'
 
 interface Line {
   card: KanbanCard
@@ -62,9 +62,15 @@ export function desk(index: ThreadIndex, waits: Waits, o: { now: number; night: 
   const folios = DESK_COLUMNS.map(folio => ({ folio, lines: linesOf(folio, families) }))
   const opening = folios.find(each => each.lines.length) ?? folios[0], waiting = folios[0].lines, working = folios[1].lines
   return {
-    lock: { count: waiting.length, word: 'waiting', head: `${waiting.length} waiting`, side: waiting[0]?.at ?? '', body: waiting[0] ? clip(`${slug(waiting[0].card)}: ${waiting[0].words}`, 90) : 'Nothing waits on you', line: `${waiting.length} waiting, ${working.length} working`, open: waiting[0] ? address(waiting[0].card) : PAGE },
+    lock: { count: waiting.length, word: 'waiting', head: `${waiting.length} waiting`, side: `${working.length} working`, body: lockBody(waiting), line: `${waiting.length} waiting, ${working.length} working`, open: waiting.length === 1 ? address(waiting[0].card) : PAGE },
     places: STILL,
     view: (parts, frame) => frame.size === 'small' ? glance(parts, frame) : frame.size === 'extraWide' ? spread(parts, frame) : column(parts, frame),
+  }
+
+  /** The one thread that waits, and what it says; of several, the names of the first, one a line. */
+  function lockBody([first, ...more]: readonly Line[]): string {
+    if (!first) return 'Nothing waits on you'
+    return more.length ? [first, ...more].slice(0, LOCK_LINES).map(({ card }) => clip(slug(card), 28)).join('\n') : clip(`${slug(first.card)}: ${first.words}`, LOCK_WORDS)
   }
 
   /** A folio's illuminated initial, `size` high, standing at (x, y). */

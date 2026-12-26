@@ -9,7 +9,7 @@ import type { Drawing } from '../drawn/page.js'
 import { relativeAge } from '../sdk/civilDay.js'
 import type { Read } from './index.js'
 import { board } from './pigments.js'
-import { clip, EDGE, plain, Sheet, type Face, type Frame, type Parts, type Subject, type View } from './scene.js'
+import { clip, EDGE, LOCK_WORDS, plain, Sheet, type Face, type Frame, type Parts, type Subject, type View } from './scene.js'
 
 /** A tapestry, when its page last changed, and the page as it drew itself, by day and by night. */
 interface Leaf { entry: CompositeEntry; at: number; pages?: { light: Drawing; dark: Drawing } }
@@ -80,7 +80,7 @@ export async function tapestries(read: Read, o: { now: number; night: boolean; s
   const headline = ({ entry, pages }: Leaf): string => pages?.light.heading || entry.fiber.name
   return {
     lock: first
-      ? { count: today, word: 'today', head: slug(first.entry.fiber), side: first.at, body: clip(headline(first), 90), line: clip(`${slug(first.entry.fiber)}: ${headline(first)}`, 60), open: `page:${address(first.entry)}` }
+      ? { count: today, word: 'today', head: slug(first.entry.fiber), side: `${today} today`, body: clip(headline(first), LOCK_WORDS), line: clip(`${slug(first.entry.fiber)}: ${headline(first)}`, 60), open: `page:${address(first.entry)}` }
       : { count: 0, word: 'today', head: 'Tapestries', side: '', body: 'No tapestries yet', line: 'No tapestries yet', open: 'desk' },
     places: leaves.length ? leaves.map(leaf => address(leaf.entry)) : [''],
     ahead: place => !!leaves[at(place)]?.pages,

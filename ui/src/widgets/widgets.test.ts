@@ -87,7 +87,7 @@ describe('Posts', () => {
     const s = await drawn({ view: 'posts', size: 'extraLarge' }), view = shown(s, 'extraLarge')
     expect(threads(view).slice(0, 2)).toEqual([at('survey'), at('survey/catalogue/shapes/selection')])
     expect(words(s, view)).toContain('The selection bias is 0.3% after the new cuts; the plot is in the folder. Nothing to decide.')
-    expect(s.lock.side).toBeLessThan(NOW)
+    expect(s.lock.side).toBe(`${s.lock.count - 1} more`)
     expect(s.lock.open).toBe(at('survey'))
     expect(s.lock.line).toBe(`${s.lock.head} and ${s.lock.count - 1} more`)
   })
@@ -135,7 +135,7 @@ describe('the latest tapestries', () => {
     expect(leads(shown(await drawn({ ...ask, at: place(1) }, NOW, read), 'extraLarge'))).toEqual([`page:${place(1)}`, place(2), place(0)])
     expect(leads(shown(await drawn({ ...ask, at: place(8) }, NOW, read), 'extraLarge'))).toEqual([`page:${place(8)}`, undefined, place(7)])
     // All nine changed since midnight.
-    expect(s.lock).toMatchObject({ count: 9, side: NOW, body: 'Page 0, as it stands', open: `page:${place(0)}` })
+    expect(s.lock).toMatchObject({ count: 9, side: '9 today', body: 'Page 0, as it stands', open: `page:${place(0)}` })
   })
   it('goes by when a page changed, and leaves out one whose machine says nothing', async () => {
     const { read, rows, place, drawings } = shelf(), [away, , old] = rows.map(row => row.report_path!)

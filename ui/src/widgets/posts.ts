@@ -10,7 +10,7 @@ import { slug } from '../board/threadOutline.js'
 import type { ThreadIndex } from '../board/threads.js'
 import { relativeAge } from '../sdk/civilDay.js'
 import { board } from './pigments.js'
-import { clip, EDGE, plain, Sheet, STILL, type Face, type Frame, type Lock, type Parts, type Subject, type View } from './scene.js'
+import { clip, EDGE, plain, LOCK_WORDS, Sheet, STILL, type Face, type Frame, type Lock, type Parts, type Subject, type View } from './scene.js'
 
 interface Said { item: Item; channel: Channel }
 
@@ -48,7 +48,7 @@ export function posts(
   /** The newest post, on the Lock Screen, and how many others wait. */
   function lockOf(item: Item): Omit<Lock, 'count' | 'word'> {
     const name = slug(item.card), more = waiting - (item.waiting ? 1 : 0)
-    return { head: name, side: item.at, body: clip(wordsOf(item), 90), line: more ? `${name} and ${more} more` : name, open: address(item.card) }
+    return { head: name, side: more ? `${more} more` : '', body: clip(wordsOf(item), LOCK_WORDS), line: more ? `${name} and ${more} more` : name, open: address(item.card) }
   }
 
   function view(parts: Parts, frame: Frame): View {

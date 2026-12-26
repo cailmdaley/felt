@@ -60,17 +60,19 @@ export interface View {
 /** One size of a widget: the views of it that are drawn, and the one it opens on. */
 export interface Book { first: string; views: Record<string, View> }
 
+/** How many lines `Lock.body` has, and about how many letters fill them. */
+export const LOCK_LINES = 3, LOCK_WORDS = 120
+
 /**
  * The Lock Screen, where iOS sets plain words: `count` over `word` in the
- * circle under the clock, `head` and `side` over two lines of `body` in the
+ * circle under the clock, `head` and `side` over three lines of `body` in the
  * rectangle beside it, and `line` over the clock.
  */
 export interface Lock {
   count: number
   word: string
   head: string
-  /** Words, or a time in epoch ms, which the phone writes in its own way. */
-  side: string | number
+  side: string
   body: string
   line: string
   /** Where a tap on the rectangle leads, as the tap `open` does. */
