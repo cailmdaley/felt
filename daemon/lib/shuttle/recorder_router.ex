@@ -66,9 +66,11 @@ defmodule Shuttle.RecorderRouter do
   @doc """
   The recorder for voice reads and controls. An addressed recorder stays
   addressed, and a host that is already listening answers for itself. When this
-  host is off, it prefers any reachable remote that is already listening; if
-  none is, a desktop-capable host answers locally and a host without desktop
-  audio routes to the first desktop-capable remote.
+  host is off, it prefers any reachable remote that is already listening, then
+  the computer whose Rex app is viewing this host: that computer has the
+  human's microphone and sees which tab is in front. Otherwise a
+  desktop-capable host answers locally and a host without desktop audio routes
+  to the first desktop-capable remote.
   """
   def select_start(params, opts \\ []) do
     params = Map.delete(params, "origin")
@@ -124,6 +126,7 @@ defmodule Shuttle.RecorderRouter do
 
   defp pick_listener(opts) do
     remotes = answers(opts, &("/api/v1/voice?recorder=" <> URI.encode_www_form(&1.name)))
+    desktops = for {remote, answer} <- remotes, desktop_answer?(answer), do: remote
 
     cond do
       remote =
@@ -133,23 +136,50 @@ defmodule Shuttle.RecorderRouter do
           end) ->
         {:ok, {:remote, remote}}
 
+      remote = desktops != [] and viewing_from(desktops, opts) ->
+        {:ok, {:remote, remote}}
+
       local_desktop?(opts) ->
         {:ok, :local}
 
-      remote =
-          Enum.find_value(remotes, fn
-            {remote, %{"available" => true, "sources" => sources}} when is_list(sources) ->
-              if "desktop" in sources, do: remote
-
-            _ ->
-              nil
-          end) ->
-        {:ok, {:remote, remote}}
+      desktops != [] ->
+        {:ok, {:remote, hd(desktops)}}
 
       true ->
         {:ok, :local}
     end
   end
+
+  defp desktop_answer?(%{"available" => true, "sources" => sources}) when is_list(sources),
+    do: "desktop" in sources
+
+  defp desktop_answer?(_), do: false
+
+  # The remote whose Mac has this host's Rex open. A connected phone keeps the
+  # recorder here, because its microphone reaches this host through Rex.
+  defp viewing_from(desktops, opts) do
+    apps = Keyword.get_lazy(opts, :rex_apps, &rex_apps/0)
+
+    unless Enum.any?(apps, &(&1["info"]["platform"] == "ios")) do
+      nodes =
+        for %{"info" => %{"platform" => "macos"}} = app <- apps, do: app["principal"]["node"]
+
+      Enum.find(desktops, &(tailnet_node(&1) in nodes))
+    end
+  end
+
+  defp rex_apps do
+    with Shuttle.Terminal.Rex <- Shuttle.Terminal.primary(),
+         {:ok, clients} <-
+           Shuttle.Rex.clients(Shuttle.Env.app(:rex_runner, Shuttle.Runner.Default)) do
+      Enum.filter(clients, &Shuttle.Rex.connected_app?/1)
+    else
+      _ -> []
+    end
+  end
+
+  defp tailnet_node(remote),
+    do: (URI.parse(remote.url).host || "") |> String.split(".") |> hd()
 
   defp addressed(host, opts) do
     case OriginRouter.route_host(host, opts) do
@@ -167,13 +197,11 @@ defmodule Shuttle.RecorderRouter do
     if local_desktop?(opts) do
       {:ok, :local}
     else
-      case probe(opts, &("/api/v1/voice?recorder=" <> URI.encode_www_form(&1.name)), fn
-             %{"available" => true, "sources" => sources} when is_list(sources) ->
-               "desktop" in sources
-
-             _ ->
-               false
-           end) do
+      case probe(
+             opts,
+             &("/api/v1/voice?recorder=" <> URI.encode_www_form(&1.name)),
+             &desktop_answer?/1
+           ) do
         nil -> {:ok, :local}
         remote -> {:ok, {:remote, remote}}
       end

@@ -75,6 +75,8 @@ export interface VoiceUpdate {
   pinned_quiet_seconds?: number
   source?: 'desktop' | 'phone'
   target?: Pick<VoiceDestination, 'fiber_id' | 'origin' | 'name'>
+  /** The card on screen where Listen was pressed: following starts there. */
+  viewing?: Pick<VoiceDestination, 'fiber_id' | 'origin' | 'name'>
 }
 
 /**

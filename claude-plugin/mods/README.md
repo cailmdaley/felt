@@ -46,7 +46,7 @@ With voice unavailable there is no audio side.
 
 The slug is the last segment of the destination's path id, else its name.
 Clicking the glyph turns Listening off (`POST /api/v1/voice {enabled: false}`), releasing the mic; starting again takes about 4 s for the recorder to come back. The global hotkey toggles mute (`POST /api/v1/voice/toggle`), which is instant.
-Clicking `○` starts Listen on this machine's recorder, as the board's Listen does (`POST /api/v1/voice {enabled: true, muted: false, source: "desktop"}`).
+Clicking `○` starts Listen as the board's Listen does, with this session's fiber as the thread to follow first (`POST /api/v1/voice {enabled: true, muted: false, source: "desktop", viewing: {fiber_id}}`). The daemon picks the recorder.
 The board sets mute through `POST /api/v1/voice {muted}`.
 `✕ cancel` drops the words not yet sent, the line being spoken included (`POST /api/v1/voice/discard`); the day transcript keeps them.
 With no pins and no audio the line is not drawn.

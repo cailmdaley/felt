@@ -153,7 +153,7 @@ function line($: EngineInterface, ui: { Box: any; Button: any; Text: any }) {
   if (voice?.available && voice.mode === 'off') {
     audio = (
       <Box flexDirection="row">
-        <Button key="mic" plain dimColor label="○" onPress={() => post($, '/api/v1/voice', { enabled: true, muted: false, source: 'desktop' })} />
+        <Button key="mic" plain dimColor label="○" onPress={() => post($, '/api/v1/voice', { enabled: true, muted: false, source: 'desktop', ...(uid() ? { viewing: { fiber_id: uid() } } : {}) })} />
       </Box>
     )
   } else if (listening(voice)) {

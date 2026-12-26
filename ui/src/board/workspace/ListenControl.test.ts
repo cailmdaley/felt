@@ -110,7 +110,7 @@ it('uses desktop Listen and offers meetings in a narrow desktop pane (<= 700px, 
   expect(mic.disabled).toBe(false)
   expect(mic.title).toBe('Listen: words go to the card in view')
   mic.click()
-  expect(voice.set).toHaveBeenCalledWith({ enabled: true, muted: false, source: 'desktop' })
+  expect(voice.set).toHaveBeenCalledWith({ enabled: true, muted: false, source: 'desktop', viewing: expect.objectContaining({ fiber_id: 'alpha', name: 'Alpha' }) })
   control.el.querySelector<HTMLButtonElement>('[aria-label="Listening options"]')!.click()
   expect(items().some(item => item.textContent === 'Start meeting on this card')).toBe(true)
 })
@@ -131,7 +131,7 @@ it('uses the host Rex Microphone (desktop source) inside Rex on a phone without 
   expect(mic.disabled).toBe(false)
   expect(mic.title).toContain('Rex Microphone')
   mic.click()
-  expect(voice.set).toHaveBeenCalledWith({ enabled: true, muted: false, source: 'desktop' })
+  expect(voice.set).toHaveBeenCalledWith({ enabled: true, muted: false, source: 'desktop', viewing: expect.objectContaining({ fiber_id: 'alpha', name: 'Alpha' }) })
 })
 
 it('pauses speech and plays the waiting lines on the host that speaks, and offers neither with no such host', async () => {

@@ -129,6 +129,11 @@ export class ListenControl {
     return coarsePointer() && !(this.opts.inRex && !!state?.sources.includes('desktop'))
   }
 
+  private here(): NonNullable<VoiceUpdate['viewing']> {
+    const card = this.opts.card()
+    return { fiber_id: card.uid ?? card.id, origin: card.originId, name: card.name }
+  }
+
   /** Phone audio opens synchronously in the click, before any network request. */
   private async press(): Promise<void> {
     if (this.starting) return
@@ -148,7 +153,7 @@ export class ListenControl {
       this.paint()
       const generation = opening ? await opening.ready : undefined
       await voice.set(start
-        ? { enabled: true, muted: false, source: usePhone ? 'phone' : 'desktop' }
+        ? { enabled: true, muted: false, source: usePhone ? 'phone' : 'desktop', viewing: this.here() }
         : { muted: !state?.muted })
       if (opening && generation !== undefined) opening.bind(generation, voice.status!)
     } catch (error) { opening?.cancel(); this.fail(error) }
@@ -286,7 +291,7 @@ export class ListenControl {
     }
     const target = state?.target
     const here = target?.origin === card.originId && [card.uid, card.id].includes(target?.fiber_id)
-    const thisCard = { fiber_id: card.uid ?? card.id, origin: card.originId, name: card.name }
+    const thisCard = this.here()
     const meetings = state?.source !== 'phone' && !coarsePointer() && !!state?.sources.includes('desktop')
     if (mode === 'meeting') this.item('End meeting', () => this.change({ meeting: false }))
     if (mode === 'pinned') this.item('Follow me', () => this.change({ follow: true }))

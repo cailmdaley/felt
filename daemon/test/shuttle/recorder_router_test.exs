@@ -80,7 +80,11 @@ defmodule Shuttle.RecorderRouterTest do
     RecorderClient.set(probes())
 
     assert {:ok, :local} =
-             RecorderRouter.select_start(%{}, local_active: false, local_desktop: true, fresh: true)
+             RecorderRouter.select_start(%{},
+               local_active: false,
+               local_desktop: true,
+               fresh: true
+             )
 
     assert Enum.count(RecorderClient.calls()) == 3
 
@@ -93,14 +97,46 @@ defmodule Shuttle.RecorderRouterTest do
     )
 
     assert {:ok, {:remote, %Remote{name: "mac-recorder"}}} =
-             RecorderRouter.select_start(%{}, local_active: false, local_desktop: true, fresh: true)
+             RecorderRouter.select_start(%{},
+               local_active: false,
+               local_desktop: true,
+               fresh: true
+             )
+  end
+
+  test "a Mac viewing this host's Rex records, unless a phone is connected or the Mac cannot answer" do
+    app = fn platform, node ->
+      %{"info" => %{"kind" => "app", "platform" => platform}, "principal" => %{"node" => node}}
+    end
+
+    select = fn apps ->
+      RecorderRouter.select_start(%{},
+        local_active: false,
+        local_desktop: true,
+        fresh: true,
+        rex_apps: apps
+      )
+    end
+
+    mac = app.("macos", "mac-recorder")
+    RecorderClient.set(probes())
+    assert {:ok, {:remote, %Remote{name: "mac-recorder"}}} = select.([mac])
+    assert {:ok, :local} = select.([mac, app.("ios", "phone")])
+    assert {:ok, :local} = select.([app.("macos", "someone-elses-mac")])
+
+    RecorderClient.set(%{})
+    assert {:ok, :local} = select.([mac])
   end
 
   test "a phone-only host without desktop audio routes unaddressed requests to a desktop remote" do
     RecorderClient.set(probes())
 
     assert {:ok, {:remote, %Remote{name: "mac-recorder"}}} =
-             RecorderRouter.select_start(%{}, local_active: false, local_desktop: false, fresh: true)
+             RecorderRouter.select_start(%{},
+               local_active: false,
+               local_desktop: false,
+               fresh: true
+             )
   end
 
   test "phone enabling forwards source, pin and flags in one non-replayable request" do
@@ -283,7 +319,10 @@ defmodule Shuttle.RecorderRouterTest do
 
   test "a host without desktop audio and no desktop remote answers for itself" do
     RecorderClient.set(%{})
-    assert {:ok, :local} = RecorderRouter.select_start(%{}, local_active: false, local_desktop: false)
+
+    assert {:ok, :local} =
+             RecorderRouter.select_start(%{}, local_active: false, local_desktop: false)
+
     calls = RecorderClient.calls()
     assert Enum.count(calls) == 3
     assert Enum.all?(calls, fn {:get, _, _, timeout} -> timeout >= 2_500 end)

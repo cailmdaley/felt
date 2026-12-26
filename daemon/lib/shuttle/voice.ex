@@ -300,6 +300,10 @@ defmodule Shuttle.Voice do
       ) ->
         {:error, "enabled, muted, follow, system_audio and meeting must be booleans"}
 
+      Map.has_key?(params, "viewing") and
+          not match?(%{"fiber_id" => id} when is_binary(id) and id != "", params["viewing"]) ->
+        {:error, "viewing.fiber_id is required"}
+
       Map.has_key?(params, "source") and params["source"] not in ~w(desktop phone) ->
         {:error, "source must be desktop or phone"}
 
@@ -325,12 +329,19 @@ defmodule Shuttle.Voice do
     end
   end
 
+  # `viewing` is the thread on screen where the control was pressed. Following
+  # starts there, since Rex may not say which of its tabs is in front.
   defp update_target(state, params) do
+    state = if params["viewing"], do: %{state | viewed: params["viewing"]}, else: state
+
     target =
-      params["target"] ||
-        if(Map.has_key?(params, "follow"),
-          do: if(params["follow"], do: followed(state), else: state.target)
-        )
+      cond do
+        params["target"] -> params["target"]
+        Map.has_key?(params, "follow") and params["follow"] -> followed(state)
+        Map.has_key?(params, "follow") -> state.target
+        params["viewing"] && state.snapshot.follow -> followed(state)
+        true -> nil
+      end
 
     state =
       if Map.has_key?(params, "follow"),

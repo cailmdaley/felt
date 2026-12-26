@@ -46,7 +46,7 @@ it('starts unmuted, mutes with a slash, unmutes, and stops only from the menu', 
   expect(q('.ws-voice-strip').hidden).toBe(true)
   mic().click()
   await vi.waitFor(() => expect(mic().getAttribute('aria-label')).toBe('Mute'))
-  expect(JSON.parse(fetcher.mock.calls[0][1].body)).toEqual({ enabled: true, muted: false, source: 'desktop' })
+  expect(JSON.parse(fetcher.mock.calls[0][1].body)).toEqual({ enabled: true, muted: false, source: 'desktop', viewing: { fiber_id: 'a', origin: 'owner', name: 'Alpha' } })
   expect(mic().querySelectorAll('path')).toHaveLength(1)
   mic().click()
   await vi.waitFor(() => expect(mic().getAttribute('aria-label')).toBe('Unmute'))

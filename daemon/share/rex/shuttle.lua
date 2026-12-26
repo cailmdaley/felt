@@ -1207,7 +1207,15 @@ function M.setup(opts)
     http_post_json("/api/v1/voice", { quiet_seconds = seconds })
   end
 
-  local function open_voice_menu()
+  -- Listen follows the thread in view, which this app knows and the daemon may not.
+  local function start_listening(ctx)
+    local focused = (fetch_palette(ctx, "focused") or {}).focused
+    local viewing = type(focused) == "table"
+      and { fiber_id = focused.fiber_id, origin = focused.origin, name = focused.title } or nil
+    http_post_json("/api/v1/voice", { enabled = true, muted = false, viewing = viewing })
+  end
+
+  local function open_voice_menu(ctx)
     local raw = http_get("/api/v1/voice")
     local data = rex.json.decode(raw)
     if type(data) ~= "table" then
@@ -1309,7 +1317,7 @@ function M.setup(opts)
     end
 
     if choice == "start" then
-      http_post_json("/api/v1/voice", { enabled = true, muted = false })
+      start_listening(ctx)
     elseif choice == "stop" then
       http_post_json("/api/v1/voice", { enabled = false })
     elseif choice == "delay" then
@@ -1321,7 +1329,7 @@ function M.setup(opts)
     end
   end
 
-  local function toggle_listening()
+  local function toggle_listening(ctx)
     local raw = http_get("/api/v1/voice")
     local data = rex.json.decode(raw)
     if type(data) ~= "table" then
@@ -1333,7 +1341,7 @@ function M.setup(opts)
     local state = non_empty_string(data.state)
 
     if not enabled then
-      http_post_json("/api/v1/voice", { enabled = true, muted = false })
+      start_listening(ctx)
     elseif state == "starting" and not muted then
       return
     else

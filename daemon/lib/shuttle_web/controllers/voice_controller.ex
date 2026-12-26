@@ -133,9 +133,21 @@ defmodule ShuttleWeb.VoiceController do
     |> route(params, :transcript, "/api/v1/voice/transcript")
   end
 
+  # A thread named without its host is this host's, also once the request is
+  # forwarded to a recorder elsewhere.
+  defp own_viewing(%{"viewing" => %{} = viewing} = params) do
+    origin =
+      if viewing["origin"] in [nil, ""], do: Shuttle.Poller.own_host_id(), else: viewing["origin"]
+
+    %{params | "viewing" => Map.put(viewing, "origin", origin)}
+  end
+
+  defp own_viewing(params), do: params
+
   defp route(conn, params, action, path) do
     unaddressed? = params["recorder"] in [nil, ""]
     fresh? = action == :update and unaddressed? and params["enabled"] == true
+    params = own_viewing(params)
 
     case RecorderRouter.select_start(Map.delete(params, "prefer"), fresh: fresh?) do
       {:ok, :local} ->
@@ -167,9 +179,7 @@ defmodule ShuttleWeb.VoiceController do
             else: RecorderRouter.forward_control(remote, path, params)
 
         if status >= 500 or
-             (action in [:update, :toggle] and body["enabled"] == false) or
-             (action == :show and unaddressed? and body["enabled"] != true and
-                RecorderRouter.local_desktop?()) do
+             (action in [:update, :toggle] and body["enabled"] == false) do
           RecorderRouter.invalidate_listener()
         end
 

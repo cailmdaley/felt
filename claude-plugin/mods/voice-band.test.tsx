@@ -168,7 +168,7 @@ test('Listening off is the open circle, and a click starts Listen as the board d
   const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
   expect(await label(ui, 'mic')).toBe('○')
   await ui.press({ type: 'Button', key: 'mic' })
-  expect(posts.map(post => [post.url, JSON.parse(post.body)])).toEqual([['http://127.0.0.1:4000/api/v1/voice', { enabled: true, muted: false, source: 'desktop' }]])
+  expect(posts.map(post => [post.url, JSON.parse(post.body)])).toEqual([['http://127.0.0.1:4000/api/v1/voice', { enabled: true, muted: false, source: 'desktop', viewing: { fiber_id: SELF } }]])
   await ui.unmount()
 })
 

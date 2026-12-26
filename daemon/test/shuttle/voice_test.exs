@@ -85,6 +85,33 @@ defmodule Shuttle.VoiceTest do
     refute path |> File.read!() |> Jason.decode!() |> Map.has_key?("run_quiet_seconds")
   end
 
+  test "starting Listen follows the thread it was pressed on, not the last one; a pin stays put" do
+    assert {:ok, _} = Voice.update(%{"enabled" => true})
+    assert {:ok, _} = Voice.target(%{"fiber_id" => "view/old"})
+    assert {:ok, _} = Voice.update(%{"enabled" => false})
+
+    press = fn viewing ->
+      api_conn()
+      |> post("/api/v1/voice", Jason.encode!(%{enabled: true, viewing: viewing}))
+    end
+
+    own = Shuttle.Poller.own_host_id()
+
+    assert %{"mode" => "following", "target" => %{"fiber_id" => "view/here", "origin" => ^own}} =
+             press.(%{fiber_id: "view/here"}) |> json_response(200)
+
+    assert {:ok, _} =
+             Voice.update(%{"follow" => false, "target" => %{"fiber_id" => "pinned/card"}})
+
+    assert %{"mode" => "pinned", "target" => %{"fiber_id" => "pinned/card"}} =
+             press.(%{fiber_id: "view/elsewhere"}) |> json_response(200)
+
+    assert {:ok, %{target: %{"fiber_id" => "view/elsewhere"}}} =
+             Voice.update(%{"follow" => true})
+
+    assert %{"error" => _} = press.(%{fiber_id: ""}) |> json_response(422)
+  end
+
   test "pin sets the target and follow together, ignores views, restores the view on follow, and survives restart",
        c do
     assert {:ok, %{enabled: true, follow: true, system_audio: false}} =

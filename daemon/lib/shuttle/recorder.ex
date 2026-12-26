@@ -184,6 +184,7 @@ defmodule Shuttle.Recorder do
          transcript <- Path.join([hark_dir(opts), "voice", launch <> ".txt"]),
          :ok <- Shuttle.FS.mkdir_p(Path.dirname(transcript)),
          :ok <- apply_voice_mute(opts),
+         :ok <- drop_dead_microphones(opts),
          started_at <- DateTime.to_iso8601(DateTime.utc_now()),
          :ok <-
            create_session(
@@ -959,6 +960,26 @@ defmodule Shuttle.Recorder do
 
   defp launch_from(%{"launch" => launch}) when is_binary(launch) and launch != "", do: launch
   defp launch_from(_), do: nil
+
+  # A replaced Rex server can leave its `rex_microphone` source in PipeWire.
+  # Its pipe is gone, so it only plays silence, and it takes the recorder's
+  # stream from the source of the same name that the running server makes.
+  defp drop_dead_microphones(opts) do
+    runner = recorder_runner(opts)
+
+    if Keyword.get(opts, :source, "desktop") == "desktop" and Shuttle.Env.find_executable("pactl") do
+      with {modules, 0} <- runner.cmd("pactl", ["list", "short", "modules"], timeout_ms: 2_000) do
+        for line <- String.split(modules, "\n"),
+            [id, "module-pipe-source", args | _] <- [String.split(line, "\t")],
+            args =~ "source_name=rex_microphone",
+            [_, pipe] <- [Regex.run(~r/\bfile=(\S+)/, args)],
+            not Shuttle.FS.exists?(pipe),
+            do: runner.cmd("pactl", ["unload-module", id], timeout_ms: 2_000)
+      end
+    end
+
+    :ok
+  end
 
   defp launch_id, do: Base.url_encode64(:crypto.strong_rand_bytes(18), padding: false)
 
