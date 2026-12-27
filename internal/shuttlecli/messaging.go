@@ -784,7 +784,7 @@ func (a *app) postMessageContext(ctx context.Context, request messaging.Request)
 				(receipt.Status == messaging.StatusSubmitted && messaging.PastedTransport(receipt.Transport)) ||
 				(receipt.Status == messaging.StatusQueued && receipt.Transport == "pi-native") ||
 				// A wake kept out of a terminal by its human's unsent text.
-				(receipt.Status == messaging.StatusQueued && messaging.PastedTransport(strings.TrimSuffix(receipt.Transport, "-hook")+"-terminal"))
+				(receipt.Status == messaging.StatusQueued && strings.HasSuffix(receipt.Transport, "-hook") && messaging.PastedTransport(strings.TrimSuffix(receipt.Transport, "-hook")+"-terminal"))
 			if !supported {
 				return messaging.Receipt{}, fmt.Errorf("daemon returned %q for a wake request from unsupported transport %q", receipt.Status, receipt.Transport)
 			}
