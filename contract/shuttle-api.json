@@ -90,6 +90,7 @@
         "POST /project-dir/resolve",
         "POST /document-changed",
         "GET /board/family",
+        "GET /board/posts",
         "GET /board",
         "GET /sent-files/all",
         "GET /sessions",

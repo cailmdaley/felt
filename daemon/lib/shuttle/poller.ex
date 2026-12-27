@@ -3842,24 +3842,16 @@ defmodule Shuttle.Poller do
     recorded = get_in(fiber, ["shuttle", "runtime", "dispatched_at"])
 
     if (iso_to_unix_ms(launched) || 0) > (iso_to_unix_ms(recorded) || 0) do
-      fiber =
-        put_in(
-          fiber,
-          [Access.key("shuttle", %{}), Access.key("runtime", %{}), "dispatched_at"],
-          launched
-        )
+      shuttle = fiber["shuttle"] || %{}
+      runtime = Map.put(shuttle["runtime"] || %{}, "dispatched_at", launched)
 
-      case session_uuid do
-        :keep ->
-          fiber
+      runtime =
+        case session_uuid do
+          :keep -> runtime
+          uuid -> Map.put(runtime, "session_uuid", uuid)
+        end
 
-        uuid ->
-          put_in(
-            fiber,
-            [Access.key("shuttle", %{}), Access.key("runtime", %{}), "session_uuid"],
-            uuid
-          )
-      end
+      Map.put(fiber, "shuttle", Map.put(shuttle, "runtime", runtime))
     else
       fiber
     end
