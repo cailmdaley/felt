@@ -61,7 +61,7 @@ export function wantOf(card: KanbanCard, waits: Waits): Want | null {
     return { kind: 'ask', text: card.ask.text, at: instant(card.ask.at) || asked?.at || instant(card.lastActivityAt, card.dispatchedAt, card.modifiedAt) || 1, ...asked ? { line: asked } : {} }
   }
   if (turn.turn === 'blocked') {
-    return { kind: 'blocked', text: card.launchError ?? (card.runtimePhase === 'identity_failed' ? 'its session could not be identified' : 'could not start its turn'), at: instant(card.lastActivityAt, card.modifiedAt) || 1 }
+    return { kind: 'blocked', text: card.launchError ?? (card.runtimePhase === 'identity_failed' ? 'its session could not be identified' : card.unansweredSince ? 'never answered its last message' : 'could not start its turn'), at: instant(card.unansweredSince, card.lastActivityAt, card.modifiedAt) || 1 }
   }
   const forReview = threadState(card) === 'to-review' || (card.column === 'orchestratorReview' && !!card.orphan)
   if (line?.kind === 'closed' || (line && !line.kind && forReview)) return review()

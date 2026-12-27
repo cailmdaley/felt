@@ -247,6 +247,55 @@ defmodule Shuttle.WaitingTrackerTest do
     end
   end
 
+  # cc67bd38@lensing, 26 Dec 2026: Cail's message drew no reply, no error and no
+  # further event, and the session counted as working for six hours.
+  test "a message is unanswered while silence is all that follows it" do
+    minute = 60_000
+
+    at = fn type, minutes, attrs ->
+      event(type, "s", Map.put(attrs, "timestamp", minutes * minute))
+    end
+
+    unanswered = fn events, minutes ->
+      fold(events)
+      |> Tracker.phases(minutes * minute)
+      |> Map.get("s")
+      |> Tracker.unanswered(minutes * minute)
+    end
+
+    asked = at.("user_prompt_submit", 0, %{})
+    assert unanswered.([asked], 6) == nil
+    assert unanswered.([asked], 7) == 0
+
+    # The wake that follows it, taken in or not, keeps the message and restarts the wait.
+    wake = at.("user_prompt_submit", 8, %{"machine" => true})
+    idle = at.("notification", 1, %{"notificationKind" => "idle_prompt"})
+
+    for between <- [[], [idle]] do
+      assert unanswered.([asked | between] ++ [wake], 14) == nil
+      assert unanswered.([asked | between] ++ [wake], 15) == 0
+    end
+
+    for {type, attrs} <- [
+          {"pre_tool_use", %{"tool" => "Bash"}},
+          {"stop", %{}},
+          {"stop", %{"backgroundTasks" => 1}},
+          {"interrupted", %{}},
+          {"notification", %{"notificationKind" => "permission_prompt"}},
+          {"session_end", %{}},
+          {"session_start", %{}}
+        ],
+        do: assert(unanswered.([asked, at.(type, 1, attrs)], 60) == nil)
+
+    # Queued behind a running tool, or a tool waiting for approval, a message
+    # waits as long as the tool does.
+    running = [at.("user_prompt_submit", 0, %{}), at.("pre_tool_use", 1, %{"tool" => "Bash"})]
+    stopped = [at.("notification", 2, %{"notificationKind" => "permission_prompt"})]
+
+    for turn <- [running, running ++ stopped],
+        do: assert(unanswered.(turn ++ [at.("user_prompt_submit", 3, %{})], 60) == nil)
+  end
+
   test "a session ending after its turn closed is not cut off" do
     for last <- ["stop", "interrupted"] do
       ended = event("session_end", "session-a", %{"timestamp" => @now + 60_000})

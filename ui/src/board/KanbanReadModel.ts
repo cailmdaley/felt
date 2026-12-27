@@ -397,6 +397,7 @@ function toCard(
     workerAgent: entry.runtime?.agent,
     lastActivityAt,
     quietSince: entry.runtime?.quietSince,
+    unansweredSince: entry.runtime?.unansweredSince,
     workerStartedAt: runtime?.startedAt,
     held,
     heldSince,

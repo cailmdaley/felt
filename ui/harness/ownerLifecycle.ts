@@ -56,6 +56,7 @@ export function ownerTurn(fiber: Row, runtime: Row | undefined, error: unknown, 
   if (error || runtime?.launch_error || phase === 'blocked') return 'blocked'
   if (!runtime) return asking(fiber) ? 'question' : 'none'
   if (phase === 'identity_failed') return 'blocked'
+  if (runtime?.unanswered_since) return 'blocked'
   if (phase === 'attention') return 'question'
   if (asking(fiber)) return 'question'
   if (phase === 'waiting') return 'idle'

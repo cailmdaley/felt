@@ -119,7 +119,8 @@ defmodule Shuttle.Lifecycle do
   @doc """
   Whose move a constitution is. The human's: `question` (an outstanding ask, or
   a harness stopped on a prompt), `blocked` (a launch error, a blocked worker,
-  or a session that could not be attributed) and `idle` (the worker ended its
+  a session that could not be attributed, or one that never answered its last
+  message, even when woken) and `idle` (the worker ended its
   turn). The worker's: `working`, `starting` (launched in the last five minutes
   or still acquiring its session, with no hook event yet) and `no-signal` (live
   with no hook event past its start). `none`: no live worker and nothing asked.
@@ -136,6 +137,7 @@ defmodule Shuttle.Lifecycle do
       error || field(runtime, :launch_error) || phase == "blocked" -> "blocked"
       not live? -> if ask?, do: "question", else: "none"
       phase == "identity_failed" -> "blocked"
+      field(runtime, :unanswered_since) -> "blocked"
       phase == "attention" -> "question"
       ask? -> "question"
       phase == "waiting" -> "idle"

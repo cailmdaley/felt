@@ -16,7 +16,7 @@ Three primary columns (**Waiting on you**, **Working**, **Awaiting review**) abo
 
 | Section | Holds a family when |
 | --- | --- |
-| **Waiting on you** | Any member has an open `shuttle ask`, an unhandled post/question addressed to you, a worker stopped at a prompt, or a launch failure. |
+| **Waiting on you** | Any member has an open `shuttle ask`, an unhandled post/question addressed to you, a worker stopped at a prompt, a worker that never answered its last message, or a launch failure. |
 | **Awaiting review** | Nothing waits on an answer, and a member is closed for your review (top-level, orchestrator-marked `--review`, or orphaned thread). |
 | **Working** | Nothing waits on you, and a member has a live worker. |
 | **Roles & standing** | Quiet, and its top-level is a seat (resting or pulsed) or a standing constitution. |

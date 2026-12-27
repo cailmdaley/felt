@@ -21,8 +21,9 @@ import { hasLiveWorker, type KanbanCard } from './KanbanTypes.js'
  *   question  — the worker needs an answer: an outstanding `shuttle ask` (the
  *               worker may still be busy) or a harness stopped on a prompt
  *               (`attention`), which cannot continue until someone answers.
- *   blocked   — the turn could not start (`blocked`, a launch error) or the
- *               session could not be attributed (`identity_failed`); a human
+ *   blocked   — the turn could not start (`blocked`, a launch error), the
+ *               session could not be attributed (`identity_failed`), or its
+ *               latest message met only silence, even put a second time; a human
  *               has to repair it. Rare, and drawn quietly.
  *   idle      — the worker ended its turn with nothing running under it
  *               (`waiting`).
@@ -71,7 +72,7 @@ function instant(value: string | undefined): number | undefined {
 }
 
 /** What a card must carry for its turn to be read. */
-export type TurnInput = Pick<KanbanCard, 'turn' | 'status' | 'ask' | 'workerState' | 'runtimePhase' | 'launchError' | 'lastActivityAt' | 'quietSince' | 'workerStartedAt' | 'dispatchedAt' | 'originStale'>
+export type TurnInput = Pick<KanbanCard, 'turn' | 'status' | 'ask' | 'workerState' | 'runtimePhase' | 'launchError' | 'lastActivityAt' | 'quietSince' | 'unansweredSince' | 'workerStartedAt' | 'dispatchedAt' | 'originStale'>
 
 /**
  * The card's turn: the owner-served `turn`, with what only this board knows
@@ -82,7 +83,7 @@ export type TurnInput = Pick<KanbanCard, 'turn' | 'status' | 'ask' | 'workerStat
 export function turnOf(card: TurnInput): TurnState {
   const phase = card.runtimePhase
   const live = hasLiveWorker(card)
-  const busy = !card.originStale && card.workerState === 'running' && phase === 'working'
+  const busy = !card.originStale && card.workerState === 'running' && phase === 'working' && !card.unansweredSince
   const ask = card.status === 'active' ? card.ask : undefined
   const state = (turn: Turn, detail: string, since?: number): TurnState =>
     ({ turn, yours: YOURS.includes(turn), busy, word: TURN_WORD[turn], detail, since })
@@ -106,6 +107,8 @@ export function turnOf(card: TurnInput): TurnState {
     case 'blocked':
       return phase === 'identity_failed' && !card.launchError
         ? state('blocked', 'Session attribution failed, so the turn is unknown. Shuttle keeps retrying; an explicit session claim repairs it.', card.lastActivityAt)
+        : card.unansweredSince && !card.launchError
+        ? state('blocked', 'The worker never answered its last message, though Shuttle put it again. Send it once more, or start a fresh session.', card.unansweredSince)
         : state('blocked', card.launchError ?? 'The worker could not start its turn.', card.lastActivityAt)
     case 'idle':
       return state('idle', 'The worker ended its turn with nothing running under it.', card.lastActivityAt)

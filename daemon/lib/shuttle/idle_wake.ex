@@ -1,8 +1,20 @@
 defmodule Shuttle.IdleWake do
   @moduledoc """
-  Wakes an armed oneshot whose worker stopped with nothing left to start its
-  next turn: one that ended on "checking again in five minutes" and set no
-  timer, or whose background command never returned.
+  Wakes a live worker that nothing else will move: one whose latest message met
+  only silence, or an armed oneshot that stopped with work left.
+
+  A message that started a turn and drew nothing for seven minutes, no tool
+  call and no end of turn (`Shuttle.WaitingTracker.unanswered/2`), is put to the
+  worker again, words included, since a harness that dropped it may have taken it
+  out of the conversation too. That holds for every kind of constitution,
+  whatever it waits on, and stays in the same conversation however large and
+  cold, because someone is waiting there. Its id names the worker's session and
+  the instant of the message, so one message is put again once; after that the
+  card says it went unanswered (`Shuttle.Lifecycle.turn/5`).
+
+  The rest is about the armed oneshot whose worker stopped with nothing left to
+  start its next turn: one that ended on "checking again in five minutes" and
+  set no timer, or whose background command never returned.
 
   A worker is stalled when its last turn ended 90 minutes ago, left no work
   running and was not started by a human (an idle conversation is the human's
@@ -22,26 +34,37 @@ defmodule Shuttle.IdleWake do
   being told is told again the next day.
   """
 
-  alias Shuttle.{Continuation, Delivery, EventStream, Poller, SessionBinding, Threads}
+  alias Shuttle.{
+    Continuation,
+    Delivery,
+    EventStream,
+    Poller,
+    SessionBinding,
+    Threads,
+    WaitingTracker
+  }
 
   require Logger
 
   @stalled_ms 90 * 60 * 1_000
   @silent_ms 6 * 60 * 60 * 1_000
+  @max_message 4_000
   # A session reopened with a prompt shows its old turn until the new one starts.
   @settling_sec 5 * 60
 
   @doc """
   Wake each stalled fiber among `entries` that `own_host` owns. `scheduled` is
-  `Threads.pending_results/3`'s, the pending entries with a delivery time.
-  or nil when the inboxes could not be read, which wakes nobody. `sent` holds
-  the ids of wakes already stored; answers it with this pass's.
+  `Threads.pending_results/3`'s, the pending entries with a delivery time, or
+  nil when the inboxes could not be read, which wakes no stalled worker. `sent`
+  holds the ids of wakes already stored; answers it with this pass's.
   """
   def run(entries, own_host, scheduled, sent, now_ms \\ System.system_time(:millisecond))
 
-  def run(_entries, _own_host, nil, sent, _now_ms), do: sent
+  def run(entries, own_host, nil, sent, now_ms), do: ask_again(entries, own_host, sent, now_ms)
 
   def run(entries, own_host, scheduled, sent, now_ms) do
+    sent = ask_again(entries, own_host, sent, now_ms)
+
     turns =
       Map.merge(
         since(EventStream.idle_turns(), :ended, now_ms - @stalled_ms),
@@ -64,6 +87,63 @@ defmodule Shuttle.IdleWake do
           into: sent,
           do: id
     end
+  end
+
+  defp ask_again(entries, own_host, sent, now_ms) do
+    asked =
+      for {uuid, activity} <- Poller.session_activity(),
+          asked = WaitingTracker.unanswered(activity, now_ms),
+          into: %{},
+          do: {uuid, asked}
+
+    for entry <- if(asked == %{}, do: [], else: entries),
+        get_in(entry.fiber, ["shuttle", "host"]) == own_host,
+        %{session_uuid: uuid} when is_binary(uuid) <-
+          [Poller.live_worker(Threads.address(entry.fiber))],
+        uuid = SessionBinding.current(Poller.session_bindings(), uuid),
+        at = asked[uuid],
+        id = "unanswered-#{uuid}-#{at}",
+        id not in sent,
+        put(entry, id, unanswered_text(uuid, at), turn: "force"),
+        :ok = asked_again(uuid, at, now_ms),
+        into: sent,
+        do: id
+  end
+
+  @doc """
+  When the message was sent that a session still meets with silence, seven
+  minutes or more after it was put again; nil before that. A daemon that was down
+  or asleep meanwhile puts the message first and waits like any other.
+  """
+  @spec unanswered_since(String.t(), map() | nil, integer()) :: integer() | nil
+  def unanswered_since(uuid, activity, now_ms) do
+    with asked when is_integer(asked) <- WaitingTracker.unanswered(activity, now_ms),
+         put when is_integer(put) <- :persistent_term.get({__MODULE__, uuid, asked}, nil),
+         true <- now_ms - put >= WaitingTracker.unanswered_ms() do
+      asked
+    else
+      _ -> nil
+    end
+  end
+
+  @doc false
+  # Written once for each unanswered message, and read with every feed.
+  def asked_again(uuid, asked, at), do: :persistent_term.put({__MODULE__, uuid, asked}, at)
+
+  # The message's words come from the transcript index, which can lag it.
+  defp unanswered_text(uuid, at) do
+    message =
+      with {:ok, json} <- Shuttle.CLI.run(["show", uuid, "--tail", "1", "--json"]),
+           {:ok, %{"messages" => [%{"role" => "user", "text" => text}]}} <- Jason.decode(json) do
+        "It read:\n\n#{String.slice(text, 0, @max_message)}\n\n"
+      else
+        _ -> "Read it with `shuttle show #{uuid} --tail 3`. "
+      end
+
+    "A message sent to you at #{clock(at)} got no reply: nothing has come from this session " <>
+      "since, and it may be missing from your conversation. #{message}Answer it now, here, " <>
+      "unless you already have. Escape pressed before a reply begins looks the same from " <>
+      "outside, so if it asks for something that can't be undone, check first that it is still wanted."
   end
 
   defp since(turns, how, latest),
@@ -119,16 +199,17 @@ defmodule Shuttle.IdleWake do
     end
   end
 
-  defp wake(entry, id, stall) do
-    # `derived`: an id an earlier daemon stored is a no-op, whatever its text.
-    opts = [turn: "ask", if_costly: "fresh", derived: true]
+  defp wake(entry, id, stall),
+    do: put(entry, id, text(entry, stall), turn: "ask", if_costly: "fresh")
 
-    case Delivery.context(entry, text(entry, stall), id, opts) do
+  defp put(entry, id, text, opts) do
+    # `derived`: an id an earlier daemon stored is a no-op, whatever its text.
+    case Delivery.context(entry, text, id, [derived: true] ++ opts) do
       {:ok, _} ->
         true
 
       error ->
-        Logger.warning("Waking idle #{id} failed: #{inspect(error)}")
+        Logger.warning("Waking #{id} failed: #{inspect(error)}")
         false
     end
   end

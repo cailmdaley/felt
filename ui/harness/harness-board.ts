@@ -607,6 +607,7 @@ const TURN_FIXTURES: ReadonlyArray<readonly [string, string, Record<string, unkn
   ['idle', 'Ended its turn', { phase: 'waiting', phase_since: now - 90 * 60_000 }],
   ['working', 'Working right now', { phase: 'working', phase_since: now - 4_000 }],
   ['silent-working', 'Working, no sign of life for 18h', { phase: 'working', phase_since: now - 19 * 3_600_000, quiet_since: now - 18 * 3_600_000 }],
+  ['unanswered', 'Never answered your last message', { phase: 'working', phase_since: now - 25 * 60_000, quiet_since: now - 16 * 60_000, unanswered_since: now - 25 * 60_000 }],
   ['no-signal', 'Live, no hook event yet', { phase_since: now - 20 * 3_600_000 }],
   ['blocked', 'Terminal worker could not start', { state: 'blocked', phase_since: now - 12 * 60_000 }],
 ]

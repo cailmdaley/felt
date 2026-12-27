@@ -61,6 +61,8 @@ describe('a constitution waits on the human when something addressed to them sta
     const blocked = constitution({ id: 'run', status: 'active', workerState: 'blocked', launchError: 'no project directory' })
     expect(attentionOf(blocked, none)).toBe('waiting')
     expect(wantOf(blocked, none)).toMatchObject({ kind: 'blocked', text: 'no project directory' })
+    const silent = constitution({ id: 'ask', status: 'active', workerState: 'running', runtimePhase: 'working', turn: 'blocked', unansweredSince: 5 })
+    expect(wantOf(silent, none)).toMatchObject({ kind: 'blocked', text: 'never answered its last message', at: 5 })
   })
 })
 

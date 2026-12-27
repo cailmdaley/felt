@@ -830,7 +830,8 @@ defmodule Shuttle.Threads.Results do
   defp sessions, do: {Shuttle.Poller.session_activity(), Shuttle.Poller.session_bindings()}
 
   # The worker's stop at a permission or question prompt raised by a tool call,
-  # or inside a turn whose latest call has not returned for hours.
+  # before a word of reply to its latest message, or inside a turn whose latest
+  # call has not returned for hours.
   # It is current while the session has done nothing since, and is stamped with
   # when it stopped, so one stop is one signal. No hook reports an approval, so
   # a call approved and still running looks the same, and the text says so.
@@ -839,29 +840,42 @@ defmodule Shuttle.Threads.Results do
   defp stopped(fiber, {activity, bindings}) do
     uuid = get_in(fiber, ["shuttle", "runtime", "session_uuid"])
 
-    session = is_binary(uuid) && activity[Shuttle.SessionBinding.current(bindings, uuid)]
+    current = is_binary(uuid) && Shuttle.SessionBinding.current(bindings, uuid)
+    session = activity[current]
     now = System.system_time(:millisecond)
 
-    case session do
-      %{phase: "attention", since: since, call: call}
+    case {Shuttle.IdleWake.unanswered_since(current, session, now), session} do
+      {asked, _} when is_integer(asked) ->
+        if live?(fiber), do: stop_signal(fiber, asked, &unanswered_text/2), else: []
+
+      {_, %{phase: "attention", since: since, call: call}}
       when is_integer(since) and now - since >= @stopped_ms ->
         stop_signal(fiber, since, &stop_text(&1, &2, call))
 
-      %{phase: "working", last_event_at: last, call: call} when now - last >= @silent_ms ->
+      {_, %{phase: "working", last_event_at: last, call: call}} when now - last >= @silent_ms ->
         # A session that ends inside its last call, as one does at `shuttle
         # handoff`, may leave its turn open in the stream.
-        if Shuttle.Poller.live_worker(Threads.address(fiber)),
-          do: stop_signal(fiber, last, &silent_text(&1, &2, call)),
-          else: []
+        if live?(fiber), do: stop_signal(fiber, last, &silent_text(&1, &2, call)), else: []
 
       _ ->
         []
     end
   end
 
+  defp live?(fiber), do: Shuttle.Poller.live_worker(Threads.address(fiber)) != nil
+
   defp stop_signal(fiber, ms, text) do
     at = DateTime.from_unix!(ms, :millisecond)
     [{"stopped", DateTime.to_iso8601(at), text.(fiber, at), :orchestrator}]
+  end
+
+  defp unanswered_text(fiber, at) do
+    id = Threads.address(fiber)
+
+    "#{BoardFamily.unanswered_opening()} it got at " <>
+      "#{Calendar.strftime(at, "%H:%M UTC on %-d %B")}, and nothing has come from it since, " <>
+      "though Shuttle asked it again. Look with `shuttle attach #{id}`, or hand the message to " <>
+      "a new session with `shuttle message #{id} --fresh \"…\"`."
   end
 
   defp silent_text(fiber, at, call) do

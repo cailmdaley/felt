@@ -207,6 +207,7 @@ The phase is derived from those facts: a pending request is `attention`; an open
 - `session_start` clears counts and pending requests. A known conversation reopens waiting; a first opening has no turn phase until prompt or tool evidence, so the board keeps a fresh launch starting rather than calling it the human's turn.
   A prompt or tool event starts the turn, so a quiet resume of a known waiting session remains the human's turn.
 - `user_prompt_submit` opens the turn and clears background work and pending requests, preserving the Codex child count.
+  One that starts a turn is also `asked` until a tool call, an end of turn, an interrupt or a prompt of the session's own answers it; see [a message that met only silence](inbox.md#a-message-that-met-only-silence).
   An injected one (`machine`) while a request is pending changes nothing: a message queued behind a prompt fires the hook with the prompt still up.
 - `stop` closes the turn, restates the background count, and clears pending requests.
   Claude's `StopFailure` also records `stop`, so an API-failed turn doesn't stay working.

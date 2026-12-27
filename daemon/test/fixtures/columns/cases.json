@@ -37,6 +37,8 @@
    "fiber": {"status": "active", "shuttle": {"kind": "oneshot"}}},
   {"name": "a worker mid-turn", "live": true, "runtime": {"state": "running", "phase": "working"}, "column": "in_flight", "turn": "working", "state": "Working",
    "fiber": {"status": "active", "shuttle": {"kind": "oneshot"}}},
+  {"name": "a worker that never answered its last message", "live": true, "runtime": {"state": "running", "phase": "working", "unanswered_since": 1798320570171}, "column": "in_flight", "turn": "blocked", "state": "Waiting", "roster": "Blocked",
+   "fiber": {"status": "active", "shuttle": {"kind": "oneshot"}}},
   {"name": "a refused launch", "live": false, "error": "no project_dir", "column": "in_flight", "turn": "blocked", "state": "Waiting", "roster": "Blocked",
    "fiber": {"status": "active", "shuttle": {"kind": "oneshot"}}},
   {"name": "a draft's leftover ask is nobody's move", "live": true, "column": "in_flight", "turn": "no-signal", "state": "Working",

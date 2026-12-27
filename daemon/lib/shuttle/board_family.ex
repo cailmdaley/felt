@@ -216,6 +216,11 @@ defmodule Shuttle.BoardFamily do
   @doc "How the daemon's post for a worker silent inside a turn opens (`Shuttle.Threads`)."
   def silent_opening, do: @silent_opening
 
+  @unanswered_opening "The worker never answered the message"
+
+  @doc "How the daemon's post for a message that met no reply opens (`Shuttle.Threads`)."
+  def unanswered_opening, do: @unanswered_opening
+
   @doc """
   Whether a record is the daemon's post for a worker stopped in a turn. It
   tells the human once and is no line of its fiber's: the card shows the stop
@@ -223,6 +228,7 @@ defmodule Shuttle.BoardFamily do
   """
   def stop?(%{"kind" => "post", "text" => @stop_opening <> _}), do: true
   def stop?(%{"kind" => "post", "text" => @silent_opening <> _}), do: true
+  def stop?(%{"kind" => "post", "text" => @unanswered_opening <> _}), do: true
   def stop?(_record), do: false
 
   defp person?(%{} = to),

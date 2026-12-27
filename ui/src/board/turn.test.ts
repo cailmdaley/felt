@@ -23,6 +23,7 @@ describe('turnOf', () => {
     ['a harness prompt, over an ask', { turn: 'question', runtimePhase: 'attention', ask: ASK }, 'question', 'question', true, /It also asked/],
     ['a launch error', { turn: 'blocked', runtimePhase: 'waiting', launchError: 'failed' }, 'blocked', 'blocked', true, /^failed$/],
     ['failed attribution', { turn: 'blocked', runtimePhase: 'identity_failed' }, 'blocked', 'blocked', true, /attribution failed/],
+    ['a message that met only silence', { turn: 'blocked', runtimePhase: 'working', unansweredSince: NOW - 1_000_000 }, 'blocked', 'blocked', true, /never answered its last message/],
     ['an ended turn', { turn: 'idle', runtimePhase: 'waiting' }, 'idle', 'idle', true, /ended its turn/],
     ['work in progress', { turn: 'working', runtimePhase: 'working', lastActivityAt: NOW - 1000 }, 'working', 'working', false, /mid-turn/],
     ['an identity being acquired', { turn: 'starting', runtimePhase: 'identity_pending' }, 'starting', 'starting', false, /acquiring its session/],

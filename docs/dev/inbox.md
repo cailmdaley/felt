@@ -312,6 +312,25 @@ A live worker inside a turn that has reported nothing for six hours is reported 
 When no orchestrator is active (top-level work, or an orchestrator archived, closed or at rest), the daemon posts the same text with `shuttle post --to human --wake`, once per stop.
 That post is never the fiber's waiting line (`Shuttle.BoardFamily.waiting/1`): the card shows the stop from the worker's phase for as long as it lasts, and an earlier post keeps waiting.
 
+### A message that met only silence
+
+A message can start a turn and draw nothing at all: no tool call, no end of turn, no error.
+Claude Code does this when Escape is pressed before the first word of a reply: it puts the message back in the composer, drops it from the conversation, and fires no hook and writes no interrupt.
+`Shuttle.WaitingTracker` keeps when such a message was `asked` until the session does anything with it, and `unanswered/2` reads the silence.
+A message queued behind a running turn, or one stopped at a prompt, is not counted, since it waits as long as that turn's tool does.
+
+After seven minutes `Shuttle.IdleWake` puts the message to the live worker again, with its words read through `shuttle show`.
+This holds for every kind of constitution, seats, standing runs and open asks included.
+The entry is `turn: force` from `shuttle`, in the same conversation whatever its size, because someone may be waiting there.
+Its id is `unanswered-<session>-<when it was sent>`, so one message is put again once.
+When seven silent minutes follow that wake, the worker's `runtime` carries `unanswered_since`, its turn reads `blocked`, and the card waits on the human.
+It is then also reported as a [stop](#a-worker-stopped-at-a-prompt) is: to an active orchestrator, else in a post to the human.
+
+Seven minutes comes from replaying the event streams of four hosts (7,756 messages, October to December 2026) through the tracker.
+The silence passed seven minutes for eleven messages; three of those were answered later without help, after outages of 12, 16 and 62 minutes.
+Five minutes would add five more, all answered: Antigravity retries a stalled request at five minutes.
+In Claude Code a limit, an expired login and an API error end the turn through `StopFailure`, and Antigravity ends a turn its limit stopped, so none of them reads as silence. Codex at its limit has not been checked.
+
 ### A worker that stopped with nothing to wake it
 
 A worker can end its turn on "checking again in five minutes" and set no timer.

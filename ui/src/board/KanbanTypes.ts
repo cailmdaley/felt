@@ -123,6 +123,9 @@ export interface KanbanCard {
   /** A working worker silent past the owner's floor: the instant of its last
    * hook event (the feed's `quiet_since`). */
   quietSince?: number
+  /** When the message was sent that the live worker never answered, even after
+   * Shuttle put it again (the feed's `unanswered_since`). */
+  unansweredSince?: number
   /** Owner-observed launch instant of the current worker, epoch milliseconds. */
   workerStartedAt?: number
   /**

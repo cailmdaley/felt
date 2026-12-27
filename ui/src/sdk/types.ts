@@ -67,6 +67,8 @@ export interface ShuttleWorkerRuntime {
   /** Epoch ms at which the worker entered its phase. */
   phase_since?: number
   quiet_since?: number
+  /** Epoch ms of a message the worker never answered, even after Shuttle put it again. */
+  unanswered_since?: number
   /** Epoch ms the worker launched. */
   started_at?: number
   launch_error?: string

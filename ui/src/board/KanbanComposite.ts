@@ -22,7 +22,7 @@
 //         fiber: {...felt JSON...}, // → mapFeltJsonToFiber
 //         column: string,           // owner-served Desk column (drafts, in_flight, …)
 //         turn: string,             // owner-served turn (question, idle, working, …)
-//         runtime?: { state, tmux_session?, session_uuid?, phase?, phase_since?, quiet_since?, ... } | null,  // owner-served liveness
+//         runtime?: { state, tmux_session?, session_uuid?, phase?, phase_since?, quiet_since?, unanswered_since?, ... } | null,  // owner-served liveness
 //         dir?: string,             // fiber's own dir (embed/image base), owner-resolved
 //         report_path?: string,     // companion page, owner-resolved
 //         origin: string,           // owning host/remote name
@@ -82,6 +82,9 @@ interface CompositeRuntime {
    * floor (ten minutes) is quiet, and this is the instant of its last event.
    * Absent otherwise. */
   quietSince?: number;
+  /** Owner-served: when the message was sent that the worker never answered,
+   * even after Shuttle put it again. Absent otherwise. */
+  unansweredSince?: number;
   /** Owner-observed launch instant of the current worker, epoch milliseconds. */
   startedAt?: number;
   /** Owner-served: where a phone opens this worker — the claude.ai bridge URL
@@ -265,6 +268,7 @@ function parseRuntime(value: unknown): CompositeRuntime | undefined {
   const phase = typeof value.phase === 'string' && value.phase.length > 0 ? value.phase : undefined;
   const phaseSince = typeof value.phase_since === 'number' ? value.phase_since : undefined;
   const quietSince = typeof value.quiet_since === 'number' ? value.quiet_since : undefined;
+  const unansweredSince = typeof value.unanswered_since === 'number' ? value.unanswered_since : undefined;
   const launchError = typeof value.launch_error === 'string' && value.launch_error ? value.launch_error : undefined;
   const sessionLink =
     typeof value.session_link === 'string' && value.session_link.startsWith('https://')
@@ -274,7 +278,7 @@ function parseRuntime(value: unknown): CompositeRuntime | undefined {
   const startedAt = typeof value.started_at === 'number' && Number.isFinite(value.started_at) ? value.started_at : undefined;
   const terminalBackend = value.terminal === 'rex' || value.terminal === 'tmux' ? value.terminal : undefined;
   const rexSession = typeof value.rex_session === 'string' && value.rex_session ? value.rex_session : undefined;
-  return { state: launchError ? 'blocked' : state, tmuxSession, terminalBackend, rexSession, agent, sessionUuid, phase, phaseSince, quietSince, startedAt, sessionLink, launchError };
+  return { state: launchError ? 'blocked' : state, tmuxSession, terminalBackend, rexSession, agent, sessionUuid, phase, phaseSince, quietSince, unansweredSince, startedAt, sessionLink, launchError };
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {

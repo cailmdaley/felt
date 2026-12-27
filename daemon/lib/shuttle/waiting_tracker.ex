@@ -13,6 +13,11 @@ defmodule Shuttle.WaitingTracker do
   work or children keep a session working for as long as the tracker holds it,
   since each harness reports their completion with a new event.
 
+  A message that started a turn stays `asked` until the session does anything
+  with it: a tool call, an end of turn, a prompt of its own. Claude Code reports
+  nothing when Escape takes a message back before the first word of a reply, so
+  silence is the only sign of it (`unanswered/2`).
+
   Each record also says who started its last turn (`human`) and whether its
   process ended with work in flight (`cut_off`): inside a turn or, for
   Pi, within a second of one ending, since it reports a turn that its closing
@@ -32,6 +37,10 @@ defmodule Shuttle.WaitingTracker do
   @max_age_ms 48 * 60 * 60 * 1_000
   @remember_ms 30 * 24 * 60 * 60 * 1_000
   @unknown_session "unknown"
+  # Of 7,756 messages on four hosts, three met a longer silence than this and
+  # were answered without help, all during outages. Antigravity retries a stalled
+  # request at five minutes, which a shorter wait would interrupt.
+  @unanswered_ms 7 * 60 * 1_000
 
   @doc "How long a session's activity is kept without a new event (ms)."
   def max_age_ms, do: @max_age_ms
@@ -42,6 +51,7 @@ defmodule Shuttle.WaitingTracker do
               cut_off: false,
               stopped: nil,
               human: true,
+              asked: nil,
               bg: 0,
               crons: 0,
               kids: 0,
@@ -63,7 +73,8 @@ defmodule Shuttle.WaitingTracker do
   that phase, at `now`. A session inside a turn, or stopped for attention at a
   tool call, also carries the turn's latest `call`, on one line: the tool and
   its command, path or question. One that is working only through what its closed turn left running
-  carries `background`. A session quiet for 48 hours has no phase.
+  carries `background`, and one whose latest message has met nothing yet carries
+  when it was `asked`. A session quiet for 48 hours has no phase.
   """
   @spec phases(sessions(), integer()) ::
           %{
@@ -72,7 +83,8 @@ defmodule Shuttle.WaitingTracker do
               required(:phase) => String.t(),
               required(:since) => integer(),
               optional(:call) => String.t(),
-              optional(:background) => true
+              optional(:background) => true,
+              optional(:asked) => integer()
             }
           }
   def phases(sessions, now) do
@@ -81,6 +93,7 @@ defmodule Shuttle.WaitingTracker do
         phase = phase(session),
         into: %{} do
       activity = %{last_event_at: session.at, phase: phase, since: session.since}
+      activity = if session.asked, do: Map.put(activity, :asked, session.asked), else: activity
 
       cond do
         session.call && (phase == "attention" or session.turn == :open) ->
@@ -94,6 +107,19 @@ defmodule Shuttle.WaitingTracker do
       end
     end
   end
+
+  @doc """
+  When the message was sent that a session has met with only silence for seven
+  minutes, by its `phases/2` record; nil when there is none.
+  """
+  @spec unanswered(map() | nil, integer()) :: integer() | nil
+  def unanswered(%{asked: asked, last_event_at: at}, now) when now - at >= @unanswered_ms,
+    do: asked
+
+  def unanswered(_activity, _now), do: nil
+
+  @doc "How long silence lasts before a message counts as unanswered (ms)."
+  def unanswered_ms, do: @unanswered_ms
 
   @doc "Whether the session has reported anything in the last 48 hours."
   def current?(session, now), do: session.at >= now - @max_age_ms
@@ -280,6 +306,7 @@ defmodule Shuttle.WaitingTracker do
         session.cut_off or session.turn == :open or session.bg + session.kids > 0 or
           just_stopped?(session, event_at(event, now)),
       stopped: nil,
+      asked: nil,
       bg: 0,
       crons: 0,
       kids: 0,
@@ -294,6 +321,7 @@ defmodule Shuttle.WaitingTracker do
     touch(session, event, now,
       turn: if(session.turn == :unstarted, do: :unstarted, else: :closed),
       cut_off: false,
+      asked: nil,
       bg: 0,
       kids: 0,
       pending: false,
@@ -313,6 +341,7 @@ defmodule Shuttle.WaitingTracker do
         touch(session, event, now,
           turn: :closed,
           human: true,
+          asked: nil,
           bg: 0,
           kids: 0,
           pending: false,
@@ -325,11 +354,16 @@ defmodule Shuttle.WaitingTracker do
   defp do_transition(%{pending: true}, "user_prompt_submit", %{"machine" => true}, _now),
     do: :ignore
 
-  # A machine's prompt inside a turn a human started leaves the turn theirs.
+  # A machine's prompt inside a turn a human started leaves the turn theirs. A
+  # message queued behind a running turn, or one stopped at a prompt, waits on
+  # that turn's work, however long.
   defp do_transition(session, "user_prompt_submit", event, now) do
     touch(session, event, now,
       turn: :open,
       human: event["machine"] != true or (session.turn == :open and session.human),
+      asked:
+        session.asked ||
+          if(session.turn != :open and not session.pending, do: event_at(event, now)),
       bg: 0,
       pending: false
     )
@@ -340,6 +374,7 @@ defmodule Shuttle.WaitingTracker do
       turn: :closed,
       stopped: if(session.turn == :open, do: event_at(event, now)),
       human: human?(session),
+      asked: nil,
       bg: count(event, "backgroundTasks"),
       crons: count(event, "sessionCrons"),
       pending: false,
@@ -365,7 +400,11 @@ defmodule Shuttle.WaitingTracker do
     pending =
       if Map.get(event, "notificationKind") == "idle_prompt", do: session.pending, else: true
 
-    touch(session, event, now, turn: :closed, pending: pending)
+    touch(session, event, now,
+      turn: :closed,
+      asked: if(pending, do: nil, else: session.asked),
+      pending: pending
+    )
   end
 
   defp do_transition(session, type, event, now) when type in ["pre_tool_use", "post_tool_use"] do
@@ -375,6 +414,7 @@ defmodule Shuttle.WaitingTracker do
     touch(session, event, now,
       turn: if(keep_closed, do: :closed, else: :open),
       human: human?(session),
+      asked: nil,
       pending: if(keep_closed, do: session.pending, else: false),
       call: if(type == "pre_tool_use", do: call(event), else: session.call)
     )

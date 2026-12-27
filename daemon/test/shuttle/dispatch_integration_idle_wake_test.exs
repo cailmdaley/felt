@@ -234,6 +234,61 @@ defmodule Shuttle.DispatchIntegrationIdleWakeTest do
     assert silent_posts(events) == []
   end
 
+  # cc67bd38@lensing, 26 Dec 2026: a message to a seat drew no reply and no
+  # error, and nobody noticed for six hours.
+  test "a message that met only silence is put to the worker again once, then the card says so",
+       %{host: host, events: events} do
+    minute = 60_000
+    asked = [{"user_prompt_submit", 8 * minute, %{}}]
+    worker = stalled!(host, events, asked, "", &seat(host, &1))
+    assert_receive {:wake, text}
+    assert text =~ "got no reply"
+    assert launches(worker.id) == 1
+    poll!(worker.poller)
+    refute_receive {:wake, _}, 100
+    assert runtime(worker)[:unanswered_since] == nil
+
+    # A later message whose wake meets silence too. While that wake is new, the
+    # card says nothing.
+    report!(events, worker.stream, worker.uuid, [
+      {"stop", 40 * minute, %{}},
+      {"user_prompt_submit", 20 * minute, %{}},
+      {"user_prompt_submit", 10 * minute, %{machine: true}}
+    ])
+
+    poll!(worker.poller)
+    assert_receive {:wake, _}
+    assert runtime(worker)[:unanswered_since] == nil
+
+    %{asked: asked} = Shuttle.EventStream.session_activity(worker.stream)[worker.uuid]
+
+    Shuttle.IdleWake.asked_again(
+      worker.uuid,
+      asked,
+      System.system_time(:millisecond) - 9 * minute
+    )
+
+    poll!(worker.poller)
+    assert %{unanswered_since: at} = runtime(worker)
+    assert_in_delta at, System.system_time(:millisecond) - 20 * minute, minute
+
+    posts = fn ->
+      Enum.filter(board_rows(events), &(&1["text"] =~ "never answered the message"))
+    end
+
+    assert eventually(fn -> posts.() != [] end)
+
+    report!(events, worker.stream, worker.uuid, [{"stop", 0, %{}}])
+    poll!(worker.poller)
+    assert runtime(worker)[:unanswered_since] == nil
+    assert length(posts.()) == 1
+  end
+
+  defp runtime(worker) do
+    {:ok, %{fibers: rows}} = Poller.cached_fiber_documents(worker.poller)
+    Enum.find_value(rows, &(&1.runtime[:session_uuid] == worker.uuid && &1.runtime))
+  end
+
   defp hung(ago_ms) do
     call = %{tool: "run_command", toolInput: %{command: "cat > /tmp/none"}}
     [{"user_prompt_submit", ago_ms + 60_000, %{machine: true}}, {"pre_tool_use", ago_ms, call}]
@@ -250,7 +305,7 @@ defmodule Shuttle.DispatchIntegrationIdleWakeTest do
     for turns <- [
           promised(2 * @hour, %{backgroundTasks: 1}),
           [{"user_prompt_submit", 3 * @hour, %{}}, {"stop", 2 * @hour, %{}}],
-          [{"user_prompt_submit", 2 * @hour, %{machine: true}}]
+          [{"user_prompt_submit", 2 * @hour, %{machine: true}}, {"pre_tool_use", 2 * @hour, %{}}]
         ] do
       report!(events, worker.stream, worker.uuid, turns)
       poll!(worker.poller)

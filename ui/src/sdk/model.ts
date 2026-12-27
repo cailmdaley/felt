@@ -34,7 +34,7 @@ const runAwaitsHuman = (row: ShuttleFiber): boolean => standing(row) && active(r
 
 /** Why a fiber's turn could not start, when it could not. */
 const blockedWhy = (row: ShuttleFiber): string | undefined =>
-  row.turn === 'blocked' ? row.dispatch_error || row.runtime?.launch_error || 'could not start its turn' : undefined
+  row.turn === 'blocked' ? row.dispatch_error || row.runtime?.launch_error || (row.runtime?.unanswered_since ? 'never answered its last message' : 'could not start its turn') : undefined
 
 /**
  * Whether something of the fiber waits on the human: an open question, a

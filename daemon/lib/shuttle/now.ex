@@ -42,6 +42,7 @@ defmodule Shuttle.Now do
   @starts_ms 14 * 24 * 3_600_000
   @starts_max 6
   @running ~w(working starting no-signal)
+  @blocked "Its worker is blocked, or never answered its last message."
   @prompt "It stopped at a prompt in its terminal."
 
   @spec fetch() :: %{items: [map()], starts: [map()], host: String.t(), now: integer()}
@@ -146,7 +147,7 @@ defmodule Shuttle.Now do
         |> Map.put(:answerable, ask != nil)
 
       thread.turn == "blocked" ->
-        row(thread, "blocked", plain(thread.error) || "Its worker is blocked.", thread.recency_ms)
+        row(thread, "blocked", plain(thread.error) || @blocked, thread.recency_ms)
 
       line != nil ->
         thread

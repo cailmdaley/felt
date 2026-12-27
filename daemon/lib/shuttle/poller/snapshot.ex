@@ -20,6 +20,9 @@ defmodule Shuttle.Poller.Snapshot do
   alias Shuttle.Poller.StandingRoles
   alias Shuttle.Poller.State
 
+  # The `runtime` fields a session's activity gives (`activity_fields/1`).
+  @activity_fields [:phase, :phase_since, :quiet_since, :unanswered_since]
+
   @spec build_snapshot(State.t()) :: map()
   def build_snapshot(state) do
     now = DateTime.utc_now()
@@ -260,11 +263,11 @@ defmodule Shuttle.Poller.Snapshot do
 
               Map.has_key?(activity, uuid) ->
                 payload
-                |> Map.drop([:phase, :phase_since, :quiet_since])
-                |> Map.merge(activity_fields(Map.fetch!(activity, uuid)))
+                |> Map.drop(@activity_fields)
+                |> Map.merge(activity_fields(Map.fetch!(activity, uuid), uuid))
 
               true ->
-                Map.drop(payload, [:phase, :phase_since, :quiet_since])
+                Map.drop(payload, @activity_fields)
             end
           else
             payload
@@ -380,8 +383,10 @@ defmodule Shuttle.Poller.Snapshot do
   defp runtime_payload(meta, activity) do
     base = worker_fields(meta)
 
-    case Map.get(activity, Map.get(meta, :session_uuid)) do
-      %{phase: _} = record -> Map.merge(base, activity_fields(record))
+    activity_id = Map.get(meta, :session_uuid)
+
+    case Map.get(activity, activity_id) do
+      %{phase: _} = record -> Map.merge(base, activity_fields(record, activity_id))
       _ -> base
     end
   end
@@ -392,15 +397,23 @@ defmodule Shuttle.Poller.Snapshot do
   # What the feed says of a session's activity: its phase category
   # ("attention" / "waiting" / "working"), `phase_since`, the instant it entered
   # that phase, and, for a working session with no hook event for
-  # `@quiet_after_ms`, `quiet_since`, the instant of its last event. Every
+  # `@quiet_after_ms`, `quiet_since`, the instant of its last event. A message
+  # still unanswered after a wake is `unanswered_since` it was sent. Every
   # field moves on a transition, never with each tool call, so the feeds that
   # carry them keep their validators while a worker works.
-  defp activity_fields(%{phase: phase, since: since, last_event_at: at}) do
+  defp activity_fields(%{phase: phase, since: since, last_event_at: at} = activity, uuid) do
     fields = %{phase: phase, phase_since: since}
+    now = System.system_time(:millisecond)
 
-    if phase == "working" and System.system_time(:millisecond) - at >= @quiet_after_ms,
-      do: Map.put(fields, :quiet_since, at),
-      else: fields
+    fields =
+      if phase == "working" and now - at >= @quiet_after_ms,
+        do: Map.put(fields, :quiet_since, at),
+        else: fields
+
+    case Shuttle.IdleWake.unanswered_since(uuid, activity, now) do
+      nil -> fields
+      asked -> Map.put(fields, :unanswered_since, asked)
+    end
   end
 
   defp stringify_keys(value) when is_map(value) do
