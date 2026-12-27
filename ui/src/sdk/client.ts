@@ -10,7 +10,7 @@
 import { DOCUMENT_HEAD } from './remotePage.js'
 import type {
   ShuttleCaptureRequest, ShuttleCompositeResponse, ShuttleCreatedFiber, ShuttleCreateFiberRequest,
-  ShuttleDeliverRequest, ShuttleDispatchRequest, ShuttleFiber, ShuttleFiberEnvelope, ShuttleFleetResponse,
+  ShuttleDeliverRequest, ShuttleDispatchRequest, ShuttleFiber, ShuttleFiberEnvelope, ShuttleFindOptions, ShuttleFindResponse, ShuttleFleetResponse,
   ShuttleInboxRequest, ShuttleKillResult, ShuttleLifecycleRequest, ShuttleMessageReceipt, ShuttleMessageRequest, ShuttleOffer, ShuttlePeerDirectory,
   ShuttleSentFile, ShuttleVersion,
 } from './types.js'
@@ -108,12 +108,15 @@ export interface ShuttleClientOptions {
   fetch?: typeof fetch
 }
 
-type Query = Record<string, string | number | boolean | undefined>
+type Query = Record<string, string | number | boolean | readonly string[] | undefined>
 
-/** A query string from the values that are set, with a leading `?`, or nothing. */
+/** A query string from the values that are set, a list repeating its name, with a leading `?`, or nothing. */
 function queryString(query: Query = {}): string {
   const params = new URLSearchParams()
-  for (const [key, value] of Object.entries(query)) if (value !== undefined && value !== '') params.set(key, String(value))
+  for (const [key, value] of Object.entries(query)) {
+    if (Array.isArray(value)) for (const item of value) params.append(key, item)
+    else if (value !== undefined && value !== '') params.set(key, String(value))
+  }
   const text = params.toString()
   return text ? `?${text}` : ''
 }
@@ -203,6 +206,11 @@ export class ShuttleClient {
   /** `GET /fibers/{id}`: one fiber, with its body, read from its owner. */
   fiber(id: string, origin?: string): Promise<ShuttleFiberEnvelope> {
     return this.#get(`/fibers/${encodeId(id)}`, { body: 'true', origin }, 'Fiber unavailable')
+  }
+
+  /** `GET /find`: fibers and session transcripts that match `q`. A half that failed is named in `errors`. */
+  find(q: string, options: ShuttleFindOptions = {}): Promise<ShuttleFindResponse> {
+    return this.#get('/find', { q, ...options }, 'Search unavailable')
   }
 
   /** `GET /sent-files`: the files a fiber's workers sent, newest first. */

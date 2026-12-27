@@ -206,6 +206,63 @@ export interface ShuttleSentFile {
   caption?: string
 }
 
+/** What narrows `GET /find`: `tag`, `status` and `no_body` fibers, `scope` and `limit` both halves, the rest sessions. */
+export interface ShuttleFindOptions {
+  scope?: 'all' | 'fibers' | 'transcripts'
+  /** Hits per half, 1 to 100; 15 by default. */
+  limit?: number
+  since?: string
+  host?: string[]
+  fiber?: string
+  project?: string
+  harness?: string
+  backend?: string
+  tag?: string[]
+  status?: 'open' | 'active' | 'closed' | 'all'
+  no_body?: boolean
+}
+
+/** One fiber `GET /find` matched (`FindFiberHit`). */
+export interface ShuttleFindFiberHit {
+  id: string
+  uid?: string
+  origin: string
+  name: string
+  status?: string
+  outcome?: string
+  /** The body line that matched, where the body is what matched. */
+  match_line?: string
+  modified_at?: string
+  tags?: string[]
+}
+
+/** One session transcript `GET /find` matched (`FindTranscriptHit`). */
+export interface ShuttleFindTranscriptHit {
+  host: string
+  session: string
+  /** What `shuttle show` opens this hit at. */
+  address: string
+  harness: string
+  timestamp?: string
+  title?: string
+  project?: string
+  fibers?: Array<{ id: string; name: string }>
+  line: number
+  matches: number
+  snippet: string
+}
+
+/** The answer of `GET /find` (`FindResponse`). */
+export interface ShuttleFindResponse {
+  query: string
+  host: string
+  fibers: ShuttleFindFiberHit[]
+  fibers_total: number
+  transcripts: ShuttleFindTranscriptHit[]
+  scope?: Record<string, unknown>
+  errors: string[]
+}
+
 /** The verbs `POST /lifecycle` takes. */
 export type ShuttleLifecycleAction =
   | 'install' | 'pause' | 'rest' | 'resume' | 'repeat' | 'reshape' | 'close' | 'reopen'

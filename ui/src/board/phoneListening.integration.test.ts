@@ -47,7 +47,7 @@ it('opens audio inside the click, then starts voice and binds PCM to the returne
   expect(Mic.open).toHaveBeenCalledOnce()
   expect(fetcher).not.toHaveBeenCalled()
   await settle()
-  expect(JSON.parse(fetcher.mock.calls[0][1].body)).toEqual({ enabled: true, source: 'phone', muted: false })
+  expect(JSON.parse(fetcher.mock.calls[0][1].body)).toEqual({ enabled: true, source: 'phone', muted: false, viewing: { fiber_id: 'task', origin: 'worker-owner', name: expect.any(String) } })
   expect(RelayLink).toHaveBeenCalledWith(expect.objectContaining({ url: 'wss://hub.example/api/v1/voice/audio?launch=voice-L1&recorder=recorder-host' }))
   const pcm = new ArrayBuffer(32)
   handlers.onChunk(pcm)
