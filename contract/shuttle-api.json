@@ -1211,7 +1211,7 @@
             }
           },
           "202": {
-            "description": "Queued in the fiber's inbox (delivery context), with delivered null and a detail when consuming it for the live worker failed, or sent with arrival unconfirmed (delivered null), including input, a launch or a fresh session queued behind a busy Poller, a repeated fresh id whose start is unknown (duplicate true), and an owner that did not answer in time (reason forward_timeout).",
+            "description": "Queued in the fiber's inbox (delivery context), held durably on the forwarding daemon because the owning host is unreachable (delivery held, status held_for_host), with delivered null and a detail when consuming it for the live worker failed, or sent with arrival unconfirmed (delivered null), including input, a launch or a fresh session queued behind a busy Poller, a repeated fresh id whose start is unknown (duplicate true), and an owner that did not answer in time (reason forward_timeout).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1224,6 +1224,9 @@
                     },
                     {
                       "$ref": "#/components/schemas/DeliveryContext"
+                    },
+                    {
+                      "$ref": "#/components/schemas/DeliveryHeld"
                     },
                     {
                       "$ref": "#/components/schemas/DeliveryForward"
@@ -3643,6 +3646,56 @@
         },
         "required": [
           "error"
+        ]
+      },
+      "DeliveryHeld": {
+        "type": "object",
+        "properties": {
+          "delivery": {
+            "const": "held"
+          },
+          "delivered": {
+            "const": false
+          },
+          "queued": {
+            "const": true
+          },
+          "held": {
+            "const": true
+          },
+          "status": {
+            "const": "held_for_host"
+          },
+          "reason": {
+            "const": "host_unreachable"
+          },
+          "origin": {
+            "type": "string"
+          },
+          "fiber_id": {
+            "type": "string"
+          },
+          "message_id": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "duplicate": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "delivery",
+          "delivered",
+          "queued",
+          "held",
+          "status",
+          "reason",
+          "origin",
+          "fiber_id",
+          "message_id",
+          "detail"
         ]
       },
       "DeliveryForward": {

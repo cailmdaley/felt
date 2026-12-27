@@ -97,3 +97,79 @@ func (a *app) ownerInbox(f *felt.Felt, block *shuttle.Block, action, id string) 
 	err = json.Unmarshal(reply.Body, &answer)
 	return answer.Entries, err
 }
+
+// heldForwardEntry is one message held on the local daemon for an unreachable
+// owning host, returned by `POST /api/v1/inbox` with `action: "held"`.
+type heldForwardEntry struct {
+	MessageID     string `json:"message_id"`
+	Origin        string `json:"origin"`
+	FiberID       string `json:"fiber_id"`
+	From          string `json:"from"`
+	Text          string `json:"text"`
+	HeldAt        string `json:"held_at"`
+	Attempts      int    `json:"attempts"`
+	LastAttemptAt string `json:"last_attempt_at"`
+	LastError     string `json:"last_error"`
+}
+
+// listHeldInbox asks the local daemon for messages held for sleeping/unreachable
+// hosts, optionally filtered by host name or fiber reference.
+func (a *app) listHeldInbox(filter string) ([]heldForwardEntry, error) {
+	payload, _ := json.Marshal(map[string]string{"action": "held"})
+	endpoint, err := a.daemonEndpoint("/api/v1/inbox")
+	if err != nil {
+		return nil, err
+	}
+	reply, err := a.daemon().Exchange(context.Background(), endpoint, payload, 15*time.Second, 1<<20)
+	if err != nil {
+		return nil, fmt.Errorf("daemon unreachable: %w", errors.Unwrap(err))
+	}
+	if reply.ReadErr != nil {
+		return nil, reply.ReadErr
+	}
+	if reply.Status >= 300 {
+		return nil, fmt.Errorf("held inbox: %s", reply.Text())
+	}
+	var answer struct {
+		Entries []heldForwardEntry `json:"entries"`
+	}
+	if err := json.Unmarshal(reply.Body, &answer); err != nil {
+		return nil, err
+	}
+	if filter == "" {
+		return answer.Entries, nil
+	}
+	var matchID, matchUID string
+	if f, _, err := a.lookupFiber(filter); err == nil && f != nil {
+		matchID, matchUID = f.ID, f.UID
+	}
+	out := []heldForwardEntry{}
+	for _, e := range answer.Entries {
+		if e.Origin == filter || e.FiberID == filter ||
+			(matchID != "" && e.FiberID == matchID) ||
+			(matchUID != "" && e.FiberID == matchUID) {
+			out = append(out, e)
+		}
+	}
+	return out, nil
+}
+
+// cancelHeldInbox cancels a message held on the local daemon for a sleeping host.
+func (a *app) cancelHeldInbox(id string) error {
+	payload, _ := json.Marshal(map[string]string{"action": "cancel_held", "message_id": id})
+	endpoint, err := a.daemonEndpoint("/api/v1/inbox")
+	if err != nil {
+		return err
+	}
+	reply, err := a.daemon().Exchange(context.Background(), endpoint, payload, 15*time.Second, 1<<20)
+	if err != nil {
+		return fmt.Errorf("daemon unreachable: %w", errors.Unwrap(err))
+	}
+	if reply.ReadErr != nil {
+		return reply.ReadErr
+	}
+	if reply.Status >= 300 {
+		return fmt.Errorf("cancel held %s: %s", id, reply.Text())
+	}
+	return nil
+}

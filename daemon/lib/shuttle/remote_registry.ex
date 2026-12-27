@@ -946,6 +946,7 @@ defmodule Shuttle.RemoteRegistry do
 
   defp success_entry(entry, snapshot, now, etag) do
     remote = entry.remote
+    maybe_notify_forward_hold(entry)
 
     %{
       snapshot: snapshot,
@@ -959,6 +960,8 @@ defmodule Shuttle.RemoteRegistry do
   end
 
   defp not_modified_entry(%{snapshot: snapshot} = entry, etag, now) when not is_nil(snapshot) do
+    maybe_notify_forward_hold(entry)
+
     %{
       entry
       | last_polled_at: now,
@@ -967,6 +970,12 @@ defmodule Shuttle.RemoteRegistry do
         etag: etag,
         recovery: %Recovery{}
     }
+  end
+
+  defp maybe_notify_forward_hold(%{remote: %Remote{name: name}} = entry) do
+    if entry.last_error != nil or entry.recovery.state != :healthy or is_nil(entry.last_polled_at) do
+      Shuttle.ForwardHold.notify_reachable(name)
+    end
   end
 
   # While tripped, passive probe failures just refresh the entry — the

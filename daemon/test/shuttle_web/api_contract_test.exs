@@ -96,6 +96,36 @@ defmodule ShuttleWeb.ApiContractTest do
     assert %{"delivered" => nil, "reason" => "forward_timeout"} =
              assert_contract(conn, "/deliver")
 
+    # When ForwardHold is active, an unreachable remote holds a queueable
+    # delivery durably and answers 202 DeliveryHeld.
+    hold_dir =
+      Path.join(System.tmp_dir!(), "shuttle-contract-hold-#{System.unique_integer([:positive])}")
+
+    on_exit(fn -> File.rm_rf(hold_dir) end)
+
+    {:ok, hold_pid} =
+      start_supervised(
+        {Shuttle.ForwardHold, name: nil, dir: hold_dir, auto_sweep: false},
+        id: :contract_forward_hold
+      )
+
+    Env.put_server(Shuttle.ForwardHold, hold_pid)
+    StubPostClient.set_response({:error, :econnrefused})
+
+    conn =
+      post(
+        api_conn(),
+        "/api/v1/deliver",
+        Jason.encode!(%{origin: "edge", fiber_id: "work/item", text: "hello"})
+      )
+
+    assert conn.status == 202
+
+    assert %{"delivery" => "held", "status" => "held_for_host", "origin" => "edge"} =
+             assert_contract(conn, "/deliver")
+
+    StubPostClient.set_response({:error, :timeout})
+
     # What the owner may have done is never a definite failure: its caller
     # would start the work a second time.
     for path <- ~w(/capture /fiber/create /dispatch /kill) do

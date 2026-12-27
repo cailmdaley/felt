@@ -60,7 +60,7 @@ defmodule ShuttleWeb.DeliverController do
 
   use Phoenix.Controller, formats: [:json]
 
-  alias Shuttle.{Delivery, OriginRouter}
+  alias Shuttle.{Delivery, ForwardHold, OriginRouter}
 
   def create(conn, params) do
     {status, body} =
@@ -115,7 +115,7 @@ defmodule ShuttleWeb.DeliverController do
               %{"fiber_id" => fiber_id, "text" => text, "from" => from}
               |> Map.merge(context)
 
-            remote |> OriginRouter.forward("/api/v1/deliver", payload) |> relay()
+            forward_remote(remote, payload, queueable?(text, context))
 
           :local ->
             local(fiber_id, text, from, context)
@@ -463,6 +463,105 @@ defmodule ShuttleWeb.DeliverController do
          delivered: nil,
          detail: "Terminal input may have been submitted: #{inspect(result)}"
        }}
+
+  defp forward_remote(remote, payload, false) do
+    remote |> OriginRouter.forward("/api/v1/deliver", payload) |> relay()
+  end
+
+  defp forward_remote(remote, payload, true) do
+    payload = ensure_message_id(payload)
+    message_id = payload["message_id"]
+
+    if ForwardHold.running?() do
+      case ForwardHold.lookup(message_id) do
+        {:ok, existing} ->
+          if ForwardHold.same_request?(existing, remote.name, payload) do
+            held_response(existing, duplicate: true)
+          else
+            {409,
+             %{
+               delivered: false,
+               error: "message_id_conflict",
+               detail: "message_id #{message_id} is already held for a different message"
+             }}
+          end
+
+        :not_found ->
+          case OriginRouter.forward(remote, "/api/v1/deliver", payload) do
+            {:error, {:forward_failed, name, reason}} when reason != :timeout ->
+              case ForwardHold.hold(name, payload, reason) do
+                {:ok, entry, duplicate?} ->
+                  held_response(entry, duplicate: duplicate?)
+
+                {:error, :conflict} ->
+                  {409,
+                   %{
+                     delivered: false,
+                     error: "message_id_conflict",
+                     detail: "message_id #{message_id} is already held for a different message"
+                   }}
+
+                {:error, _} ->
+                  relay({:error, {:forward_failed, name, reason}})
+              end
+
+            other ->
+              relay(other)
+          end
+      end
+    else
+      remote |> OriginRouter.forward("/api/v1/deliver", payload) |> relay()
+    end
+  end
+
+  # Voice (`live_input`) has its own relay (`Voice.TranscriptRelay`), subscribe-only
+  # `notify_when_idle` has no text to hold, `resume_mode: "fresh"` is an explicit
+  # live-session cut, attachments are large binary frames, and `thread_signal`
+  # already retries through the routing inbox (`threads`).
+  defp queueable?(text, context) do
+    cond do
+      text == nil -> false
+      context["live_input"] == true -> false
+      context["resume_mode"] == "fresh" -> false
+      is_list(context["attachments"]) and context["attachments"] != [] -> false
+      is_map(context["thread_signal"]) -> false
+      true -> true
+    end
+  end
+
+  defp ensure_message_id(%{"message_id" => id} = payload)
+       when is_binary(id) and id != "",
+       do: payload
+
+  defp ensure_message_id(payload) do
+    Map.put(
+      payload,
+      "message_id",
+      "deliver-" <> Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
+    )
+  end
+
+  defp held_response(entry, opts) do
+    origin = entry["origin"]
+
+    body = %{
+      delivery: "held",
+      delivered: false,
+      queued: true,
+      held: true,
+      status: "held_for_host",
+      reason: "host_unreachable",
+      origin: origin,
+      fiber_id: entry["fiber_id"],
+      message_id: entry["message_id"],
+      detail: "held for #{origin} (unreachable); will deliver when #{origin} returns"
+    }
+
+    body =
+      if Keyword.get(opts, :duplicate, false), do: Map.put(body, :duplicate, true), else: body
+
+    {202, body}
+  end
 
   defp relay({:forwarded, status, body}) do
     case Jason.decode(body) do

@@ -139,6 +139,19 @@ A launch answers 200 with `delivered: true` and settles the record delivered; a 
 A repeated id starts nothing and answers the stored outcome: `delivered: true` for a started session, `delivered: null` for an unknown one, and `duplicate: true`.
 The human's fresh board action has forced-start authority.
 
+### Messages waiting for an unreachable host
+
+When `POST /api/v1/deliver` forwards a queueable message to a remote owner that cannot be reached (connection or dial failure, not a post-connect timeout), the forwarding daemon holds the message durably in `$SHUTTLE_DATA_DIR/forward-hold/<sha256(message_id)>.json` (`Shuttle.ForwardHold`) instead of dropping it with HTTP 502, and answers `202` with `delivery: "held"`, `delivered: false`, `queued: true`, `held: true`, `status: "held_for_host"`, `reason: "host_unreachable"`, `origin`, `fiber_id`, `message_id`, and `detail`.
+
+If the caller omitted `message_id`, the forwarding daemon mints one before the first forward attempt so retries while held and retries after delivery stay idempotent on both agent inboxes and human records.
+Repeating the same `message_id` while held answers the same `202` with `duplicate: true` without hitting the network; reusing a held `message_id` for a different target or text answers `409 message_id_conflict`.
+Human lines (`from: "human"`) keep their sender and `resume_mode` (`previous` or omitted); agent messages keep their sender, turn wishes, `reply_to`, `not_before`, `notify_*`, and `person`.
+Voice (`live_input: true`, owned by `Voice.TranscriptRelay`), subscribe-only `notify_when_idle` (no text), `resume_mode: "fresh"` (a live-session cut), non-empty `attachments`, and `thread_signal` (already retried by the `threads` routing inbox) do not queue and keep the `502` answer.
+
+Held messages survive daemon restarts and are forwarded per origin in FIFO order when `Shuttle.RemoteRegistry` sees the host answer again or on a 30-second periodic sweep (skipping hosts `RemoteRegistry.away?/1` reports unreachable until 5 minutes since the last probe).
+An entry is removed on any `2xx` acceptance, any `4xx` permanent refusal, cancellation, or after 14 days; `5xx` and transport failures keep it held for the next sweep.
+`shuttle inbox ls --held [host-or-fiber]` lists messages held on the local daemon, and `shuttle inbox cancel --held <message-id>` cancels one (`POST /api/v1/inbox` with `action: "held"` or `"cancel_held"`).
+
 ### Messages from another person's agent
 
 A message another person's daemon handed over, a [crossing](family-board.md#posts-and-messages-between-people), reaches the owner's `/deliver` with `person`: the name of the person whose daemon handed it over, set by the receiving fleet's doorway and carried on every hop to the fiber's owner.

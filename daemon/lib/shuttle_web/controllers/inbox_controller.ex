@@ -2,7 +2,33 @@ defmodule ShuttleWeb.InboxController do
   use Phoenix.Controller, formats: [:json]
   import ShuttleWeb.RelayHelpers, only: [present?: 1, relay_json: 3, route_origin: 4]
 
-  alias Shuttle.{CLI, Delivery, FiberDocuments, OriginRouter, Poller}
+  alias Shuttle.{CLI, Delivery, FiberDocuments, ForwardHold, OriginRouter, Poller}
+
+  def create(conn, %{"action" => "held"} = params) do
+    entries =
+      ForwardHold.list(
+        origin: params["origin"],
+        fiber_id: params["fiber_id"]
+      )
+
+    json(conn, %{entries: entries})
+  end
+
+  def create(conn, %{"action" => "cancel_held"} = params) do
+    if not present?(params["message_id"]) do
+      conn |> put_status(400) |> json(%{error: "message_id is required to cancel"})
+    else
+      case ForwardHold.cancel(params["message_id"]) do
+        :ok ->
+          json(conn, %{cancelled: params["message_id"]})
+
+        {:error, :not_found} ->
+          conn
+          |> put_status(404)
+          |> json(%{error: "no held message #{params["message_id"]}"})
+      end
+    end
+  end
 
   def create(conn, params) do
     cond do

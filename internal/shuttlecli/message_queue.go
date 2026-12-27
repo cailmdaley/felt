@@ -24,6 +24,7 @@ const statusStarting = "starting"
 type fiberReceipt struct {
 	MessageID string `json:"message_id"`
 	Fiber     string `json:"fiber"`
+	Origin    string `json:"origin,omitempty"`
 	Status    string `json:"status"`
 	Detail    string `json:"detail"`
 	NotBefore string `json:"not_before,omitempty"`
@@ -89,20 +90,25 @@ func (a *app) queueInFiber(f *felt.Felt, block *shuttle.Block, request messaging
 	var answer struct {
 		Queued bool   `json:"queued"`
 		Status string `json:"status"`
+		Origin string `json:"origin"`
 		Detail string `json:"detail"`
 		Error  string `json:"error"`
 	}
 	_ = json.Unmarshal(reply.Body, &answer)
 	switch {
 	case reply.Status < 300 && answer.Queued:
-		receipt := &fiberReceipt{MessageID: request.MessageID, Fiber: f.ID, Status: string(messaging.StatusQueued), Detail: answer.Detail}
+		receipt := &fiberReceipt{MessageID: request.MessageID, Fiber: f.ID, Origin: answer.Origin, Status: string(messaging.StatusQueued), Detail: answer.Detail}
 		switch answer.Status {
-		case statusStarting, "woken", "followed_up", "delivered", "held", "scheduled":
+		case statusStarting, "woken", "followed_up", "delivered", "held", "held_for_host", "scheduled":
 			receipt.Status = answer.Status
 		}
 		receipt.NotBefore = notBefore
 		if receipt.Detail == "" {
-			receipt.Detail = fmt.Sprintf("not delivered; queued in %s's inbox", f.ID)
+			if receipt.Status == "held_for_host" && receipt.Origin != "" {
+				receipt.Detail = fmt.Sprintf("held for %s (unreachable); will deliver when %s returns", receipt.Origin, receipt.Origin)
+			} else {
+				receipt.Detail = fmt.Sprintf("not delivered; queued in %s's inbox", f.ID)
+			}
 		}
 		return receipt, nil
 	default:
@@ -198,6 +204,8 @@ func (a *app) printFiberReceipt(receipt *fiberReceipt, wake bool) error {
 		_, err = fmt.Fprintf(a.env.Stdout, "delivered to %s (%s)\n", receipt.Fiber, receipt.MessageID)
 	case receipt.Status == "followed_up":
 		_, err = fmt.Fprintf(a.env.Stdout, "followed up in a turn on %s (%s)\n", receipt.Fiber, receipt.MessageID)
+	case receipt.Status == "held_for_host":
+		_, err = fmt.Fprintf(a.env.Stdout, "%s (%s; %s)\n", receipt.Detail, receipt.Fiber, receipt.MessageID)
 	case receipt.Status == "held":
 		_, err = fmt.Fprintf(a.env.Stdout, "held as context for cost on %s; if still unread after an hour, Shuttle escalates it (fresh session, or wakes the worker) (%s)\n", receipt.Fiber, receipt.MessageID)
 	case receipt.Status == statusStarting:

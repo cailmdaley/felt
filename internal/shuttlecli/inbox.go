@@ -94,12 +94,40 @@ for.`,
 	}
 	pending.Flags().BoolVar(&waking, "waking", false, "Count only due entries that would start a session")
 
-	var scheduled bool
+	var scheduled, held bool
 	ls := &cobra.Command{
-		Use:   "ls <fiber-or-key>",
-		Short: "List an address's pending entries, oldest first",
-		Args:  cobra.ExactArgs(1),
+		Use:   "ls [fiber-or-key]",
+		Short: "List an address's pending entries, oldest first (or --held for sleeping hosts)",
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if held {
+				filter := ""
+				if len(args) == 1 {
+					filter = args[0]
+				}
+				entries, err := a.listHeldInbox(filter)
+				if err != nil {
+					return err
+				}
+				if a.json {
+					return json.NewEncoder(a.env.Stdout).Encode(entries)
+				}
+				w := tabwriter.NewWriter(a.env.Stdout, 0, 0, 2, ' ', 0)
+				for _, e := range entries {
+					from, lastErr := e.From, e.LastError
+					if from == "" {
+						from = "-"
+					}
+					if lastErr == "" {
+						lastErr = "-"
+					}
+					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\n", e.MessageID, e.Origin, e.FiberID, from, e.HeldAt, e.Attempts, e.Text, lastErr)
+				}
+				return w.Flush()
+			}
+			if len(args) != 1 {
+				return fmt.Errorf("accepts 1 arg(s), received %d", len(args))
+			}
 			entries, err := a.listInbox(args[0], scheduled)
 			if err != nil {
 				return err
@@ -122,14 +150,26 @@ for.`,
 		},
 	}
 	ls.Flags().BoolVar(&scheduled, "scheduled", false, "Only pending entries with a delivery time, including overdue entries")
+	ls.Flags().BoolVar(&held, "held", false, "List messages held on this daemon for sleeping/unreachable hosts")
+	var cancelHeld bool
 	cancel := &cobra.Command{
-		Use:   "cancel <fiber-or-key> <message-id>",
+		Use:   "cancel [fiber-or-key] <message-id>",
 		Short: "Cancel a pending entry, so it is never delivered",
-		Args:  cobra.ExactArgs(2),
+		Args:  cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if cancelHeld {
+				if len(args) != 1 {
+					return fmt.Errorf("--held takes only <message-id>, received %d args", len(args))
+				}
+				return a.cancelHeldInbox(args[0])
+			}
+			if len(args) != 2 {
+				return fmt.Errorf("accepts 2 arg(s), received %d", len(args))
+			}
 			return a.cancelInbox(args[0], args[1])
 		},
 	}
+	cancel.Flags().BoolVar(&cancelHeld, "held", false, "Cancel a message held on this daemon for a sleeping/unreachable host")
 	var idle, unknown, costly, busy bool
 	var message string
 	consume := &cobra.Command{
