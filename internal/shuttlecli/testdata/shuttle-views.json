@@ -14,6 +14,7 @@
           "cli": "claude",
           "wrapper": "claude",
           "model": "opus",
+          "model_name": "opus",
           "extra_flags": "--permission-mode auto --allow-dangerously-skip-permissions",
           "effort": "high",
           "harness": {

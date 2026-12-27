@@ -33,7 +33,7 @@ import type { JSX } from 'react'
 import { useEffect, useRef, useState } from 'react'
 import { Autocomplete, AutocompleteContent, AutocompleteEmpty, AutocompleteInput, AutocompleteItem, AutocompleteList } from '@ui-sdk/react/autocomplete'
 import { Combobox, ComboboxChip, ComboboxChipRemove, ComboboxChips, ComboboxContent, ComboboxInput, ComboboxItem, ComboboxList } from '@ui-sdk/react/combobox'
-import { agentGroups, resolveEffort } from './agents'
+import { agentGroups, agentLabel, resolveEffort } from './agents'
 import { useAgentRegistry } from './useAgentRegistry'
 import { AppDialog } from './AppDialog'
 import { injectStyles } from './injectStyles'
@@ -209,8 +209,6 @@ export function StashForm({
   const [parentSlug, setParentSlug] = useState<string>('')
 
   // Dispatch fields (shuttle)
-  const registry = useAgentRegistry(shuttleBase)
-  const agents = registry ?? []
   const [agentId, setAgentId] = useState<string>('') // '' = registry default
   const [effort, setEffort] = useState<string>('')
   const [kind, setKind] = useState<'oneshot' | 'standing'>('oneshot')
@@ -239,6 +237,9 @@ export function StashForm({
     onProjectAdded,
   })
 
+  const registry = useAgentRegistry(shuttleBase, selectedHost)
+  const agents = registry ?? []
+
   const titleRef = useRef<HTMLInputElement | null>(null)
 
   // Autofocus the title on first paint.
@@ -246,12 +247,12 @@ export function StashForm({
     titleRef.current?.focus()
   }, [])
 
-  // The agent registry straight from the daemon. Best-effort: absence or a
-  // malformed body degrades to a free-text agent input. Once it lands, the
-  // select starts on the registry's default agent.
+  // The chosen host's agent registry. Best-effort: absence or a malformed body
+  // degrades to a free-text agent input. Once it lands, the select starts on
+  // the registry's default agent; another host's keeps the choice if it has it.
   useEffect(() => {
     const def = registry?.find((a) => a.default)
-    if (def) setAgentId(def.id)
+    if (def) setAgentId((id) => (registry?.some((a) => a.id === id) ? id : def.id))
   }, [registry])
 
   // Suggestions answer what is typed; with nothing typed, or nothing to
@@ -446,7 +447,7 @@ export function StashForm({
               onAddProject={onProjectAdded ? addProject.begin : undefined}
             />
           )}
-          <Field label="Agent">
+          <Field label="Agent" className="form-line">
             {agents.length > 0 ? (
               <select
                 className="form-select"
@@ -458,7 +459,7 @@ export function StashForm({
                   <optgroup key={group.label} label={group.label}>
                     {group.agents.map((a) => (
                       <option key={a.id} value={a.id}>
-                        {a.id}{a.default ? ' (default)' : ''}
+                        {agentLabel(a)}{a.default ? ' (default)' : ''}
                       </option>
                     ))}
                   </optgroup>

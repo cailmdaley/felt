@@ -1,9 +1,13 @@
+import { getDaemonJson } from '../board/daemonApi.js'
+
 /** One base agent of the daemon's `GET /api/v1/agents` registry, as the
  *  pickers read it. */
 export interface AgentEntry {
   id: string
   cli?: string
   model?: string
+  /** The model it launches on its host, with the version where that is known: "Opus 5.6". */
+  model_name?: string
   default: boolean
   /** Harness-native effort tokens this agent accepts; empty/absent = no effort axis. */
   effort_levels?: string[]
@@ -15,6 +19,30 @@ export interface AgentEntry {
   auto?: boolean
   /** Alias records resolve to base + axes; the pickers list base agents only. */
   alias_of?: string | null
+}
+
+/**
+ * The agents a host can run, aliases included: `origin`'s own registry, since
+ * one id can launch different models on two hosts, or this daemon's when none
+ * is named or that host does not answer.
+ */
+export async function fetchAgents(base: string, origin?: string): Promise<AgentEntry[]> {
+  if (origin) {
+    try {
+      const raw = await getDaemonJson<AgentEntry[]>(`${base}/api/v1/agents?origin=${encodeURIComponent(origin)}`)
+      if (Array.isArray(raw) && raw.length) return raw
+    } catch {
+      // This daemon's registry stands in.
+    }
+  }
+  const raw = await getDaemonJson<AgentEntry[]>(`${base}/api/v1/agents`)
+  return Array.isArray(raw) ? raw : []
+}
+
+/** An agent as a picker's row: its id and the model it launches. */
+export function agentLabel(agent: AgentEntry): string {
+  const model = agent.model_name ?? agent.model
+  return model ? `${agent.id} · ${model}` : agent.id
 }
 
 /**

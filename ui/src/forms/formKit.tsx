@@ -95,7 +95,7 @@ export function EffortField({
 }): JSX.Element {
   const levels = agent?.effort_levels ?? []
   return (
-    <Field label="Effort">
+    <Field label="Effort" className="form-line">
       <select
         className="form-select"
         value={resolveEffort(agent, effort)}
@@ -210,13 +210,15 @@ export function injectFormKitStyles(): void {
        card breaks 2×2 instead of stranding one control on its own row. */
     .form-controls {
       display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
+      /* Host, project, agent, effort: the agent's column holds its id and model. */
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.55fr) minmax(0, 0.85fr);
       gap: 12px;
     }
     @media (max-width: 640px) {
       .form-controls {
         grid-template-columns: repeat(2, minmax(0, 1fr));
       }
+      .form-line { grid-column: 1 / -1; }
     }
     .form-span { grid-column: 1 / -1; }
     .form-span-2 { grid-column: span 2; }

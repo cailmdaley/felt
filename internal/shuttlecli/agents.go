@@ -38,6 +38,13 @@ import (
 // ($SHUTTLE_AGENTS_FILE, else ~/.config/shuttle/agents.json). Reads touch no felt
 // store, so no -C / --store context is required.
 
+// listedAgent is one record of `shuttle agents --json`: the record and the
+// model it launches on this host, named with its version for the pickers.
+type listedAgent struct {
+	shuttle.AgentRecord
+	ModelName string `json:"model_name,omitempty"`
+}
+
 func (a *app) shuttleAgentsCmd() *cobra.Command {
 	var agentsSourceFilter string
 	shuttleAgentsCmd := &cobra.Command{
@@ -59,6 +66,10 @@ the table marks an overridden default as default=<level>(override).
 The file's "auto" entry lists the agents Shuttle chooses among for a fiber whose
 block names none (marked auto; see ` + "`agents choose`" + `). Without it such a fiber
 runs the default agent.
+
+Beside the model a record names, the table gives the one it launches on this
+host with its version (model_name in the JSON): what Claude Code's or Codex's own
+catalog says an alias runs, or the alias where no catalog does.
 
 --json emits the bare array the daemon's GET /api/v1/agents serves to the
 browser's agent picker, and nothing else: no footer, no warnings, either
@@ -95,7 +106,11 @@ stream.`,
 			// Jason.decode and empty the browser's agent picker. Provenance and
 			// warnings are for a person reading a terminal — they ride the table.
 			if a.json {
-				return a.outputJSON(records)
+				listed := make([]listedAgent, len(records))
+				for i, rec := range records {
+					listed[i] = listedAgent{AgentRecord: rec, ModelName: reg.ModelName(rec)}
+				}
+				return a.outputJSON(listed)
 			}
 			for _, w := range reg.Warnings() {
 				fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", w)
@@ -105,7 +120,7 @@ stream.`,
 					fmt.Fprintf(a.env.Stdout, "%s %-22s → %s%s\n", sourceMarker(rec), rec.ID, rec.AliasOf, formatAlias(rec))
 					continue
 				}
-				fmt.Fprintf(a.env.Stdout, "%s %-22s %-7s %-16s%s\n", sourceMarker(rec), rec.ID, rec.CLI, rec.Model, formatConstraints(rec))
+				fmt.Fprintf(a.env.Stdout, "%s %-22s %-11s %-17s %-17s%s\n", sourceMarker(rec), rec.ID, rec.CLI, rec.Model, reg.ModelName(rec), formatConstraints(rec))
 			}
 			fmt.Fprintln(cmd.ErrOrStderr(), a.registryFooter(reg))
 			return nil

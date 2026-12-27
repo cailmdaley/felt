@@ -19,6 +19,7 @@ type ResolvedAgent struct {
 	Wrapper               string   `json:"wrapper,omitempty"`
 	Provider              string   `json:"provider,omitempty"`
 	Model                 string   `json:"model,omitempty"`
+	ModelName             string   `json:"model_name,omitempty"` // Model as a person says it, for display
 	ExtraFlags            string   `json:"extra_flags,omitempty"`
 	DeveloperInstructions string   `json:"developer_instructions,omitempty"`
 	Env                   AgentEnv `json:"env,omitempty"`
@@ -80,6 +81,7 @@ func (r *AgentRegistry) NewResolvedAgent(rec AgentRecord, axes Axes) *ResolvedAg
 		Wrapper:               rec.Wrapper,
 		Provider:              rec.Provider,
 		Model:                 resolveModelFamily(env, rec),
+		ModelName:             r.ModelName(rec),
 		ExtraFlags:            rec.ExtraFlags,
 		DeveloperInstructions: rec.DeveloperInstructions,
 		Env:                   rec.Env,

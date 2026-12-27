@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/cailmdaley/felt/internal/sysenv"
 )
@@ -126,6 +127,8 @@ type AgentRegistry struct {
 	// env locates the model catalogs a bare model family resolves against;
 	// nil for the built-in layer alone, which resolves no family.
 	env *sysenv.Env
+	// claudeAliases reads Claude Code's catalog once; nil for the built-in layer.
+	claudeAliases func() map[string]string
 }
 
 // LoadAgentRegistry returns the effective agent registry: the built-ins
@@ -146,6 +149,7 @@ func LoadAgentRegistry(env *sysenv.Env) (*AgentRegistry, error) {
 		return nil, err
 	}
 	reg.env = env
+	reg.claudeAliases = sync.OnceValue(func() map[string]string { return claudeAliases(env) })
 	return reg, nil
 }
 

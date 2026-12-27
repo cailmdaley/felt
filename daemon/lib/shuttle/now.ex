@@ -21,7 +21,8 @@ defmodule Shuttle.Now do
   the newest few it sent in the last week.
 
   `starts` is what a new thread would likely want beside it: the agents that
-  threads of the last two weeks ran, each with its host, most used first.
+  threads of the last two weeks ran, each with its host and the model it runs
+  there, most used first.
   """
 
   alias Shuttle.{
@@ -109,18 +110,24 @@ defmodule Shuttle.Now do
       sorted.(["running"]) ++ Enum.take(sorted.(["stopped", "finished"]), @recent_max)
   end
 
-  @doc "The agents recent threads ran, each `%{agent, origin}`, most used first."
-  @spec starts([map()], integer()) :: [%{agent: String.t(), origin: String.t()}]
+  @doc "The agents recent threads ran, each `%{agent, origin, model}`, most used first."
+  @spec starts([map()], integer()) :: [
+          %{agent: String.t(), origin: String.t(), model: String.t() | nil}
+        ]
   def starts(threads, now) do
     for(
-      %{fiber: %{"shuttle" => %{"agent" => agent}}, origin: origin, recency_ms: at} <- threads,
+      %{fiber: %{"shuttle" => %{"agent" => agent} = block}, origin: origin, recency_ms: at} <-
+        threads,
       is_binary(agent) and agent != "" and is_binary(origin) and now - at <= @starts_ms,
-      do: {{agent, origin}, at}
+      do: {{agent, origin}, at, get_in(block, ["resolved", "agent", "model_name"])}
     )
-    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
-    |> Enum.sort_by(fn {pair, times} -> {-length(times), -Enum.max(times), pair} end)
+    |> Enum.group_by(&elem(&1, 0))
+    |> Enum.map(fn {pair, runs} -> {pair, length(runs), Enum.max_by(runs, &elem(&1, 1))} end)
+    |> Enum.sort_by(fn {pair, count, {_pair, at, _model}} -> {-count, -at, pair} end)
     |> Enum.take(@starts_max)
-    |> Enum.map(fn {{agent, origin}, _times} -> %{agent: agent, origin: origin} end)
+    |> Enum.map(fn {{agent, origin}, _count, {_pair, _at, model}} ->
+      %{agent: agent, origin: origin, model: model}
+    end)
   end
 
   defp item(thread, line, newest, now) do

@@ -167,21 +167,30 @@ defmodule Shuttle.NowTest do
   end
 
   test "a new thread is offered the agents recent threads ran, most used first" do
-    ran = fn id, agent, ago ->
-      thread(id, "none", ago, fiber: [{"shuttle", %{"host" => "barn", "agent" => agent}}])
+    ran = fn id, agent, ago, model ->
+      thread(id, "none", ago,
+        fiber: [
+          {"shuttle",
+           %{
+             "host" => "barn",
+             "agent" => agent,
+             "resolved" => %{"agent" => %{"model_name" => model}}
+           }}
+        ]
+      )
     end
 
     threads = [
-      ran.("a", "oak", 1),
-      ran.("b", "elm", 30),
-      ran.("c", "elm", 40),
-      ran.("d", "ash", 24 * 15),
+      ran.("a", "oak", 1, nil),
+      ran.("b", "elm", 30, "Elm 5.6"),
+      ran.("c", "elm", 40, "Elm 5.5"),
+      ran.("d", "ash", 24 * 15, "Ash 1"),
       thread("note", "none", 1, fiber: [{"shuttle", nil}])
     ]
 
     assert Now.starts(threads, @now) == [
-             %{agent: "elm", origin: "barn"},
-             %{agent: "oak", origin: "barn"}
+             %{agent: "elm", origin: "barn", model: "Elm 5.6"},
+             %{agent: "oak", origin: "barn", model: nil}
            ]
   end
 

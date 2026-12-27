@@ -1130,9 +1130,10 @@ const settingsStoreLists = (host: string, id: string): Record<string, string[]> 
 }
 
 const MOCK_AGENTS = [
-  { id: 'claude-opus', cli: 'claude', model: 'opus', effort_levels: ['low', 'medium', 'high', 'xhigh', 'max'], default_effort: 'medium', chrome_capable: true, cost_class: 'premium', default: true, auto: true, source: 'builtin' },
-  { id: 'claude-haiku', cli: 'claude', model: 'haiku', effort_levels: ['low', 'medium', 'high'], default_effort: 'low', chrome_capable: true, cost_class: 'economy', default: false, source: 'builtin' },
-  { id: 'codex-luna', cli: 'codex', model: 'gpt-x-luna', effort_levels: ['low', 'medium', 'high', 'max'], default_effort: 'medium', cost_class: 'standard', default: false, auto: true, source: 'user' },
+  { id: 'claude-opus', cli: 'claude', model: 'opus', model_name: 'Opus 5.6', effort_levels: ['low', 'medium', 'high', 'xhigh', 'max'], default_effort: 'medium', chrome_capable: true, cost_class: 'premium', default: true, auto: true, source: 'builtin' },
+  { id: 'claude-haiku', cli: 'claude', model: 'haiku', model_name: 'Haiku 5.5', effort_levels: ['low', 'medium', 'high'], default_effort: 'low', chrome_capable: true, cost_class: 'economy', default: false, source: 'builtin' },
+  { id: 'agy-opus', cli: 'antigravity', model: 'claude-opus-5-5', model_name: 'Opus 5.5', effort_levels: ['low', 'medium', 'high'], default_effort: 'medium', cost_class: 'standard', default: false, source: 'user' },
+  { id: 'codex-luna', cli: 'codex', model: 'gpt-x-luna', model_name: 'GPT 6.1 Luna', effort_levels: ['low', 'medium', 'high', 'max'], default_effort: 'medium', cost_class: 'standard', default: false, auto: true, source: 'user' },
 ]
 
 const mockBuild = (sha: string, bootedAgoMs: number) => ({

@@ -120,6 +120,7 @@ export interface AgentRecord {
   wrapper?: string
   provider?: string
   model?: string
+  model_name?: string
   extra_flags?: string
   requires_model?: boolean
   effort_levels?: string[]

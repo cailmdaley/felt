@@ -39,7 +39,7 @@ import { HumanMessageIds } from '../board/humanMessageId'
 import { daemonErrorMessage, daemonFetch } from '../board/daemonApi'
 import { conversationDevice } from '../board/conversationOpening'
 import { isMobileViewport } from '../board/mobile'
-import { agentGroups, resolveEffort, unsetAgent, type AgentEntry } from './agents'
+import { agentGroups, agentLabel, resolveEffort, unsetAgent, type AgentEntry } from './agents'
 import { useAgentRegistry } from './useAgentRegistry'
 import type { Host, HostAndProject, Project } from './projectModel'
 import { AddProjectPath, useProjectSelection } from './ProjectPicker'
@@ -127,8 +127,7 @@ export function CaptureForm({
   initialSelection,
 }: CaptureFormProps): JSX.Element {
   const [prompt, setPrompt] = useState(start?.words ?? '')
-  const [agent, setAgent] = useState<string>('')
-  const agents = useAgentRegistry(shuttleBase) ?? FALLBACK_AGENTS
+  const [chosenAgent, setAgent] = useState<string>('')
   // Axes come from the selected agent's registry constraint metadata — no
   // hardcoded lists. Left to Shuttle, the effort is empty unless the human picks
   // one; `handleAgentChange` seeds a named agent's own default_effort.
@@ -158,6 +157,10 @@ export function CaptureForm({
     onProjectAdded,
     initialSelection,
   })
+
+  const agents = useAgentRegistry(shuttleBase, selectedHost) ?? FALLBACK_AGENTS
+  // A host that lacks the agent chosen on another leaves the choice to Shuttle.
+  const agent = agents.some((a) => a.id === chosenAgent) ? chosenAgent : ''
 
   // The words show whole: the box grows to them, and keeps a height the human dragged it to.
   useLayoutEffect(() => {
@@ -278,7 +281,7 @@ export function CaptureForm({
               onAddProject={onProjectAdded ? addProject.begin : undefined}
             />
           )}
-          <Field label="Agent">
+          <Field label="Agent" className="form-line">
             <select
               className="form-select"
               value={agent}
@@ -289,7 +292,7 @@ export function CaptureForm({
                 <optgroup key={group.label} label={group.label}>
                   {group.agents.map((a) => (
                     <option key={a.id} value={a.id}>
-                      {a.id}
+                      {agentLabel(a)}
                     </option>
                   ))}
                 </optgroup>

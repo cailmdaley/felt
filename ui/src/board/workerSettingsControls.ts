@@ -1,7 +1,6 @@
 import '@ui-sdk/web/segmented-control'
-import { getDaemonJson } from './daemonApi.js'
 import type { KanbanCard, ShuttleKind } from './KanbanTypes.js'
-import { agentGroups, DEFAULT_EFFORT_LABEL, unsetAgent, type AgentEntry } from '../forms/agents.js'
+import { agentGroups, agentLabel, DEFAULT_EFFORT_LABEL, fetchAgents, unsetAgent, type AgentEntry } from '../forms/agents.js'
 
 export interface AgentAxes {
   agent: string
@@ -179,18 +178,7 @@ export async function loadAgentPicker(opts: AgentPickerOptions): Promise<((axes:
 
   let records: AgentEntry[] = []
   try {
-    if (opts.originId) {
-      try {
-        const raw = await getDaemonJson<AgentEntry[]>(`${opts.base}/api/v1/agents?origin=${encodeURIComponent(opts.originId)}`)
-        if (Array.isArray(raw)) records = raw
-      } catch {
-        // Fall back to the local hub's registry when the origin is unreachable.
-      }
-    }
-    if (records.length === 0) {
-      const raw = await getDaemonJson<AgentEntry[]>(`${opts.base}/api/v1/agents`)
-      records = Array.isArray(raw) ? raw : []
-    }
+    records = await fetchAgents(opts.base, opts.originId)
   } catch {
     if (!opts.isDisposed?.()) freeze('Agent registry unavailable')
     return undefined
@@ -213,8 +201,7 @@ export async function loadAgentPicker(opts: AgentPickerOptions): Promise<((axes:
     const optgroup = document.createElement('optgroup')
     optgroup.label = group.label
     for (const agent of group.agents) {
-      const opt = new Option(agent.id, agent.id)
-      if (agent.model) opt.title = agent.model
+      const opt = new Option(agentLabel(agent), agent.id)
       if (agent.id === current.agent) opt.selected = true
       optgroup.append(opt)
     }

@@ -145,7 +145,7 @@ export function AgentsSection({
                     {[
                       agent.cli,
                       agent.provider,
-                      agent.model,
+                      agent.model_name ?? agent.model,
                       agent.effort_levels?.length
                         ? `effort ${agent.effort_levels.join('/')}`
                         : 'no effort axis',

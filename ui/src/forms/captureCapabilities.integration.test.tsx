@@ -129,3 +129,23 @@ it('grows the box to show its words whole, up to half the screen', async () => {
   sizes(5000); yap('Very many words')
   expect(box.style.height).toBe(`${window.innerHeight / 2}px`)
 })
+
+it('names each agent with the model the chosen host runs, and drops a choice that host lacks', async () => {
+  const onHere = [
+    { id: 'claude-opus', cli: 'claude', model: 'opus', model_name: 'Opus 5.6', default: true },
+    { id: 'agy-opus', cli: 'antigravity', model: 'claude-opus-5-5', model_name: 'Opus 5.5', default: false },
+  ]
+  const onRemote = [{ id: 'claude-opus', cli: 'claude', model: 'opus', model_name: 'Opus 5.5', default: true }]
+  fetcher.mockImplementation(async (url: string) => Response.json(url.includes('origin=remote') ? onRemote : onHere))
+  await mount()
+  const agentSelect = () => [...document.querySelectorAll<HTMLSelectElement>('.form-select')].find(s => s.querySelector('[value="claude-opus"]'))!
+  const rows = () => [...agentSelect().querySelectorAll('optgroup option')].map(o => o.textContent)
+  expect(rows()).toEqual(['agy-opus · Opus 5.5', 'claude-opus · Opus 5.6'])
+
+  const at = [...document.querySelectorAll('.form-select')].indexOf(agentSelect())
+  await select(at, 'agy-opus')
+  expect(agentSelect().value).toBe('agy-opus')
+  await select(0, 'remote'); await tick()
+  expect(rows()).toEqual(['claude-opus · Opus 5.5'])
+  expect(agentSelect().value).toBe('')
+})

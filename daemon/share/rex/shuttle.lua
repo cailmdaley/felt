@@ -532,7 +532,13 @@ function M.setup(opts)
     local rows, by_id = {}, { default = {} }
     for i, start in ipairs(starts) do
       by_id["start:" .. i] = start
-      rows[#rows + 1] = { id = "start:" .. i, title = start.agent, subtitle = "on " .. start.origin, icon = "terminal" }
+      local model = non_empty_string(start.model)
+      rows[#rows + 1] = {
+        id = "start:" .. i,
+        title = start.agent,
+        subtitle = (model and model .. " " or "") .. "on " .. start.origin,
+        icon = "terminal",
+      }
     end
     rows[#rows + 1] = { id = "default", title = "The default agent", subtitle = "on " .. host, icon = "star" }
     local choice, err = rex.ui.pick({ title = "Start it with", items = rows })
