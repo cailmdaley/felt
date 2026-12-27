@@ -174,7 +174,7 @@ defmodule ShuttleWeb.MapTerrainControllerTest do
     assert [%{"week" => 1, "steps" => [[_, _, 1], [_, _, 1]]}] = own["weeks"]
   end
 
-  test "GET /api/v1/map/findings gathers what notes tried and ask and lately concluded" do
+  test "GET /api/v1/map/findings gathers what notes leave open and lately concluded" do
     now = DateTime.utc_now() |> DateTime.to_iso8601()
 
     try = %{
@@ -187,7 +187,11 @@ defmodule ShuttleWeb.MapTerrainControllerTest do
     lines = %{
       "atlas/n2" => %{"tried" => [%{try | "what" => "Later", "at" => "2026-12-02"}]},
       "atlas/n3" => %{"tried" => [try], "outcome" => "It is\n  low.", "created_at" => now},
-      "atlas/n4" => %{"asks" => ["why so LOW", "And then?"], "outcome" => "Old."},
+      "atlas/n4" => %{"asks" => ["why so LOW", "And then?", "Is it so?"], "outcome" => "Old."},
+      "atlas/n5" => %{
+        "asks" => ["and then"],
+        "tried" => [%{try | "question" => "is it so", "answered" => "yes"}]
+      },
       "atlas/n1" => %{"outcome" => "A thread's own.", "created_at" => now}
     }
 
@@ -196,12 +200,29 @@ defmodule ShuttleWeb.MapTerrainControllerTest do
 
     body = Jason.decode!(get(api_conn(), "/api/v1/map/findings").resp_body)
 
-    assert [%{"text" => "And then?", "tried" => [], "asks" => ["atlas/n4"]}, why] =
-             body["questions"]
+    # An attempt that failed leaves its question open; one that answered closes it.
+    assert body["questions"] == [
+             %{"text" => "And then?", "asks" => ["atlas/n4", "atlas/n5"]},
+             %{"text" => "why so LOW", "asks" => ["atlas/n4"]}
+           ]
 
-    assert why["asks"] == ["atlas/n4"]
-    assert [%{"note" => "atlas/n3", "what" => "Look"}, %{"note" => "atlas/n2"}] = why["tried"]
     assert [%{"note" => "atlas/n3", "says" => "It is low."}] = body["found"]
+  end
+
+  test "GET /api/v1/map/names gives a long name whole and cuts only what is no name" do
+    long = String.duplicate("a name that says it all ", 6) |> String.trim()
+    names = %{"atlas/n2" => long, "atlas/n3" => String.duplicate("do this then that ", 60)}
+
+    rows =
+      for r <- Shuttle.Env.app(:map_controller_rows),
+          do: %{r | "name" => names[r["id"]] || r["name"]}
+
+    Env.put_app_env(:map_controller_rows, rows)
+
+    tree = Jason.decode!(get(api_conn(), "/api/v1/map/names").resp_body)["tree"]
+    told = Map.new(tree, fn [_, slug, name | _] -> {slug, name} end)
+    assert told["n2"] == long
+    assert String.length(told["n3"]) == 300 and String.ends_with?(told["n3"], "…")
   end
 
   test "GET /api/v1/map/names returns the titles the terrain leaves out for a place or the whole map" do

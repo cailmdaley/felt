@@ -551,36 +551,48 @@ html.map-page body {
 .pg-map .map-tooltip {
   display: none;
   position: absolute;
+  box-sizing: border-box;
+  width: max-content;
   pointer-events: none;
   padding: 6px 11px 7px;
   background: var(--slab);
   color: var(--hud);
-  max-width: 290px;
   font-size: var(--type-note);
   z-index: 30;
 }
 
-.pg-map .map-tooltip .tt-row {
-  display: flex;
-  align-items: baseline;
-  gap: 7px;
-  white-space: nowrap;
-  overflow: hidden;
+.pg-map .map-tooltip.row {
+  z-index: 60;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--map-gold) 45%, transparent);
+}
+
+.pg-map .map-tooltip.row strong {
+  max-width: min(420px, 100vw - 60px);
+  font-size: var(--type-row);
+}
+
+.pg-map .map-tooltip :is(strong, small) {
+  display: block;
+  max-width: 320px;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
 }
 
 .pg-map .map-tooltip strong {
   font-weight: 500;
   font-size: var(--type-label);
-  overflow: hidden;
-  text-overflow: ellipsis;
+  line-height: var(--leading-tight);
 }
 
 .pg-map .map-tooltip small {
+  margin-top: 2px;
   color: var(--hud-muted);
   font-size: var(--type-note);
   font-style: italic;
-  white-space: nowrap;
-  flex-shrink: 0;
+}
+
+.pg-map .map-tooltip small[hidden] {
+  display: none;
 }
 
 /* Reader content in the selection surface */
@@ -911,41 +923,44 @@ html.map-page body {
   pointer-events: none;
 }
 
-.pg-map .map-way-marks .map-way-mark {
+.pg-map .map-way-marks > * {
   position: absolute;
   top: 0;
   left: 0;
   visibility: hidden;
 }
 
-.pg-map .map-way-mark {
-  flex-shrink: 0;
-  min-width: 20px;
-  padding: 3px 5px;
-  border-radius: 10px;
-  font: 600 var(--type-meta)/var(--leading-solid) var(--font-mono);
-  text-align: center;
-  background: var(--slab);
-  color: var(--hud);
-  box-shadow: inset 0 0 0 1.5px var(--way, #c98f3c);
-}
-
-.pg-map .map-way-mark.yes {
-  background: #f2b544;
-  color: #2a1904;
-}
-
-.pg-map .map-way-mark.no {
-  --way: #c4502c;
-}
-
-.pg-map .map-way-mark.way {
-  max-width: min(200px, 42vw);
+/* Lettered like a town's name, so that it lies on the map and not over it. */
+.pg-map .map-way-sign {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   overflow: hidden;
-  text-overflow: ellipsis;
-  padding: 3px 9px 4px;
-  font: italic 500 var(--type-label)/var(--leading-solid) var(--font-serif);
-  white-space: nowrap;
+  width: max-content;
+  max-width: min(190px, 42vw);
+  padding: 2px 6px 4px;
+  font: italic 600 var(--type-row)/var(--leading-tight) var(--font-serif);
+  text-align: center;
+  text-wrap: balance;
+  color: #f8e3ae;
+  text-shadow: var(--map-halo);
+}
+
+.pg-map .map-way-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #e9c57f;
+  box-shadow: 0 0 0 2px #0a1019a6;
+}
+
+/* A name whose card is up. */
+.pg-map .told {
+  opacity: 0 !important;
+}
+
+.pg-map .rd-row-item.pointed {
+  background: color-mix(in srgb, var(--map-gold) 14%, transparent);
 }
 
 .pg-map .rd-row-text.whole .rd-row-name {
@@ -1156,6 +1171,8 @@ html.map-page body {
 
 .pg-map .map-crumb.here {
   max-width: 100%;
+  /* Of a long way here, this gives first. */
+  flex-shrink: 8;
   padding: 6px 0 5px;
   font-size: var(--type-display);
   font-weight: 400;

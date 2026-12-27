@@ -183,8 +183,8 @@ describe('what the map costs a phone', () => {
     draw(1, 0)
     const { stood } = engine.stats
     expect(draw(1, 0).draws).toBeLessThanOrEqual(before)
-    // forty ways up a mountain
-    paths.lay(Array.from({ length: 40 }, (_, k) => ({ xz: Array.from({ length: 200 }, (_, i) => (i % 2 ? k / 4 : i / 20)), sea: Array(100).fill(false), along: 0, worn: 0.5, lit: 0.6, hue: 0 })))
+    // forty paths at once
+    paths.lay(Array.from({ length: 40 }, (_, k) => ({ xz: Array.from({ length: 200 }, (_, i) => (i % 2 ? k / 4 : i / 20)), sea: Array(100).fill(false), along: 0, worn: 0.5, lit: 0.6, to: [k] })))
     paths.grow(1)
     engine.eye = { ...eye(60), x: 2 }
     const work = draw(moving, 1)

@@ -1,13 +1,10 @@
 defmodule Shuttle.MapTerrain.Findings do
   @moduledoc """
-  What the notes on the Fleet Map found, for `GET /api/v1/map/findings`: every
-  question they tried or leave open (`felt tried`, `felt asks`), and what the
-  latest of them conclude.
+  What the notes on the Fleet Map leave open and lately found, for
+  `GET /api/v1/map/findings`: the questions they ask (`felt asks`) that no
+  attempt has answered (`felt tried`), and what the latest of them conclude.
 
-      {"questions": [{"text": "What biases the shear?",
-                      "tried": [{"note": "a/b", "what": "Smooth the model",
-                                 "answered": "partly", "how": "…", "at": "2026-10-26"}],
-                      "asks": ["a/c"]}],
+      {"questions": [{"text": "What biases the shear?", "asks": ["a/c"]}],
        "found": [{"note": "a/b", "at": 1798098610347, "says": "…"}]}
 
   A question is its words, without case or punctuation, as in felt
@@ -26,24 +23,24 @@ defmodule Shuttle.MapTerrain.Findings do
   end
 
   defp questions(rows) do
-    tried = for row <- rows, %{"question" => q} = t <- list(row["tried"]), do: {q, {row["id"], t}}
-    asks = for row <- rows, q <- list(row["asks"]), do: {q, row["id"]}
+    answered =
+      for row <- rows,
+          %{"question" => q, "answered" => "yes"} when is_binary(q) <- list(row["tried"]),
+          into: MapSet.new(),
+          do: key(q)
 
-    (tried ++ asks)
-    |> Enum.filter(fn {q, _} -> is_binary(q) and key(q) != "" end)
-    |> Enum.group_by(fn {q, _} -> key(q) end)
+    asked =
+      for row <- rows,
+          q when is_binary(q) <- list(row["asks"]),
+          key = key(q),
+          key != "" and key not in answered,
+          do: {key, q, row["id"]}
+
+    asked
+    |> Enum.group_by(&elem(&1, 0))
     |> Enum.sort()
-    |> Enum.map(fn {_key, [{text, _} | _] = lines} ->
-      %{
-        "text" => text,
-        "tried" =>
-          for(
-            {_, {id, t}} <- lines,
-            do: t |> Map.take(~w(what answered how at)) |> Map.put("note", id)
-          )
-          |> Enum.sort_by(&{&1["at"] || "", &1["note"]}),
-        "asks" => for({_, id} when is_binary(id) <- lines, do: id) |> Enum.uniq()
-      }
+    |> Enum.map(fn {_key, [{_, text, _} | _] = lines} ->
+      %{"text" => text, "asks" => lines |> Enum.map(&elem(&1, 2)) |> Enum.uniq()}
     end)
   end
 

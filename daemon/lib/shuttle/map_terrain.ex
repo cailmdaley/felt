@@ -712,11 +712,7 @@ defmodule Shuttle.MapTerrain do
             all_fibers: []
           })
 
-        fiber_label =
-          (r["name"] || last_segment(id))
-          |> to_string()
-          |> String.trim()
-          |> String.slice(0, 56)
+        fiber_label = whole_name(r["name"] || last_segment(id))
 
         display_fiber_name = if(fiber_label == "", do: last_segment(id), else: fiber_label)
         sample_label = String.slice(fiber_label, 0, 48)
@@ -855,8 +851,7 @@ defmodule Shuttle.MapTerrain do
             city = %{
               "id" => id,
               "uid" => r["uid"],
-              "name" =>
-                (r["name"] || last_segment(id)) |> to_string() |> String.slice(0, 72),
+              "name" => whole_name(r["name"] || last_segment(id)),
               "continent" => continent,
               "area" => area,
               "parent" => parent,
@@ -1066,7 +1061,7 @@ defmodule Shuttle.MapTerrain do
               if node.parent_idx == -1 do
                 cont_names[id] || short_name(r["name"], last_segment(id))
               else
-                trimmed = (r["name"] || "") |> to_string() |> String.trim() |> String.slice(0, 56)
+                trimmed = whole_name(r["name"])
                 if trimmed != "", do: trimmed, else: short_name(nil, last_segment(id))
               end
 
@@ -1422,6 +1417,18 @@ defmodule Shuttle.MapTerrain do
     Map.update(map, key, %{weight: decay, last_ms: ts}, fn cur ->
       %{weight: cur.weight + decay, last_ms: max(cur.last_ms, ts)}
     end)
+  end
+
+  # A name travels whole: the map cuts it where it has no room. Past this length
+  # it is a request somebody typed, which is no name.
+  @name_most 300
+
+  defp whole_name(name) do
+    name = name |> to_string() |> String.split() |> Enum.join(" ")
+
+    if String.length(name) > @name_most,
+      do: String.slice(name, 0, @name_most - 1) <> "…",
+      else: name
   end
 
   defp short_name(name, slug) do

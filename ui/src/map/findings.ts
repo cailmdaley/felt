@@ -1,32 +1,18 @@
 // What the notes say they found, and where agents go between them, as data:
-// the questions tried or left open at a place, all that was tried on one, the
-// ways out of a place that agents walk, and what was found since a visit.
+// the questions still open at a place, the ways out of it that agents walk, and
+// what was found since a visit.
 //
 // The daemon gathers it from the notes themselves (`felt tried`, `felt asks`)
 // and from the notes each session opened.
 
-import { formatCivilDay, isoDayLocal, relativeAge } from '../sdk/civilDay.js'
-import { plural, regionChain, threadKey, type Row, type Section, type SelectionView, type Target } from './selection.js'
+import { relativeAge } from '../sdk/civilDay.js'
+import { plural, regionChain, threadKey, type Section, type Target } from './selection.js'
 import type { AtlasLayout, PlacedCity, PlacedPlainFiber, PlacedRegion } from './types.js'
-import type { Look } from './ways.js'
 
-export type Answered = 'yes' | 'partly' | 'no'
-
-export interface Attempt {
-  note: string
-  what: string
-  answered: Answered
-  how?: string
-  /** YYYY-MM-DD. */
-  at?: string
-}
-
+/** A question that notes leave open and nobody has answered. */
 export interface Question {
-  /** Its own words, which are its address. */
   text: string
-  /** What was tried, the oldest first. */
-  tried: Attempt[]
-  /** The notes that leave it open. */
+  /** The notes that ask it. */
   asks: string[]
 }
 
@@ -52,7 +38,7 @@ export type Step = [note: string, sessions: number, worn: number, known: number,
 
 const WEEK_MS = 604_800_000
 const WAYS_SHOWN = 10
-const QUESTIONS_SHOWN = 8
+const QUESTIONS_SHOWN = 5
 const FOUND_SHOWN = 12
 
 /** Finds what stands at an id: its thread, its note, its region. */
@@ -100,126 +86,21 @@ const within = (note: string, place: string): boolean => note === place || note.
 
 // ── Questions ──
 
-const got = (q: Question, a: Answered): number => q.tried.filter(t => t.answered === a).length
-/** Any attempt that says yes answers a question, however many notes ask it. */
-export const answered = (q: Question): boolean => got(q, 'yes') > 0
-
-/** What became of a question, in a few words. */
-export function standing(q: Question): string {
-  const parts = [
-    q.tried.length ? `${formatTried(q)}, ${answered(q) ? `${got(q, 'yes')} answered it` : got(q, 'partly') ? `${got(q, 'partly')} got part of the way` : 'none answered it'}` : 'Nobody has tried it',
-    q.asks.length ? `left open by ${plural(q.asks.length, 'note')}` : '',
-  ]
-  return parts.filter(Boolean).join(' · ')
-}
-const formatTried = (q: Question): string => (q.tried.length === 1 ? 'Tried once' : `Tried ${q.tried.length} times`)
-
-/** The questions a place tried or leaves open: those nobody has answered first, then those it worked on most. */
-export function questionsAt(questions: readonly Question[], place: string): Question[] {
-  return questions
-    .map(q => ({ q, here: q.tried.filter(t => within(t.note, place)).length + q.asks.filter(n => within(n, place)).length }))
-    .filter(({ here }) => here > 0)
-    .sort((a, b) => Number(answered(a.q)) - Number(answered(b.q)) || b.here - a.here || a.q.text.localeCompare(b.q.text))
-    .map(({ q }) => q)
-}
-
-const questionRow = (q: Question): Row => ({
-  key: `question:${q.text}`,
-  name: q.text,
-  meta: standing(q),
-  whole: true,
-  target: { kind: 'question', id: q.text },
-})
-
-export function questionsSection(questions: readonly Question[], place: string): Section[] {
-  const here = questionsAt(questions, place)
+/** What the notes of a place ask and nobody has answered; a row opens the note that asks. */
+export function openSection(questions: readonly Question[], place: string, homes: Homes): Section[] {
+  const here = questions.flatMap(({ text, asks }) => {
+    const note = asks.find(n => within(n, place))
+    return note === undefined ? [] : [{ text, note }]
+  })
   if (!here.length) return []
   const rest = here.length - QUESTIONS_SHOWN
-  return [{ title: 'Questions', rows: here.slice(0, QUESTIONS_SHOWN).map(questionRow), ...(rest > 0 ? { more: `and ${plural(rest, 'more question')}` } : {}) }]
-}
-
-/** The village a question belongs to: the region most of what was tried on it was filed in. */
-export function villageOf(q: Question, homes: Homes): PlacedRegion | undefined {
-  const count = new Map<PlacedRegion, number>()
-  for (const note of q.tried.length ? q.tried.map(t => t.note) : q.asks) {
-    const at = homes.region(note)
-    if (at) count.set(at, (count.get(at) ?? 0) + 1)
-  }
-  return [...count].sort((a, b) => b[1] - a[1] || b[0].depth - a[0].depth)[0]?.[0]
-}
-
-/** How far up the mountain an attempt came, and how its way looks: gold where it led on, rust where it gave out. */
-export function climbOf(t: Attempt, i: number, picked?: string): { share: number } & Look {
-  // Those that failed stop at different heights only so that their ends can be told apart.
-  const share = t.answered === 'yes' ? 1 : (t.answered === 'partly' ? 0.76 : 0.46) + 0.05 * (((i * 7) % 5) / 2 - 1)
-  return {
-    share,
-    worn: 0.55,
-    lit: !picked ? 0.62 : t.note === picked ? 1 : 0.25,
-    hue: t.answered === 'yes' ? 0 : t.answered === 'partly' ? 0.4 : 1,
-  }
-}
-
-const day = (at: string | undefined, now: number): string =>
-  formatCivilDay(at, { month: 'short', day: 'numeric', ...(at?.slice(0, 4) === isoDayLocal(now).slice(0, 4) ? {} : { year: 'numeric' }) }) ?? ''
-
-/** A question with all that was tried on it: what answered it first, and the latest first among those. */
-export function questionView(q: Question, homes: Homes, now: number): SelectionView {
-  const here: Target = { kind: 'question', id: q.text }
-  const village = villageOf(q, homes)
-  const over = (note: string): Target => ({
-    kind: 'fiber',
-    id: note,
-    name: homes.name(note),
-    district: homes.region(note)?.id ?? note,
-    over: { name: 'the question', target: here },
-  })
-  const sections = (
-    [
-      ['yes', 'Answered it'],
-      ['partly', 'Got part of the way'],
-      ['no', 'Did not answer it'],
-    ] as const
-  ).flatMap(([kind, title]): Section[] => {
-    const rows = q.tried
-      .map((t, i): [Attempt, number] => [t, i])
-      .filter(([t]) => t.answered === kind)
-      .reverse()
-      .map(([t, i]): Row => ({
-        key: `tried:${i}`,
-        name: t.what,
-        mark: { text: String(i + 1), tone: t.answered },
-        ...(t.how ? { quote: t.how } : {}),
-        meta: [day(t.at, now), homes.name(t.note)].filter(Boolean).join(' · '),
-        whole: true,
-        target: over(t.note),
-      }))
-    return rows.length ? [{ title, rows }] : []
-  })
-  if (q.asks.length) {
-    sections.push({
-      title: 'Left open by',
-      rows: q.asks.map(note => ({ key: `asks:${note}`, name: homes.name(note), meta: homes.path(homes.region(note)), target: over(note) })),
-    })
-  }
-  return {
-    badge: 'Question',
-    tone: 'question',
-    title: q.text,
-    context: [{ text: standing(q) }],
-    slug: '',
-    actions: [
-      ...(village ? [{ kind: 'back' as const, label: `← ${village.name}`, target: placeTarget(village) }] : []),
-      { kind: 'start', label: 'Try something on it' },
-    ],
-    sections,
-  }
-}
-
-/** What the agent who takes a question up is told besides the human's words. */
-export function questionPrompt(words: string, q: Question): string {
-  const tried = q.tried.slice(-12).map(t => `${t.what} (${t.answered})`)
-  return `${words}\n\n(This is about a question on the Fleet Map: “${q.text}” ${tried.length ? `Tried lately: ${tried.join('; ')}. ` : ''}\`felt questions "${q.text.replace(/["`$\\]/g, '')}"\` has all of it. File what you try with \`felt tried\`.)`
+  return [
+    {
+      title: 'Still open here',
+      rows: here.slice(0, QUESTIONS_SHOWN).map(({ text, note }) => ({ key: `open:${text}`, name: text, meta: homes.name(note), whole: true, target: homes.target(note) })),
+      ...(rest > 0 ? { more: `and ${rest} more` } : {}),
+    },
+  ]
 }
 
 // ── Ways out of a place ──
@@ -270,6 +151,9 @@ export function waysOut(steps: readonly Step[], place: string, homes: Homes): Wa
     .sort((a, b) => b.worn - a.worn)
 }
 
+/** The panel's row of a way. */
+export const wayKey = (w: Way): string => `way:${w.note}`
+
 export function waysSection(ways: readonly Way[], now: number): Section[] {
   if (!ways.length) return []
   const thisWeek = Math.floor(now / WEEK_MS)
@@ -277,7 +161,7 @@ export function waysSection(ways: readonly Way[], now: number): Section[] {
   return [
     {
       title: 'Where agents go from here',
-      rows: ways.map(w => ({ key: `way:${w.note}`, name: w.name, meta: [w.where, `${plural(w.sessions, 'step')}, ${last(w.week)}`].filter(Boolean).join(' · '), target: w.target })),
+      rows: ways.map(w => ({ key: wayKey(w), name: w.name, meta: [w.where, `${plural(w.sessions, 'step')}, ${last(w.week)}`].filter(Boolean).join(' · '), target: w.target })),
     },
   ]
 }

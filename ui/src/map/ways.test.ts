@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Land } from './land/raise'
 import { whole } from './land/spread'
-import { climbs, footpaths, heightAt, hillBy } from './ways'
+import { footpaths, heightAt } from './ways'
 
 /** A round island with one mountain on it, and a strait that cuts off its east. */
 function island(): Land {
@@ -19,7 +19,7 @@ function island(): Land {
   return { size, x0: -size / 2, z0: -size / 2, n, height, river: new Uint8Array(n * n), cn: 1, cover: new Uint8Array(4), relief: new Uint8Array(3) }
 }
 const land = island()
-const look = (steps: number) => ({ worn: steps, lit: 0, hue: 0 })
+const look = (steps: number) => ({ worn: steps, lit: 0 })
 
 describe('footpaths', () => {
   const from = { x: -12, z: 0 }
@@ -44,26 +44,11 @@ describe('footpaths', () => {
   it('join where they go the same way, trodden by all who take it', () => {
     const leaving = pieces.filter(p => p.along === 0)
     expect(leaving.reduce((sum, p) => sum + p.worn, 0)).toBe(7)
+    expect(leaving.flatMap(p => p.to).sort()).toStrictEqual([0, 1, 2])
     // every place is reached by one stretch, worn by its own walkers or by more that go on
     for (const t of to) expect(pieces.filter(p => p.xz.at(-2) === t.x && p.xz.at(-1) === t.z).map(p => p.worn >= t.steps)).toStrictEqual([true])
   })
   it('are none to a place on the spot', () => {
     expect(whole(footpaths(land, from, [{ ...from, steps: 3 }], look)).pieces).toStrictEqual([])
-  })
-})
-
-describe('the ways up a mountain', () => {
-  const hill = hillBy(land, { x: 0, z: 8 })
-  it('climb the highest ground a walk away, from the village’s side', () => {
-    expect(Math.hypot(hill.peak.x, hill.peak.z)).toBeLessThan(1)
-    expect(Math.hypot(hill.camp.x, hill.camp.z)).toBeLessThan(8)
-  })
-  it('end as high as each attempt came', () => {
-    const up = [1, 0.76, 0.46, 0.46].map(share => ({ share, ...look(1) }))
-    const ends = whole(climbs(land, hill, up)).map(p => heightAt(land, p.xz.at(-2)!, p.xz.at(-1)!))
-    expect(ends).toHaveLength(4)
-    expect(ends[0]).toBeGreaterThan(hill.peak.y * 0.9)
-    expect(ends[0]).toBeGreaterThan(ends[1])
-    expect(ends[1]).toBeGreaterThan(ends[2])
   })
 })

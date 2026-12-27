@@ -677,36 +677,48 @@ describe('MapPage', () => {
     return { page, p, calls, answers, pin, type, press, dock }
   }
 
-  it('shows the questions of a place, opens one with all that was tried, and comes back to it from a note', async () => {
+  it('lists what was found and what a place leaves open, each leading to its note', async () => {
     const { page, p, answers } = mountWorld()
-    const notes = (p.atlas as ReturnType<typeof layout>).plainFibers.map(f => f.id)
-    const [first, second] = [notes[0], notes.find(id => id.startsWith(notes[0].slice(0, notes[0].lastIndexOf('/') + 1)) && id !== notes[0])!]
+    const atlas = p.atlas as ReturnType<typeof layout>
+    const note = atlas.plainFibers.find(f => f.regionId && f.regionId !== f.continent && f.regionId !== f.id)!
     const text = 'What leaves the excess at large scales?'
     answers['/api/v1/map/findings'] = () =>
-      new Response(
-        JSON.stringify({
-          questions: [{ text, tried: [{ note: first, what: 'Widen the mask', answered: 'no' }, { note: second, what: 'Refit the PSF', answered: 'yes', how: 'It goes.' }], asks: [] }],
-          found: [{ note: first, at: Date.now(), says: 'The mask is wide enough.' }],
-        }),
-      )
+      new Response(JSON.stringify({ questions: [{ text, asks: [note.id] }], found: [{ note: note.id, at: Date.now(), says: 'The mask is wide enough.' }] }))
     p.live = true
     p.visit = { at: Date.now() - 60_000, states: {} }
-    const titles = () => [...page.el.querySelectorAll('.map-surface .rd-section-title')].map(el => el.textContent)
     const row = (words: string) => [...page.el.querySelectorAll<HTMLElement>('.map-surface .rd-row')].find(r => r.textContent!.includes(words))
     ;(p.openNow as () => void).call(page)
     await vi.waitFor(() => expect(row('The mask is wide enough.')).toBeTruthy())
     expect((p.lights as () => Array<{ kind: string }>).call(page).filter(l => l.kind === 'found')).toHaveLength(1)
-    ;(p.goTarget as (t: object) => void).call(page, { kind: 'question', id: text })
-    expect(page.el.querySelector('.map-surface .rd-title')!.textContent).toBe(text)
-    expect(titles()).toStrictEqual(['Answered it', 'Did not answer it'])
-    row('Refit the PSF')!.click()
-    expect(page.el.querySelector('.map-surface .rd-title')!.textContent).not.toBe(text)
-    page.el.querySelector<HTMLElement>('.map-surface .rd-btn.back')!.click()
-    expect(page.el.querySelector('.map-surface .rd-title')!.textContent).toBe(text)
-    page.el.querySelector<HTMLElement>('.map-surface .rd-btn.back')!.click()
-    expect(titles()).toContain('Questions')
+    ;(p.goTarget as (t: object) => void).call(page, { kind: 'district', id: note.regionId })
     row(text)!.click()
-    expect(page.el.querySelector('.map-surface .rd-title')!.textContent).toBe(text)
+    expect(page.el.querySelector('.map-surface .rd-title')!.textContent).toBe(note.name)
+  })
+
+  it('picks out a path and tells its end in full from its row in the panel, and tells a name the panel cuts', () => {
+    const { page, p } = mountWorld()
+    const region = (p.atlas as ReturnType<typeof layout>).regions.find(r => r.depth > 0)!
+    ;(p.goTarget as (t: object) => void).call(page, { kind: 'district', id: region.id })
+    const way = (note: string, name: string) => ({ name, where: 'Far', note, target: { kind: 'district', id: note }, sessions: 2, worn: 1, week: 1 })
+    const long = 'A place whose name no line in the panel has the room for'
+    p.ways = [way('far/a', 'Near'), way('far/b', long)]
+    p.paths = [0, 1].map(k => ({ xz: [0, 0, k, 1], sea: [false, false], along: 0, worn: 0.5, lit: 0.2, to: [k] }))
+    ;(p.wayMarks as { set(m: object[]): void }).set([0, 1].map(k => ({ at: { x: region.x, y: 0, z: region.z }, route: [], name: `${k}`, go: () => {} })))
+    ;(p.renderSelection as () => void).call(page)
+    const item = page.el.querySelector<HTMLElement>('[data-key="way:far/b"]')!
+    const name = item.querySelector<HTMLElement>('.rd-row-name')!
+    Object.defineProperty(name, 'scrollWidth', { value: 400 })
+    const setWays = vi.fn<(ways: Array<{ lit: number }>, grown?: boolean) => void>()
+    p.landscape = { setWays, dispose: () => {} }
+    const over = (el: Element) => el.dispatchEvent(Object.assign(new MouseEvent('pointerover', { bubbles: true }), { pointerType: 'mouse' }))
+    const [card, rowCard] = page.el.querySelectorAll<HTMLElement>('.map-tooltip')
+    over(name)
+    const [first, second] = setWays.mock.lastCall![0].map(w => w.lit)
+    expect(second).toBeGreaterThan(first)
+    expect([item.classList.contains('pointed'), card.textContent, rowCard.textContent]).toStrictEqual([true, `${long}Far`, long])
+    over(page.el.querySelector('.ms-close')!)
+    expect([item.classList.contains('pointed'), card.style.display, rowCard.style.display]).toStrictEqual([false, 'none', 'none'])
+    expect(setWays.mock.lastCall![0].map(w => w.lit)).toStrictEqual([0.2, 0.2])
   })
 
   it('answers a question where it is asked, keeps the box through a redraw, and offers the next thread that waits', async () => {

@@ -81,6 +81,19 @@ export function isNightHour(hour: number): boolean {
   return hour < 7 || hour >= 18
 }
 
+/** The most letters of a place's name lettered on the land. */
+const PLACE_LETTERS = 40
+
+/** The words of a place's name that are lettered on the land; a long one stops at a word, and is `cut`. */
+export function placeWords(name: string): { words: string[]; cut: boolean } {
+  const all = name.split(/\s+/).filter(Boolean)
+  let letters = 0
+  const words = all.filter((w, i) => (letters += w.length + 1) <= PLACE_LETTERS + 1 || i === 0)
+  if (words.length === all.length) return { words, cut: false }
+  words[words.length - 1] = `${words.at(-1)!.replace(/[\s,:;—–-]+$/, '')}…`
+  return { words, cut: true }
+}
+
 export interface LabelEntry {
   kind: 'continent' | 'area' | 'node' | 'plain'
   isIslet?: boolean
@@ -89,6 +102,8 @@ export interface LabelEntry {
   nameEl?: HTMLSpanElement
   /** For area labels, one inline-flex span per word so long names wrap cleanly at word breaks. */
   wordEls?: HTMLSpanElement[]
+  /** For area labels, whether the name goes on past the words shown. */
+  cut?: boolean
   /** Inter-letter gaps across words for an area label. */
   letterGaps?: number
   p: Place

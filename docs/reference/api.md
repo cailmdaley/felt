@@ -120,7 +120,7 @@ With `~/.config/shuttle/people.json` active ([Who may call the daemon](../shuttl
 | `GET /map/names` | local (cached) | The titles and uids of every fiber in the place at `?under=<path>`, or of the whole map without it: `{tree: [[parent, segment, title, uid], …]}`, whose first row is the place (gzip and `ETag`/304) |
 | `GET /map/citers` | local + composite | External citing fibers for `?id=<path>` (`&scope=fiber` for directory index fiber alone) |
 | `GET /map/steps` | local + remote caches | Where agents went from the place at `?from=<path>`, most worn first: `{from, to: [[id, sessions, worn, known, week], …]}`. `worn` counts recent weeks more, `known` is the same over every step to that fiber from anywhere. The fleet's count is kept for an hour, once every host has answered or failed |
-| `GET /map/findings` | local (cached) | What the fibers on the map say they found: `{questions: [{text, tried: [{note, what, answered, how, at}, …], asks: [id, …]}, …], found: [{note, at, says}, …]}`, `found` holding the outcomes of the last two weeks' notes (gzip and `ETag`/304) |
+| `GET /map/findings` | local (cached) | What the fibers on the map leave open and lately found: `{questions: [{text, asks: [id, …]}, …], found: [{note, at, says}, …]}`, `questions` being those no attempt has answered, and `found` holding the outcomes of the last two weeks' notes (gzip and `ETag`/304) |
 | `POST /felt-edit` | owner-routed | Shell `felt edit` on the owning host |
 | `POST /felt-nest` | owner-routed | Shell `felt nest` on the owning host |
 | `GET /search` | local | Search constitution bodies in configured stores |

@@ -1,6 +1,6 @@
 // Ways over the land: round steep ground, along the river rather than through
 // it, and by boat over the sea. Footpaths leave one place for many, and join
-// where they go the same way; ways up a mountain keep apart from each other.
+// where they go the same way.
 //
 // It touches no page, and stops every few thousand steps (`spread`), so a map
 // under a finger never waits for it.
@@ -23,11 +23,12 @@ export interface Piece {
   along: number
   /** 0 to 1: how broad and bare it is trodden. */
   worn: number
-  /** 0 to 1: how brightly it is picked out, and in what colour: 0 gold, 1 rust. */
+  /** 0 to 1: how brightly it is picked out. */
   lit: number
-  hue: number
+  /** Which of the places asked for it leads to, by their order. */
+  to: number[]
 }
-export type Look = Pick<Piece, 'worn' | 'lit' | 'hue'>
+export type Look = Pick<Piece, 'worn' | 'lit'>
 
 /** A stretch of land, laid out in squares to find ways over. */
 interface Chart {
@@ -41,9 +42,8 @@ interface Chart {
   hard: Float32Array
 }
 
-/** Squares along a side of the whole land, and the side of a square on a mountain. */
+/** Squares along a side of the whole land. */
 const WORLD_CELLS = 512
-const CLIMB_CELL = 0.16
 /** The value of `Land.river` from which there is water to wade. */
 const WET = 88
 /** Going aboard or ashore costs as much as walking this many squares. */
@@ -51,7 +51,7 @@ const EMBARK = 7
 /** Squares looked at between two pauses. */
 const TURN = 3000
 
-const { min, max, floor, ceil, abs, hypot, sin, cos, atan2 } = Math
+const { floor, ceil, abs, hypot } = Math
 const clamp = (v: number, a: number, b: number): number => (v < a ? a : v > b ? b : v)
 
 function hash(x: number, y: number): number {
@@ -97,7 +97,7 @@ const cellOf = (c: Chart, p: Spot): number =>
   clamp(floor((p.z - c.z0) / c.cell), 0, c.h - 1) * c.w + clamp(floor((p.x - c.x0) / c.cell), 0, c.w - 1)
 
 /** From every square on the easiest way to a goal, the square before it; -1 at `from`, -2 where no way led. */
-function* explore(c: Chart, from: number, goals: Iterable<number>, steep: number, shy?: Float32Array): Steps<Int32Array> {
+function* explore(c: Chart, from: number, goals: Iterable<number>): Steps<Int32Array> {
   const { w, h, cell, height, hard } = c
   const cost = new Float32Array(w * h).fill(Infinity)
   const back = new Int32Array(w * h).fill(-2)
@@ -160,7 +160,7 @@ function* explore(c: Chart, from: number, goals: Iterable<number>, steep: number
         const l = i && j ? Math.SQRT2 : 1
         const [wasSea, isSea] = [height[v] <= 0, height[u] <= 0]
         const up = abs(height[u] - height[v]) / (l * cell)
-        const step = wasSea && isSea ? 1.25 * l : wasSea !== isSea ? l + EMBARK : l * (1 + 4 * up + steep * up * up) * hard[u] * (1 + (shy?.[u] ?? 0))
+        const step = wasSea && isSea ? 1.25 * l : wasSea !== isSea ? l + EMBARK : l * (1 + 4 * up + 20 * up * up) * hard[u]
         const next = Math.fround(g + step)
         if (next < cost[u]) {
           cost[u] = next
@@ -214,13 +214,13 @@ export function* footpaths(land: Land, from: Spot, to: ReadonlyArray<Spot & { st
   const c = yield* chart(land, land.x0, land.z0, land.x0 + land.size, land.z0 + land.size, land.size / WORLD_CELLS)
   const start = cellOf(c, from)
   const goals = new Map<number, Spot>()
-  const steps = new Map<number, number>()
+  const walkers = new Map<number, number[]>()
   for (const p of to) if (cellOf(c, p) !== start) goals.set(cellOf(c, p), p)
   if (!goals.size) return { pieces: [], routes: to.map(() => []) }
-  const back = yield* explore(c, start, goals.keys(), 20)
-  const routes = to.map(p => {
+  const back = yield* explore(c, start, goals.keys())
+  const routes = to.map((p, k) => {
     const way = trace(back, cellOf(c, p))
-    for (const v of way) steps.set(v, (steps.get(v) ?? 0) + p.steps)
+    for (const v of way) walkers.set(v, [...(walkers.get(v) ?? []), k])
     return line(c, way, from, p).xz
   })
   yield
@@ -233,90 +233,18 @@ export function* footpaths(land: Land, from: Spot, to: ReadonlyArray<Spot & { st
       const [a, b] = [way[i - 1], way[i]]
       far.set(b, far.get(a)! + c.cell * hypot((a % c.w) - (b % c.w), ((a / c.w) | 0) - ((b / c.w) | 0)))
     }
-    // Every square is laid once, with the stretch of equal wear it lies in.
+    // Every square is laid once, with the stretch it lies in that the same walkers take: paths only part, so as many are the same.
     for (let i = 1; i < way.length; ) {
       const first = i
-      const worn = steps.get(way[i])!
-      while (i < way.length && steps.get(way[i]) === worn && !laid.has(way[i])) laid.add(way[i++])
+      const by = walkers.get(way[i])!
+      while (i < way.length && walkers.get(way[i])!.length === by.length && !laid.has(way[i])) laid.add(way[i++])
       if (i === first) {
         i++
         continue
       }
       const cells = way.slice(first - 1, i)
-      pieces.push({ ...line(c, cells, cells[0] === start ? from : undefined, goals.get(cells.at(-1)!)), along: far.get(cells[0])!, ...look(worn) })
+      pieces.push({ ...line(c, cells, cells[0] === start ? from : undefined, goals.get(cells.at(-1)!)), along: far.get(cells[0])!, to: by, ...look(by.reduce((sum, k) => sum + to[k].steps, 0)) })
     }
   }
   return { pieces, routes }
-}
-
-/** A question's mountain. */
-export interface Hill {
-  /** Where its ways up begin, by the village that asks. */
-  camp: Spot
-  peak: Spot & { y: number }
-  /** Radians, from the peak to the camp, clockwise from south: the side to look from. */
-  side: number
-  /** From the camp to under the peak. */
-  run: number
-}
-
-/** The mountain a village looks up to: the highest ground a walk away, the nearer the better. */
-export function hillBy(land: Land, village: Spot): Hill {
-  let peak = { ...village, y: -Infinity }
-  let best = -Infinity
-  for (let r = 3; r < 13; r += 0.2) {
-    for (let a = 0; a < 2 * Math.PI; a += 0.2 / r) {
-      const at = { x: village.x + sin(a) * r, z: village.z + cos(a) * r }
-      const y = heightAt(land, at.x, at.z)
-      if (y * (1 - 0.035 * r) > best) [best, peak] = [y * (1 - 0.035 * r), { ...at, y }]
-    }
-  }
-  const out = atan2(peak.x - village.x, peak.z - village.z)
-  const camp = { x: village.x + sin(out) * 0.9, z: village.z + cos(out) * 0.9 }
-  return { camp, peak, side: atan2(camp.x - peak.x, camp.z - peak.z), run: hypot(camp.x - peak.x, camp.z - peak.z) }
-}
-
-/**
- * The ways up a mountain, one for each of `up`: the share of the climb it made,
- * 1 being the summit. They fan out over the side that faces the camp, each
- * keeping off the ones before it.
- */
-export function* climbs(land: Land, hill: Hill, up: ReadonlyArray<{ share: number } & Look>): Steps<Piece[]> {
-  const { camp, peak, side, run } = hill
-  const pad = max(3, run * 0.45)
-  const c = yield* chart(land, min(camp.x, peak.x) - pad, min(camp.z, peak.z) - pad, max(camp.x, peak.x) + pad, max(camp.z, peak.z) + pad, CLIMB_CELL)
-  const foot = max(0.1, heightAt(land, camp.x, camp.z))
-  const start = cellOf(c, camp)
-  const shy = new Float32Array(c.w * c.h)
-  const near = ceil(0.5 / c.cell)
-  const pieces: Piece[] = []
-  for (const [k, { share, ...look }] of up.entries()) {
-    const a = side + (up.length > 1 ? (k / (up.length - 1) - 0.5) * min(3, 0.5 + up.length * 0.22) : 0)
-    const want = foot + (peak.y - foot) * clamp(share, 0.06, 0.985)
-    let end: Spot = peak
-    for (let r = 0; r < run; r += 0.05) {
-      end = { x: peak.x + sin(a) * r, z: peak.z + cos(a) * r }
-      if (heightAt(land, end.x, end.z) <= want) break
-    }
-    const goal = cellOf(c, end)
-    const cells = trace(yield* explore(c, start, [goal], 5, shy), goal)
-    if (cells.length < 2) {
-      pieces.push({ xz: [camp.x, camp.z, end.x, end.z], sea: [false, false], along: 0, ...look })
-      continue
-    }
-    pieces.push({ ...line(c, cells, camp, end), along: 0, ...look })
-    // All leave by the same gate; past it, each keeps off the others.
-    for (const v of cells.slice(12)) {
-      for (let j = -near; j <= near; j++) {
-        for (let i = -near; i <= near; i++) {
-          const d = (hypot(i, j) * c.cell) / 0.5
-          const x = (v % c.w) + i
-          const y = ((v / c.w) | 0) + j
-          if (d < 1 && x >= 0 && y >= 0 && x < c.w && y < c.h) shy[y * c.w + x] = max(shy[y * c.w + x], 2.2 * (1 - d))
-        }
-      }
-    }
-    yield
-  }
-  return pieces
 }

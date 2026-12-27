@@ -43,6 +43,7 @@ import {
 } from '../map/framing.js'
 import { limit, nudged, placeAt, screenToTable, settle, squared, tableMoves, tableToScreen, type TableView } from '../map/tableCamera.js'
 import {
+  HOLD_MS,
   IDLE,
   busy,
   doubleTapView,
@@ -113,24 +114,21 @@ import type { TownPlan } from '../map/land/plan.js'
 import { Landscape } from '../map/landscape.js'
 import type { Finer, World } from '../map/world.js'
 import {
-  climbOf,
   foundSection,
   foundSince,
   Homes,
-  questionPrompt,
-  questionsSection,
-  questionView,
-  villageOf,
+  openSection,
   waysOut,
   waysSection,
+  wayKey,
   type Findings,
   type Found,
-  type Question,
   type Step,
   type Way,
 } from '../map/findings.js'
+import { NameCard } from '../map/NameCard.js'
 import { WayMarks, type WayMark } from '../map/WayMarks.js'
-import { climbs, footpaths, hillBy, type Hill, type Piece } from '../map/ways.js'
+import { footpaths, type Piece } from '../map/ways.js'
 import { spread } from '../map/land/spread.js'
 import { expandTerrain, type WireTerrain } from '../map/terrainWire.js'
 import { worldBuilder } from '../map/worldClient.js'
@@ -141,6 +139,7 @@ import {
   continentSizeTier,
   farEdge,
   isNightHour,
+  placeWords,
   rimOf,
   spreadAreaWords,
   spreadLetters,
@@ -155,13 +154,17 @@ export const MAP_POLL_MS = 30_000
 /** The Next tab and the gap under it, px (`.map-next`). */
 const NEXT_PX = 54
 /** How far above a still finger the words about what is under it stand, px. */
-const FINGER_PX = 40
 /** Of a scroll that turns the map, the part that counts, and the most of it at once, px. */
 const SCROLL_SHARE = 0.5
 const SCROLL_MOST = 40
 /** From the middle to each of the two fingers a trackpad's twist stands for, px. */
 const TRACKPAD_PX = 100
 /** Storage key for the view, selection and lens the map comes back to: this tab's, else the last one's. */
+/** How brightly the ways out of a place are picked out: all alike, and the others while one is pointed at. */
+const WAY_LIT = 0.14
+const WAY_DIM = 0.05
+/** Names in the panel, the list and the path at the top that a line can cut short. */
+const CUT_NAMES = '.rd-title, .rd-row-name, .res-title, .map-crumb, .rd-btn.back, .map-host-name'
 const VIEW_KEY = 'fleet-map:view'
 /** localStorage key for the threads as they stood when the human last looked away. */
 const VISIT_KEY = 'fleet-map:visit'
@@ -219,6 +222,11 @@ export interface MapPageOptions {
  * every 30s with ETag revalidation while visible, reading the archive when a
  * city leaves it.
  */
+/** What a press or hover lands on: the end of a way by its number, a label, or what stands or lies there. */
+type Picked = { way: number } | { label: LabelEntry } | { item: PinSelectionItem; how: 'ensure'; at?: { x: number; y: number; z: number } }
+
+const rectOf = ({ x, y, w, h }: { x: number; y: number; w: number; h: number }): Rect => ({ x0: x, y0: y, x1: x + w, y1: y + h })
+
 export class MapPage {
   readonly el = document.createElement('div')
   private readonly opts: MapPageOptions
@@ -233,7 +241,9 @@ export class MapPage {
   private readonly searchCount = document.createElement('span')
   private readonly searchClose = document.createElement('button')
   private readonly searchList = document.createElement('ul')
-  private readonly tooltipEl = document.createElement('div')
+  /** The whole name of what is pointed at on the map, and of a row of the panel. */
+  private readonly card = new NameCard()
+  private readonly rowCard = new NameCard(true)
   private readonly toastEl = document.createElement('div')
   private readonly loadingEl = document.createElement('div')
   private readonly loadingMsg = document.createElement('div')
@@ -265,15 +275,15 @@ export class MapPage {
   /** What the notes tried, ask and found; read once something shows it. */
   private findings: Findings | null = null
   private findingsAsked = false
-  /** The question on the surface, over the village it belongs to. */
-  private question: Question | null = null
   private homesRead: { atlas: AtlasLayout; homes: Homes } | null = null
   /** Where agents go from each place asked about, and the ways shown from the selection. */
   private readonly steps = new Map<string, Promise<Step[]>>()
   private ways: Way[] = []
   /** What the ways on the ground were laid for. */
   private waysKey = ''
-  private climbs: Piece[] = []
+  private paths: Piece[] = []
+  /** Which of the ways is pointed at, or -1. */
+  private pointed = -1
   private readonly wayMarks = new WayMarks()
   /** The surface shows what needs the human and what is running, with nothing selected. */
   private nowOpen = false
@@ -362,7 +372,7 @@ export class MapPage {
     !this.coarse,
   )
   /** What a still finger was told of, and where it is. */
-  private asked: { item: PinSelectionItem; p: Point } | null = null
+  private asked: { target: Picked; p: Point } | null = null
   private readonly walks: Record<WalkState, Walk> = { ask: new Walk(), working: new Walk() }
   /** What a finger's last tap replaced, so the double-tap it may begin can put it back. */
   private beforeTap: string | null = null
@@ -529,7 +539,7 @@ export class MapPage {
     findSign.append(sign('find'))
     this.searchInput.className = 'map-search-input'
     this.searchInput.type = 'text'
-    this.searchInput.placeholder = 'Search threads, notes, questions…'
+    this.searchInput.placeholder = 'Search threads and notes…'
     this.searchInput.autocomplete = 'off'
     this.searchInput.spellcheck = false
     this.searchCount.className = 'map-search-count'
@@ -550,8 +560,6 @@ export class MapPage {
     this.searchModal.append(searchBar, this.searchList)
 
     // Tooltip, Toast, Loading overlay
-    this.tooltipEl.className = 'map-tooltip'
-    this.tooltipEl.setAttribute('role', 'tooltip')
     this.toastEl.className = 'map-toast'
     this.toastEl.setAttribute('role', 'status')
     this.carryEl.className = 'map-carry'
@@ -579,7 +587,8 @@ export class MapPage {
       this.dock.next,
       this.surface.el,
       this.searchModal,
-      this.tooltipEl,
+      this.card.el,
+      this.rowCard.el,
       this.carryEl,
       this.toastEl,
       this.loadingEl,
@@ -587,6 +596,7 @@ export class MapPage {
   }
 
   private bindUiEvents(): void {
+    this.bindNames()
     // What a press, a key or an edit opens or closes moves labels, so it draws
     for (const type of ['pointerdown', 'wheel', 'keydown', 'click', 'input']) {
       this.el.addEventListener(type, () => this.invalidate(), { capture: true, passive: true })
@@ -703,7 +713,8 @@ export class MapPage {
       const note = this.note && this.names.known.get(this.note.id)
       if (this.note && note) this.note = { ...this.note, name: note.name }
       this.renderSelection()
-      if (this.asked) this.tell(this.asked.item, this.asked.p, true)
+      for (const w of this.ways) if (w.target.kind === 'fiber' || w.target.kind === 'thread') w.name = this.homes!.name(w.note)
+      if (this.asked) this.tell(this.asked.target, this.asked.p, true)
       if (this.searchOpen) this.updateSearch(this.searchInput.value, this.searchIndex)
       this.labelsKey = ''
       this.invalidate()
@@ -1201,10 +1212,8 @@ export class MapPage {
       findings => {
         if (this.disposed) return
         this.findings = findings
-        if (this.question) this.question = findings.questions.find(q => q.text === this.question!.text) ?? this.question
         this.renderSelection()
         if (this.nowOpen) this.landscape?.setLights(this.lights())
-        if (this.searchOpen) this.updateSearch(this.searchInput.value, this.searchIndex)
         this.invalidate()
       },
       // The map is whole without them, and the next look asks again.
@@ -1242,32 +1251,6 @@ export class MapPage {
     return region ? { x: region.x, y: this.groundAt(region.x, region.z), z: region.z } : this.whereIs(id)
   }
 
-  private hillOf(q: Question): Hill | null {
-    const land = this.landscape?.ground
-    const village = this.homes && villageOf(q, this.homes)
-    return land && village ? hillBy(land, this.whereIs(village.id)) : null
-  }
-
-  /** Shows a question with all that was tried on it, and goes to its mountain. */
-  private openQuestion(text: string): void {
-    const question = this.findings?.questions.find(q => q.text === text)
-    const village = question && this.homes && villageOf(question, this.homes)
-    const place = village && (village.depth ? this.districtSelection(village.id) : this.continentSelection(village.id))
-    if (!question || !place) return
-    this.pinSelection(place, null, question)
-    const hill = this.hillOf(question)
-    if (!hill) return
-    // From the camp's side, with all of the climb in the open map: the camp, the marks on the summit, and room for the ways between.
-    const { peak, camp, side, run } = hill
-    const beside = (k: number): Place => {
-      const at = { x: peak.x + Math.sin(side) * run * 0.4 + Math.cos(side) * k, z: peak.z + Math.cos(side) * run * 0.4 - Math.sin(side) * k }
-      return { ...at, y: this.groundAt(at.x, at.z) }
-    }
-    const { scene } = this.framing()
-    const seen = [{ ...peak, y: peak.y + 1 }, { ...camp, y: this.groundAt(camp.x, camp.z) }, beside(run * 0.45), beside(-run * 0.45)]
-    this.fly(fitPlaces(seen, { ...scene, way: { turn: -side, tilt: 0 } }))
-  }
-
   private stepsFrom(id: string): Promise<Step[]> {
     let asked = this.steps.get(id)
     if (!asked) {
@@ -1284,79 +1267,142 @@ export class MapPage {
   }
 
   /**
-   * Lays the ways that belong to the surface: up a question's mountain, or out
-   * of the place selected to where agents go from it. They come when they are
-   * worked out, and a newer selection stops the work.
+   * Lays the ways out of the place selected to where agents go from it. They
+   * come when they are worked out, and a newer selection stops the work.
    */
   private async layWays(): Promise<void> {
     const land = this.landscape?.ground
-    const { question, homes, landscape } = this
+    const { homes, landscape } = this
     const place = this.pinned?.isTile ? (this.pinned.id ?? this.pinned.continent) : this.pinned?.id
-    const key = place && land && this.towns ? [this.worldGen, this.landGen, question ? `question ${question.text}` : place].join(' ') : ''
+    const key = place && land && this.towns ? [this.worldGen, this.landGen, place].join(' ') : ''
     if (key === this.waysKey || !landscape) return
+    this.untell()
     this.waysKey = key
-    this.climbs = []
     this.ways = []
+    this.paths = []
     landscape.setWays([])
     this.wayMarks.set([])
     if (!key || !land || !homes) return
     const going = (): boolean => !this.disposed && this.waysKey === key
-    let marks: WayMark[]
-    if (question) {
-      const hill = this.hillOf(question)
-      const pieces = hill && (await spread(climbs(land, hill, question.tried.map((t, i) => climbOf(t, i))), going))
-      if (!pieces || !going()) return
-      this.climbs = pieces
-      // Where ends crowd, the summits are named first, then the latest.
-      const rank = (i: number): number => ['yes', 'partly', 'no'].indexOf(question.tried[i].answered) * 1000 - i
-      marks = pieces
-        .map((p, i) => ({ i, x: p.xz.at(-2)!, z: p.xz.at(-1)! }))
-        .sort((a, b) => rank(a.i) - rank(b.i))
-        .map(({ i, x, z }): WayMark => {
-          const t = question.tried[i]
-          return {
-            // On a short pole, clear of the rock it stands on.
-            at: { x, y: this.groundAt(x, z) + 0.35, z },
-            text: String(i + 1),
-            tone: t.answered,
-            title: t.what,
-            sub: t.how ?? homes.name(t.note),
-            go: () => this.readAttempt({ kind: 'fiber', id: t.note, name: homes.name(t.note), district: homes.region(t.note)?.id ?? t.note, over: { name: 'the question', target: { kind: 'question', id: question.text } } }),
-          }
-        })
-      landscape.setWays(pieces)
-    } else {
-      const steps = await this.stepsFrom(place!)
-      if (!going()) return
-      this.ways = waysOut(steps, place!, homes)
-      this.renderSelection()
-      const most = Math.max(...this.ways.map(w => w.worn), 1e-6)
-      const to = this.ways.map(w => ({ ...this.gateOf(w.target.kind === 'district' || w.target.kind === 'continent' ? w.target.id : w.note), steps: w.worn, way: w }))
-      const paths = await spread(
-        footpaths(land, this.gateOf(place!), to, worn => ({ worn: 0.45 + 0.4 * Math.sqrt(Math.min(1, worn / most)), lit: 0.55, hue: 0 })),
-        going,
-      )
-      if (!paths || !going()) return
-      const { pieces, routes } = paths
-      const along = (xz: number[]): Place[] =>
-        Array.from({ length: Math.ceil(xz.length / 6) }, (_, i) => ({ x: xz[i * 6], y: this.groundAt(xz[i * 6], xz[i * 6 + 1]), z: xz[i * 6 + 1] }))
-      marks = to.map(({ way, ...at }, i) => ({ at, route: along(routes[i]), text: way.name, tone: 'way', title: way.name, sub: way.where, go: () => this.goTarget(way.target) }))
-      landscape.setWays(pieces)
-    }
-    this.wayMarks.set(marks)
+    const steps = await this.stepsFrom(place!)
+    if (!going()) return
+    const ways = (this.ways = waysOut(steps, place!, homes))
+    this.renderSelection()
+    const most = Math.max(...ways.map(w => w.worn), 1e-6)
+    const to = ways.map(w => ({ ...this.gateOf(w.target.kind === 'district' || w.target.kind === 'continent' ? w.target.id : w.note), steps: w.worn }))
+    const paths = await spread(
+      footpaths(land, this.gateOf(place!), to, worn => ({ worn: 0.22 + 0.33 * Math.sqrt(Math.min(1, worn / most)), lit: WAY_LIT })),
+      going,
+    )
+    if (!paths || !going()) return
+    this.paths = paths.pieces
+    landscape.setWays(paths.pieces)
+    this.wayMarks.set(
+      ways.map((way, i): WayMark => {
+        const xz = paths.routes[i]
+        const route = Array.from({ length: Math.ceil(xz.length / 6) }, (_, k) => ({ x: xz[k * 6], y: this.groundAt(xz[k * 6], xz[k * 6 + 1]), z: xz[k * 6 + 1] }))
+        return { at: to[i], route, name: way.name, go: () => this.goTarget(way.target) }
+      }),
+    )
     this.labelsKey = ''
     this.invalidate()
   }
 
-  /** Reads the note of an attempt over its question, its ways picked out. */
-  private readAttempt(target: Extract<Target, { kind: 'fiber' }>): void {
-    this.read(target)
-    this.pickOut(target.id)
+  // ── What is pointed at ────────────────────────────────────────────────────
+
+  /** Picks out one way among the others, on the land and in the panel; -1 puts it back. */
+  private pointAt(i: number): void {
+    if (i === this.pointed) return
+    this.pointed = i
+    this.landscape?.setWays(i < 0 ? this.paths : this.paths.map(p => ({ ...p, lit: p.to.includes(i) ? 1 : WAY_DIM })), true)
+    this.markRow()
   }
-  private pickOut(note?: string): void {
-    const { question } = this
-    if (!question || this.climbs.length !== question.tried.length) return
-    this.landscape?.setWays(this.climbs.map((p, i) => ({ ...p, ...climbOf(question.tried[i], i, note) })), true)
+
+  /** The panel's row of the way pointed at. */
+  private markRow(): void {
+    const key = this.pointed < 0 ? '' : wayKey(this.ways[this.pointed])
+    for (const li of this.rdBody.querySelectorAll<HTMLElement>('.rd-row-item')) li.classList.toggle('pointed', li.dataset.key === key)
+  }
+
+  /** The way out that ends at the place a label names, or -1. */
+  private wayTo(l: LabelEntry): number {
+    const id = l.kind === 'continent' ? l.continent?.id : l.kind === 'area' ? (l.region?.id ?? l.area?.id) : (l.node?.id ?? l.plain?.id)
+    return this.ways.findIndex(w => (w.target.kind === 'district' || w.target.kind === 'continent' ? w.target.id : w.note) === id)
+  }
+
+  /** Tell a way's whole name where it ends, and pick it out. */
+  private tellWay(i: number, finger: Point | null = null): void {
+    this.pointAt(i)
+    const bounds = this.visibleRect()
+    if (!bounds || !this.wayMarks.count) return
+    const { name, where } = this.ways[i]
+    const label = this.placedLabels.find(({ item }) => this.wayTo(item) === i)
+    const rect = label ? rectOf(label.rect) : this.wayMarks.spot(i, this.view, this.vp(), bounds)
+    if (rect) this.card.over(rect, bounds, name, where, label?.item.el ?? this.wayMarks.signOf(i), finger)
+  }
+
+  /** Nothing on the map is pointed at. */
+  private untell(): void {
+    this.card.hide()
+    this.pointAt(-1)
+  }
+
+  /** The panel, the list and the path at the top tell a name they cut short, to a mouse over it or a finger held on it. */
+  private bindNames(): void {
+    let hold = 0
+    let held = false
+    const tell = (e: PointerEvent, finger: boolean): void => {
+      const at = e.target as Element
+      const row = at.closest<HTMLElement>('.rd-row-item')
+      const i = row ? this.ways.findIndex(w => wayKey(w) === row.dataset.key) : -1
+      if (i < 0) this.untell()
+      else if (i !== this.pointed) this.tellWay(i)
+      const text = (row ?? at.closest('.map-search-results li, .map-crumb, .rd-btn, .map-host'))?.querySelector<HTMLElement>(CUT_NAMES) ?? at.closest<HTMLElement>(CUT_NAMES)
+      if (!text || (text.scrollWidth <= text.clientWidth && text.scrollHeight <= text.clientHeight + 4)) {
+        this.rowCard.hide()
+        return
+      }
+      const root = this.el.getBoundingClientRect()
+      const r = text.getBoundingClientRect()
+      const { width: x1, height: y1 } = this.viewportSize()
+      this.rowCard.over(
+        { x0: r.left - root.left, y0: r.top - root.top, x1: r.right - root.left, y1: r.bottom - root.top },
+        { x0: 0, y0: 0, x1, y1 },
+        text.textContent ?? '',
+        '',
+        text,
+        finger ? { x: e.clientX - root.left, y: e.clientY - root.top } : null,
+      )
+    }
+    const over = (): void => {
+      clearTimeout(hold)
+      this.rowCard.hide()
+      this.untell()
+    }
+    const onCanvas = (e: Event): boolean => this.canvasHost.contains(e.target as Node)
+    this.el.addEventListener('pointerover', e => {
+      if (e.pointerType === 'mouse' && !onCanvas(e)) tell(e, false)
+    })
+    this.el.addEventListener('pointerleave', e => e.pointerType === 'mouse' && over())
+    this.el.addEventListener('pointerdown', e => {
+      held = false
+      if (onCanvas(e)) return
+      over()
+      if (e.pointerType !== 'mouse') hold = window.setTimeout(() => ((held = true), tell(e, true)), HOLD_MS)
+    })
+    for (const type of ['pointerup', 'pointercancel'] as const) this.el.addEventListener(type, e => e.pointerType !== 'mouse' && !onCanvas(e) && over())
+    this.el.addEventListener('scroll', over, true)
+    // Letting go of a name that was told chooses nothing.
+    this.el.addEventListener(
+      'click',
+      e => {
+        if (!held) return
+        held = false
+        e.preventDefault()
+        e.stopPropagation()
+      },
+      true,
+    )
   }
 
   private setMode(mode: LightingMode): void {
@@ -1553,7 +1599,7 @@ export class MapPage {
    */
   private fly(to: TableView | null): void {
     if (!to || sameView(to, this.view)) return
-    this.tooltipEl.style.display = 'none'
+    this.untell()
     const from = this.view
     const arcs = !stillness()
     this.flight = {
@@ -1620,8 +1666,7 @@ export class MapPage {
     const g = this.pinPlace()
     const at = g && tableToScreen(this.view, this.vp(), g, g.y)
     const inSight = Boolean(near && r && at && at.x >= r.x0 && at.x <= r.x1 && at.y >= r.y0 && at.y <= r.y1)
-    // A question's mountain can stand on another country's land.
-    const pinned = inSight || this.question ? this.pinned : null
+    const pinned = inSight ? this.pinned : null
     const targets: PinSelectionItem[] = []
     const names: string[] = []
 
@@ -1943,7 +1988,7 @@ export class MapPage {
       b.type = 'button'
       const depthCls = r.depth === 2 ? ' county' : r.depth >= 3 ? ' estate' : ''
       b.className = 'area-label' + depthCls + (c.shared || r.shared ? ' shared' : '')
-      const words = r.name.split(/\s+/).filter(Boolean)
+      const { words, cut } = placeWords(r.name)
       const wordEls: HTMLSpanElement[] = []
       const children: Node[] = []
       let letterGaps = 0
@@ -1965,6 +2010,7 @@ export class MapPage {
         el: b,
         wordEls,
         letterGaps,
+        cut,
         p: { x: r.x, y: this.groundAt(r.x, r.z) + 0.1, z: r.z },
         area,
         region: r,
@@ -2342,8 +2388,6 @@ export class MapPage {
       rect.x0 >= bounds.x0 + 4 && rect.x1 <= bounds.x1 - 4 && rect.y0 >= bounds.y0 + 4 && rect.y1 <= bounds.y1 - 4
 
     this.landscape?.aim(this.view, vp)
-    const placeMarks = (): void => this.wayMarks.place(this.view, vp, bounds, occupied, at => this.landscape?.hidden(at) ?? false)
-    if (!this.wayMarks.yielding) placeMarks()
     const upp = this.upp()
     for (const { l, sel, want, far } of order) {
       if (!want) continue
@@ -2647,10 +2691,8 @@ export class MapPage {
         slot.entry.plain = undefined
       }
     }
-    if (this.wayMarks.yielding) {
-      occupied.push(...this.beacons().map(({ p: { x, y } }) => ({ x0: x - BEACON_INSET, x1: x + BEACON_INSET, y0: y - BEACON_INSET, y1: y + BEACON_INSET })))
-      placeMarks()
-    }
+    occupied.push(...this.beacons().map(({ p: { x, y } }) => ({ x0: x - BEACON_INSET, x1: x + BEACON_INSET, y0: y - BEACON_INSET, y1: y + BEACON_INSET })))
+    this.wayMarks.place(this.view, vp, bounds, occupied, at => this.landscape?.hidden(at) ?? false)
   }
 
   /** The plain notes on screen whose homes are seen no smaller than at `most` world units per px. */
@@ -2691,7 +2733,7 @@ export class MapPage {
   private updateSearch(raw: string, index = 0): void {
     if (!this.atlas) return
     const q = raw.trim()
-    const found = searchAtlas(this.atlas, q, undefined, this.findings?.questions)
+    const found = searchAtlas(this.atlas, q)
     this.searchResults = found.results
     this.searchIndex = Math.min(index, Math.max(0, found.results.length - 1))
     this.searchCount.textContent = q ? `${found.total} match${found.total === 1 ? '' : 'es'}` : ''
@@ -2755,7 +2797,6 @@ export class MapPage {
     // Focus inside the tap that opened search, so a phone raises its keyboard.
     this.searchInput.focus()
     this.names.all()
-    this.wantFindings()
     this.updateSearch(this.searchInput.value)
     this.fitSearchToKeyboard()
   }
@@ -2794,7 +2835,6 @@ export class MapPage {
     this.note = null
     this.citersState = null
     this.citersReqSeq++
-    this.question = null
     this.drawerTab = 'thread'
     this.landscape?.setLights(this.lights())
     this.updateLineageHighlight()
@@ -2826,14 +2866,6 @@ export class MapPage {
   private goTarget(target: Target, how: 'fit' | 'ensure' | 'search' = 'fit', fallbackHref?: string): void {
     if (target.kind === 'now') {
       this.openNow()
-      return
-    }
-    if (target.kind === 'question') {
-      if (this.question?.text !== target.id) return this.openQuestion(target.id)
-      // Back from a note read over it.
-      this.note = null
-      this.pickOut()
-      this.renderSelection()
       return
     }
     if (target.kind === 'fiber') {
@@ -3262,7 +3294,6 @@ export class MapPage {
     const place = this.nowOpen ? undefined : this.startPlace()
     const tend = tidy && place ? this.tend() : null
     const node = place && tend?.tree.byId.get(place.id)
-    const question = place ? this.question : null
     const slow = setTimeout(() => this.showToast('Opening the form…'), 500)
     try {
       const { openCapture } = await import('../forms/mountForms.js')
@@ -3270,12 +3301,12 @@ export class MapPage {
       await openCapture({
         shuttleBase: this.opts.base.replace(/\/+$/, ''),
         start: {
-          title: !place ? 'Start something new' : question ? question.text : node ? `Tidy ${place.name}` : `Start work at ${place.name}`,
+          title: !place ? 'Start something new' : node ? `Tidy ${place.name}` : `Start work at ${place.name}`,
           words: node && tend ? tidyWords(place.name, tend.under(node)) : undefined,
           host: place?.host,
           projectDir: place?.projectDir,
           note: place ? `Filed under ${place.name}` : 'The agent finds where it belongs',
-          compose: words => startPrompt(question ? questionPrompt(words, question) : words, place),
+          compose: words => startPrompt(words, place),
         },
         onLaunched: ({ words, host, went }) =>
           this.onStarted(
@@ -3384,10 +3415,6 @@ export class MapPage {
 
   private readonly selectionHandlers: SelectionHandlers = {
     row: row => {
-      if (row.target.kind === 'fiber' && row.target.over) {
-        this.readAttempt(row.target)
-        return
-      }
       if (this.nowOpen) {
         this.goTarget(row.target, 'search', row.href)
         return
@@ -3460,7 +3487,7 @@ export class MapPage {
       untended: this.untendedAt,
       device: this.device,
       uidOf: this.uidOf,
-      questions: (id: string) => questionsSection(this.findings?.questions ?? [], id),
+      questions: (id: string) => openSection(this.findings?.questions ?? [], id, this.homes!),
       ways: waysSection(this.ways, Date.now()),
       ...(this.carried ? { carrying: { name: this.carried.name, fits: (id: string) => this.fits(id) } } : {}),
     }
@@ -3500,18 +3527,15 @@ export class MapPage {
       show(this.rdBody, renderSections(view, this.selectionHandlers, this.surface.narrow))
       return
     }
-    const { question } = this
     const view = this.note
       ? fiberView(this.note, this.atlas, selCtx)
-      : question
-        ? questionView(question, this.homes, Date.now())
-        : selectionView(this.pinned, this.atlas, selCtx)
+      : selectionView(this.pinned, this.atlas, selCtx)
     if (!view) return
     this.names.want(view.sections.flatMap(s => s.rows.map(row => (row.target?.kind === 'fiber' ? row.target.id : undefined))))
     renderHeader(this.surface.header, view, this.selectionHandlers)
     this.surface.el.dataset.kind = this.note ? 'fiber' : view.tone
     // A new selection reads from its top; a refresh of the same one keeps its place.
-    const key = this.note ? `fiber:${this.note.id}` : question ? `question:${question.text}` : this.selectionKey(this.pinned)
+    const key = this.note ? `fiber:${this.note.id}` : this.selectionKey(this.pinned)
     if (key !== this.renderedKey) this.surface.body.scrollTop = 0
     this.renderedKey = key
     this.renderDock(view.talk)
@@ -3520,13 +3544,8 @@ export class MapPage {
       this.rdBody.replaceChildren(this.noteEl(this.note))
       return
     }
-    if (question) {
-      show(this.rdBody, renderSections(view, this.selectionHandlers, false))
-      return
-    }
     if (this.pinned.isPlainFiber) {
-      const asked = view.sections.length ? [renderSections({ ...view, slug: '' }, this.selectionHandlers, false)] : []
-      this.rdBody.replaceChildren(...asked, this.noteEl({ id: this.pinned.id }))
+      this.rdBody.replaceChildren(this.noteEl({ id: this.pinned.id }))
       return
     }
     const narrow = this.surface.narrow
@@ -3537,6 +3556,7 @@ export class MapPage {
         this.rdBody.replaceChildren(hostless, sections)
       } else {
         show(this.rdBody, renderSections(view, this.selectionHandlers, narrow))
+        this.markRow()
       }
       return
     }
@@ -3675,7 +3695,7 @@ export class MapPage {
     void this.layWays()
   }
 
-  private pinSelection(item: PinSelectionItem | null, worldPos: { x?: number; y?: number; z?: number } | null = null, question: Question | null = null): void {
+  private pinSelection(item: PinSelectionItem | null, worldPos: { x?: number; y?: number; z?: number } | null = null): void {
     if (!item) {
       this.clearPin()
       return
@@ -3685,7 +3705,6 @@ export class MapPage {
     this.note = null
     this.citersState = null
     this.citersReqSeq++
-    this.question = question
     this.drawerTab = 'thread'
     const home = item.isContinent || item.isTile ? null : this.standing(item)
     const px = worldPos?.x ?? home?.x ?? item.x ?? 0
@@ -3816,9 +3835,9 @@ export class MapPage {
   private pickTarget(
     p: Point,
     kind: PointerKind,
-  ): { mark: WayMark } | { label: LabelEntry } | { item: PinSelectionItem; how: 'ensure'; at?: { x: number; y: number; z: number } } | null {
-    const mark = this.wayMarks.at(p, kind !== 'mouse')
-    if (mark) return { mark }
+  ): Picked | null {
+    const way = this.wayMarks.at(p, kind !== 'mouse')
+    if (way >= 0) return { way }
     const tier = tierOf(this.upp())
     const picked = pickAt<LabelEntry | PlacedCity | PlacedPlainFiber>(p, kind, this.placedLabels, this.cityPoints(kind), tier)
     if (picked && 'kind' in picked && 'el' in picked) return { label: picked }
@@ -3846,92 +3865,71 @@ export class MapPage {
     }
     const target = this.pickTarget(p, kind)
     if (!target) this.clearPin()
-    else if ('mark' in target) target.mark.go()
+    else if ('way' in target) this.wayMarks.mark(target.way).go()
     else if ('label' in target) this.selectLabel(target.label)
     else this.select(target.item, target.how, target.at)
   }
 
-  /** A mouse at rest names what a click there would select, unless a label already does. */
+  /** A mouse at rest names what a click there would select, where a label cuts the name short or none stands. */
   private onHover(p: Point): void {
     if (!this.landscape) return
     const target = this.pickTarget(p, 'mouse')
     this.landscape.canvas.style.cursor = target ? 'pointer' : 'grab'
-    if (target && 'mark' in target) this.tip(target.mark.title, target.mark.sub, p)
-    else this.tell(target && 'item' in target ? target.item : null, p)
+    this.tell(target, p)
   }
 
-  /** A finger held still names what a tap there would select, even under a label, whose words may be cut short. */
+  /** A finger held still names what a tap there would select. */
   private onHold(p: Point): void {
     const target = this.pickTarget(p, 'touch')
-    if (target && 'mark' in target) {
-      this.asked = null
-      this.tip(target.mark.title, target.mark.sub, p, true)
-      return
-    }
-    const item = target && ('label' in target ? this.labelItem(target.label) : target.item)
-    this.asked = item ? { item, p } : null
-    this.tell(item, p, true)
+    this.asked = target && { target, p }
+    this.tell(target, p, true)
+    const item = target && ('label' in target ? this.labelItem(target.label) : 'item' in target ? target.item : null)
     if (item && this.coarse) this.names.want([item.id])
   }
 
-  /** What `item` is, beside a mouse at `p` or above a finger there; null puts it away. */
-  private tell(item: PinSelectionItem | null, p: Point, finger = false): void {
-    if (!item) {
-      this.tooltipEl.style.display = 'none'
+  /** What stands at `p`, told in full in place of its label, else beside a mouse or above a finger there; null puts it away. */
+  private tell(target: Picked | null, p: Point, finger = false): void {
+    const way = !target ? -1 : 'way' in target ? target.way : 'label' in target ? this.wayTo(target.label) : -1
+    if (way >= 0) {
+      this.tellWay(way, finger ? p : null)
       return
     }
-    let title: string
-    let sub: string
-    if (item.isContinent) {
-      title = item.name
-      sub = [`${formatCount(item.total)} fibers`, item.cities ? `${item.cities} threads` : '']
-        .filter(Boolean)
-        .join(' · ')
-    } else if (item.isPlainFiber) {
-      const path = this.atlas
-        ? regionChain(this.atlas, item.regionId || item.area)
-            .map(r => r.name)
-            .join(' › ')
-        : item.continent
-      title = item.name
-      sub = [path, item.isDirectory ? 'hall' : item.status, item.citers ? `${item.citers} cited` : '']
-        .filter(Boolean)
-        .join(' · ')
-    } else if (item.isTile) {
-      const path =
-        this.atlas && item.id
-          ? regionChain(this.atlas, item.id)
-              .map(r => r.name)
-              .join(' › ')
-          : `${item.continentName} › ${item.areaName}`
-      title = path || `${item.continentName} › ${item.areaName}`
-      sub = `${formatCount(item.mass || 0)} fibers`
-    } else {
-      title = item.name
-      sub = [stateWord(item), item.origin || item.host].filter(Boolean).join(' · ')
+    this.pointAt(-1)
+    const item = target && ('label' in target ? this.labelItem(target.label) : 'item' in target ? target.item : null)
+    const bounds = this.visibleRect()
+    if (!target || !item || !bounds) {
+      this.card.hide()
+      return
     }
-    this.tip(title, sub, p, finger)
+    const land = item.isContinent || item.isTile
+    const placed = 'label' in target ? this.placedLabels.find(l => l.item === target.label) : land ? undefined : this.placedLabels.find(l => (l.item.plain ?? l.item.node)?.id === item.id)
+    // A country's name that stands whole says enough.
+    if ('label' in target && land && !target.label.cut) {
+      this.card.hide()
+      return
+    }
+    const [title, sub] = this.words(item, Boolean(placed))
+    if (placed) this.card.over(rectOf(placed.rect), bounds, title, sub, placed.item.el, finger ? p : null)
+    else this.card.beside(p, bounds, title, sub, finger)
   }
 
-  private tip(title: string, sub: string, p: Point, finger = false): void {
-    const row = document.createElement('div')
-    row.className = 'tt-row'
-    const strong = document.createElement('strong')
-    strong.textContent = title
-    const small = document.createElement('small')
-    small.textContent = sub
-    row.append(strong, small)
-    this.tooltipEl.style.display = 'block'
-    this.tooltipEl.replaceChildren(row)
-    const { width, height } = this.viewportSize()
-    if (finger) {
-      const w = this.tooltipEl.offsetWidth
-      this.tooltipEl.style.left = Math.max(8, Math.min(p.x - w / 2, width - w - 8)) + 'px'
-      this.tooltipEl.style.top = Math.max(8, p.y - FINGER_PX - this.tooltipEl.offsetHeight) + 'px'
-      return
+  /** An item's name and what it is; a place is named by the way to it unless `alone`. */
+  private words(item: PinSelectionItem, alone: boolean): [title: string, sub: string] {
+    const path = (id: string | undefined): string =>
+      this.atlas && id
+        ? regionChain(this.atlas, id)
+            .map(r => r.name)
+            .join(' › ')
+        : ''
+    if (item.isContinent) return [item.name, [`${formatCount(item.total)} fibers`, item.cities ? `${item.cities} threads` : ''].filter(Boolean).join(' · ')]
+    if (item.isPlainFiber) {
+      return [item.name, [path(item.regionId || item.area) || item.continent, item.isDirectory ? 'hall' : item.status, item.citers ? `${item.citers} cited` : ''].filter(Boolean).join(' · ')]
     }
-    this.tooltipEl.style.left = Math.min(p.x + 16, width - 300) + 'px'
-    this.tooltipEl.style.top = Math.min(p.y + 14, height - 140) + 'px'
+    if (item.isTile) {
+      const chain = path(item.id) || `${item.continentName} › ${item.areaName}`
+      return [alone ? item.areaName : chain, `${formatCount(item.mass || 0)} fibers`]
+    }
+    return [item.name, [stateWord(item), item.origin || item.host].filter(Boolean).join(' · ')]
   }
 
   /** The middle of the open map. */
@@ -3955,7 +3953,7 @@ export class MapPage {
     if (letGo) this.fly(squared(this.view))
     if (this.asked && r.state.mode !== 'pressed') {
       this.asked = null
-      this.tooltipEl.style.display = 'none'
+      this.untell()
     }
     for (const fx of r.effects) {
       if (fx.type === 'tap') {
@@ -3998,7 +3996,7 @@ export class MapPage {
       if (e.pointerType === 'mouse' && e.button !== 0 && !orbit) return
       canvas.setPointerCapture(e.pointerId)
       this.flight = null
-      this.tooltipEl.style.display = 'none'
+      this.untell()
       this.dispatch({ type: 'down', id: e.pointerId, kind: kind(e), p: this.canvasPoint(e), t: e.timeStamp, button: e.button, orbit })
     })
     canvas.addEventListener('contextmenu', e => e.preventDefault())
@@ -4011,14 +4009,14 @@ export class MapPage {
     canvas.addEventListener('pointercancel', e => this.dispatch({ type: 'cancel', id: e.pointerId, t: e.timeStamp }))
     canvas.addEventListener('lostpointercapture', e => this.dispatch({ type: 'cancel', id: e.pointerId, t: e.timeStamp }))
     canvas.addEventListener('pointerleave', () => {
-      this.tooltipEl.style.display = 'none'
+      this.untell()
     })
     canvas.addEventListener(
       'wheel',
       e => {
         e.preventDefault()
         this.flight = null
-        this.tooltipEl.style.display = 'none'
+        this.untell()
         const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? this.vp().h : 1
         // Safari tells the same pinch both ways.
         if (twisting && e.ctrlKey) return
@@ -4051,7 +4049,7 @@ export class MapPage {
       })
     onTrackpad('gesturestart', e => {
       this.flight = null
-      this.tooltipEl.style.display = 'none'
+      this.untell()
       twisting = this.canvasPoint(e)
       fingers('down', e)
     })

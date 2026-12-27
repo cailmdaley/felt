@@ -159,8 +159,7 @@ function rowItem(row: Row, h: SelectionHandlers, locate: boolean): HTMLLIElement
   if (link instanceof HTMLAnchorElement) link.href = row.href!
   else link.type = 'button'
   link.dataset.target = row.target.kind
-  if (row.mark) link.append(el('span', `map-way-mark ${row.mark.tone}`, row.mark.text))
-  else if (row.state) link.append(el('span', `rd-row-dot ${row.state}`))
+  if (row.state) link.append(el('span', `rd-row-dot ${row.state}`))
   const text = el('span', `rd-row-text${row.whole ? ' whole' : ''}`)
   text.append(el('span', 'rd-row-name', row.name))
   if (row.quote) text.append(el('span', 'rd-row-quote', row.quote))
@@ -176,7 +175,6 @@ function rowItem(row: Row, h: SelectionHandlers, locate: boolean): HTMLLIElement
   }
   link.append(text)
   if (row.target.kind !== 'thread' || !locate) link.append(el('span', 'rd-row-go', '›'))
-  link.title = row.name
   link.onclick = (e: MouseEvent) => {
     if (link instanceof HTMLAnchorElement && modified(e)) return
     e.preventDefault()
