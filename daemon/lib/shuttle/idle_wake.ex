@@ -38,6 +38,7 @@ defmodule Shuttle.IdleWake do
     Continuation,
     Delivery,
     EventStream,
+    Harness,
     Poller,
     SessionBinding,
     Threads,
@@ -98,13 +99,13 @@ defmodule Shuttle.IdleWake do
 
     for entry <- if(asked == %{}, do: [], else: entries),
         get_in(entry.fiber, ["shuttle", "host"]) == own_host,
-        %{session_uuid: uuid} when is_binary(uuid) <-
+        %{session_uuid: uuid, cli: cli} when is_binary(uuid) <-
           [Poller.live_worker(Threads.address(entry.fiber))],
         uuid = SessionBinding.current(Poller.session_bindings(), uuid),
         at = asked[uuid],
         id = "unanswered-#{uuid}-#{at}",
         id not in sent,
-        put(entry, id, unanswered_text(uuid, at), turn: "force"),
+        put(entry, id, unanswered_text(cli, uuid, at), turn: "force"),
         :ok = asked_again(uuid, at, now_ms),
         into: sent,
         do: id
@@ -130,14 +131,16 @@ defmodule Shuttle.IdleWake do
   # Written once for each unanswered message, and read with every feed.
   def asked_again(uuid, asked, at), do: :persistent_term.put({__MODULE__, uuid, asked}, at)
 
-  # The message's words come from the transcript index, which can lag it.
-  defp unanswered_text(uuid, at) do
+  # The words come from the session's mailbox, where its hook kept them: Claude
+  # Code may never have written a message it dropped to the transcript.
+  defp unanswered_text(cli, uuid, at) do
     message =
-      with {:ok, json} <- Shuttle.CLI.run(["show", uuid, "--tail", "1", "--json"]),
-           {:ok, %{"messages" => [%{"role" => "user", "text" => text}]}} <- Jason.decode(json) do
-        "It read:\n\n#{String.slice(text, 0, @max_message)}\n\n"
-      else
-        _ -> "Read it with `shuttle show #{uuid} --tail 3`. "
+      case Shuttle.CLI.run(["context-mailbox", "prompt", Harness.normalize(cli), uuid]) do
+        {:ok, text} when text != "" ->
+          "It read:\n\n#{String.slice(text, 0, @max_message)}\n\n"
+
+        _ ->
+          "Its words were not kept. "
       end
 
     "A message sent to you at #{clock(at)} got no reply: nothing has come from this session " <>

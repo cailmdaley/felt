@@ -115,6 +115,9 @@ func (a *app) handleHook(input eventHookInput, emit func(string) error) error {
 		}
 		return nil
 	}
+	if input.HookEventName == "UserPromptSubmit" && input.Prompt != "" {
+		_ = messaging.KeepPrompt(a.env, harness, input.SessionID, host, input.Prompt)
+	}
 	if harness != "pi" {
 		input.Harness = harness
 		state := turnMailboxState(input)

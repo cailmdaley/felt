@@ -338,7 +338,7 @@ Claude Code does this when Escape is pressed before the first word of a reply: i
 `Shuttle.WaitingTracker` keeps when such a message was `asked` until the session does anything with it, and `unanswered/2` reads the silence.
 A message queued behind a running turn, or one stopped at a prompt, is not counted, since it waits as long as that turn's tool does.
 
-After seven minutes `Shuttle.IdleWake` puts the message to the live worker again, with its words read through `shuttle show`.
+After seven minutes `Shuttle.IdleWake` puts the message to the live worker again, with its words as the session's own hook kept them (`prompt.txt` in its mailbox, private to the user): Claude Code may drop the message before it writes the transcript.
 This holds for every kind of constitution, seats, standing runs and open asks included.
 The entry is `turn: force` from `shuttle`, in the same conversation whatever its size, because someone may be waiting there.
 Its id is `unanswered-<session>-<when it was sent>`, so one message is put again once.

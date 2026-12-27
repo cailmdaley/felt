@@ -189,6 +189,29 @@ func registerMailboxWith(env *sysenv.Env, name, id, host, cwd string, pid int, a
 	return publish(path, b, false)
 }
 
+// KeepPrompt keeps the words of the prompt a session was just given, in its
+// private mailbox. A harness can drop a prompt from the conversation before it
+// writes the transcript, and then nothing else holds them. A prompt that meets a
+// turn still open joins the ones before it, since none of them may have been
+// answered; one that starts a turn replaces them.
+func KeepPrompt(env *sysenv.Env, harness, id, host, text string) error {
+	path := filepath.Join(mailboxDir(env, harness, id), "prompt.txt")
+	if state, err := MailboxState(env, harness, id, host); err == nil && state == "working" {
+		if earlier, err := os.ReadFile(path); err == nil && len(earlier)+len(text) < maxKeptPrompt {
+			text = string(earlier) + "\n\n" + text
+		}
+	}
+	return mailboxWrite(path, []byte(text), false)
+}
+
+const maxKeptPrompt = 64 << 10
+
+// KeptPrompt answers what KeepPrompt kept for a session.
+func KeptPrompt(env *sysenv.Env, harness, id string) (string, error) {
+	b, err := os.ReadFile(filepath.Join(mailboxDir(env, harness, id), "prompt.txt"))
+	return string(b), err
+}
+
 func MailboxAvailable(env *sysenv.Env, harness, id, host string) bool {
 	return mailboxUnavailable(env, harness, id, host) == ""
 }

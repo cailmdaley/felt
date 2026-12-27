@@ -57,6 +57,11 @@ func (a *app) contextMailboxCmd() *cobra.Command {
 	put.Flags().StringVar(&threadSignal, "thread-signal", "", "Thread lifecycle signal JSON for delivery-time validation")
 	put.Flags().StringVar(&retainedAt, "retained-at", "", "Origin timestamp used to expire replayed thread context")
 	cmd.AddCommand(put)
+	cmd.AddCommand(&cobra.Command{Use: "prompt <harness> <session>", Short: "Print the words of a session's latest prompt", Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
+		text, err := messaging.KeptPrompt(a.env, args[0], args[1])
+		fmt.Fprint(a.env.Stdout, text)
+		return err
+	}})
 	cmd.AddCommand(&cobra.Command{Use: "get <fiber-key>", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		receiver, err := messaging.ReadFiberReceiver(a.env, args[0])
 		if err != nil {

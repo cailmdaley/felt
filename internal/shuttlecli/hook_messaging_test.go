@@ -377,3 +377,32 @@ func messageHookEnv(t *testing.T, host string) *sysenv.Env {
 	}
 	return env
 }
+
+// 27 Dec 2026: Escape 0.9 s after a prompt left no trace of it in Claude Code's
+// transcript, so the words must survive in the session's own mailbox.
+func TestPromptWordsAreKeptUntilATurnAnswersThem(t *testing.T) {
+	t.Parallel()
+	env := messageHookEnv(t, "host")
+	env.Set("SHUTTLE_BOARD", "off")
+	hook := func(name, prompt string) {
+		t.Helper()
+		b, _ := json.Marshal(eventHookInput{HookEventName: name, Harness: "claude", SessionID: "s", Prompt: prompt})
+		if err := newApp(env).runEventAndMessageHook(bytes.NewReader(b), &bytes.Buffer{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kept := func(want string) {
+		t.Helper()
+		if got, err := messaging.KeptPrompt(env, "claude", "s"); err != nil || got != want {
+			t.Fatalf("kept %q, %v; want %q", got, err, want)
+		}
+	}
+	hook("SessionStart", "")
+	hook("UserPromptSubmit", "Which kernel?")
+	kept("Which kernel?")
+	hook("UserPromptSubmit", "And which prior?")
+	kept("Which kernel?\n\nAnd which prior?")
+	hook("Stop", "")
+	hook("UserPromptSubmit", "Thanks.")
+	kept("Thanks.")
+}

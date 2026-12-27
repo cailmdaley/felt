@@ -23,7 +23,7 @@ defmodule Shuttle.DispatchIntegrationIdleWakeTest do
     poller = poller!(host, runner: TransportRunner, boot_quarantine: false)
     assert launches(id) == 1
     %{session_uuid: uuid} = Poller.live_worker(poller, id)
-    claude_session!(uuid)
+    harness = claude_session!(uuid)
     report!(events, stream, uuid, turns)
 
     kill_daemon!(poller)
@@ -31,7 +31,7 @@ defmodule Shuttle.DispatchIntegrationIdleWakeTest do
     edit.(id)
     poller = restart!(host, runner: TransportRunner)
     assert %{session_uuid: ^uuid} = Poller.live_worker(poller, id)
-    %{id: id, uuid: uuid, stream: stream, poller: poller}
+    %{id: id, uuid: uuid, stream: stream, poller: poller, harness: harness}
   end
 
   defp report!(events, stream, uuid, turns) do
@@ -248,7 +248,7 @@ defmodule Shuttle.DispatchIntegrationIdleWakeTest do
     refute_receive {:wake, _}, 100
     assert runtime(worker)[:unanswered_since] == nil
 
-    # A later message whose wake meets silence too. While that wake is new, the
+    # A later message, one the transcript never got, whose wake meets silence too. While that wake is new, the
     # card says nothing.
     report!(events, worker.stream, worker.uuid, [
       {"stop", 40 * minute, %{}},
@@ -256,8 +256,10 @@ defmodule Shuttle.DispatchIntegrationIdleWakeTest do
       {"user_prompt_submit", 10 * minute, %{machine: true}}
     ])
 
+    harness_hook!(worker.harness, worker.uuid, "UserPromptSubmit", %{prompt: "Which kernel?"})
     poll!(worker.poller)
-    assert_receive {:wake, _}
+    assert_receive {:wake, text}, 35_000
+    assert text =~ "It read:\n\nWhich kernel?"
     assert runtime(worker)[:unanswered_since] == nil
 
     %{asked: asked} = Shuttle.EventStream.session_activity(worker.stream)[worker.uuid]
