@@ -57,6 +57,13 @@ func (a *app) handleHook(input eventHookInput, emit func(string) error) error {
 		return nil
 	}
 	a.reportProgramStatus(input)
+	// Escape kills this hook with the turn, so the words are kept before the
+	// event that says they were sent, and before anything slower.
+	if input.HookEventName == "UserPromptSubmit" && input.Prompt != "" && input.SessionID != "" && input.AgentID == "" {
+		if host, err := a.resolveOwnHost(""); err == nil {
+			_ = messaging.KeepPrompt(a.env, harness, input.SessionID, host, input.Prompt)
+		}
+	}
 	a.recordEvent(input)
 	if input.SessionID == "" {
 		return nil
@@ -114,9 +121,6 @@ func (a *app) handleHook(input eventHookInput, emit func(string) error) error {
 			return writeContext(standaloneContext)
 		}
 		return nil
-	}
-	if input.HookEventName == "UserPromptSubmit" && input.Prompt != "" {
-		_ = messaging.KeepPrompt(a.env, harness, input.SessionID, host, input.Prompt)
 	}
 	if harness != "pi" {
 		input.Harness = harness
