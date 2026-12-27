@@ -321,6 +321,35 @@ defmodule Shuttle.InboxLaunchTest do
     refute hook!(uuid) =~ "first message"
   end
 
+  defmodule HeldRunner do
+    alias Shuttle.Test.DispatchIntegrationCase.IntegrationRunner
+
+    # The consumer's answer while the worker's terminal holds unsent text.
+    def cmd(command, args, opts) do
+      if command == "shuttle" and Enum.take(args, 2) == ["inbox", "consume"],
+        do: {~s({"action":"wait","held":"composer","detail":"it holds unsent text"}), 0},
+        else: IntegrationRunner.cmd(command, args, opts)
+    end
+  end
+
+  test "a message kept waiting by the human's unsent text is told to them once", %{host: host} do
+    id = armed(host, "tests/kept-waiting")
+    events = serve_api!(host)
+    poller = poller!(host)
+    assert {:ok, _} = Poller.dispatch_fiber(poller, id, force: true)
+    Shuttle.Test.Env.put_app_env(:felt_runner, HeldRunner)
+    entry = entry(host, id)
+    posts = fn -> Enum.filter(board_rows(events), &(&1["kind"] == "post")) end
+
+    assert {:ok, %{"held" => "composer"}} = Delivery.flush_context(entry)
+    assert posts.() == []
+
+    Shuttle.Test.Env.put_app_env(:composer_held_told_ms, 0)
+    for _ <- 1..2, do: Delivery.flush_context(entry)
+    assert [%{"text" => text, "to" => %{"label" => "human"}}] = posts.()
+    assert text =~ "it holds unsent text"
+  end
+
   test "/deliver answers what a waking message to a dormant fiber did", %{host: host} do
     dormant = armed(host, "tests/inbox-route")
     closed = oneshot(host, "tests/inbox-route-closed", "closed")
