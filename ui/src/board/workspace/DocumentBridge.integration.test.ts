@@ -279,6 +279,9 @@ describe('minified production document keyboard bridge', () => {
     }
     expect(app).toHaveBeenCalledTimes(keys.length)
     expect(messages).toHaveBeenCalledTimes(keys.length)
+    press(frame, 'ß', { code: 'KeyS', metaKey: true, altKey: true })
+    expect(messages).toHaveBeenLastCalledWith(expect.objectContaining({ payload: expect.objectContaining({ code: 'KeyS' }) }), '*')
+    messages.mockClear(); keys.length = 0; app.mockClear()
     press(frame, '?', { repeat: true })
     press(frame, 'Escape', { repeat: true })
     press(frame, 'Delete')

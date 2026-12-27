@@ -15,6 +15,10 @@ export const DOCUMENT_KEY_INTENTS: readonly KeyIntent[] = [
  * conversation, as `c` does on the thread's row.
  */
 export const FOCUSED_DOCUMENT_KEY_INTENTS: readonly KeyIntent[] = ['conversation']
+/** ⌥⌘S by its physical key: on macOS Option changes the character it types. */
+export function restChord(event: KeyboardEvent): boolean {
+  return event.code === 'KeyS' && event.metaKey && event.altKey && !event.ctrlKey && !event.shiftKey
+}
 export interface KeyBinding {
   keys: readonly string[]
   intent: KeyIntent

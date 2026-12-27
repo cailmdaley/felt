@@ -1,6 +1,6 @@
 import { isPageHref } from './documents.js'
 import { keepQueriesUncached } from '../../runtime/uncachedQueries.js'
-import { DOCUMENT_KEY_INTENTS, FOCUSED_DOCUMENT_KEY_INTENTS, keyIntent, shouldForwardDocumentKey, surfaceBindings, type KeyIntent } from '../keymap.js'
+import { DOCUMENT_KEY_INTENTS, FOCUSED_DOCUMENT_KEY_INTENTS, keyIntent, restChord, shouldForwardDocumentKey, surfaceBindings, type KeyIntent } from '../keymap.js'
 import { referenceRuntime, type ReferenceTarget, type ReferencePlayback } from './ChannelReferences.js'
 import referenceStyles from './references.css?inline'
 import { installPageSwipe, SWIPE } from './PhoneGestures.js'
@@ -13,22 +13,24 @@ export const DOCUMENT_SANDBOX = 'allow-scripts allow-popups allow-popups-to-esca
 const PROTOCOL = 'shuttle-document'
 const VERSION = 1
 type ScrollPosition = { x: number; y: number }
-export type DocumentKey = { key: string; altKey?: boolean; ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean; repeat?: boolean }
+export type DocumentKey = { key: string; code?: string; altKey?: boolean; ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean; repeat?: boolean }
 
 /**
  * Replays a key a document passed up through the board's own handlers, from
  * `target`, when it is one documents may pass; `frame`, the document's, must
- * hold the human's focus for the intents only a focused document may pass.
+ * hold the human's focus for the intents only a focused document may pass. ⌥⌘S
+ * is one of those: it opens the page's rest dates, which the human answers.
  */
 export function forwardDocumentKey(target: EventTarget, data: DocumentKey, frame?: Element | null): void {
   const forwarded = new KeyboardEvent('keydown', {
-    key: data.key, altKey: data.altKey === true, ctrlKey: data.ctrlKey === true,
+    key: data.key, code: data.code ?? '', altKey: data.altKey === true, ctrlKey: data.ctrlKey === true,
     metaKey: data.metaKey === true, shiftKey: data.shiftKey === true, repeat: data.repeat === true,
     bubbles: true, cancelable: true,
   })
   const intent = keyIntent(forwarded, 'reader')
   const focused = !!frame && document.hasFocus() && document.activeElement === frame
-  if (intent && (DOCUMENT_KEY_INTENTS.includes(intent) || (focused && FOCUSED_DOCUMENT_KEY_INTENTS.includes(intent)))) target.dispatchEvent(forwarded)
+  if (focused && restChord(forwarded)) target.dispatchEvent(forwarded)
+  else if (intent && (DOCUMENT_KEY_INTENTS.includes(intent) || (focused && FOCUSED_DOCUMENT_KEY_INTENTS.includes(intent)))) target.dispatchEvent(forwarded)
 }
 export type DocumentMessage = { protocol: typeof PROTOCOL; version: typeof VERSION; type: string; payload: Record<string, unknown> }
 export function envelope(type: string, payload: Record<string, unknown> = {}): DocumentMessage {
@@ -38,7 +40,7 @@ const REFERENCE_LIMIT = 500
 const ANCHOR_LIMIT = 3000
 const REFERENCE_LENGTH = 256
 const REFERENCE_RATE = 4
-const KEY_FIELDS = ['key', 'altKey', 'ctrlKey', 'metaKey', 'shiftKey', 'repeat']
+const KEY_FLAGS = ['altKey', 'ctrlKey', 'metaKey', 'shiftKey', 'repeat']
 const SCROLL_INTENTS = ['scrollDown', 'scrollUp', 'halfDown', 'halfUp', 'pageDown', 'pageUp']
 function fields(value: unknown, allowed: readonly string[]): value is Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
@@ -61,8 +63,8 @@ export function documentMessage(data: unknown): data is DocumentMessage {
     case 'active': return fields(p, ['active']) && typeof p.active === 'boolean'
     case 'sideways': return fields(p, ['take']) && typeof p.take === 'boolean'
     case 'wheel': return fields(p, ['dx', 'dy']) && travel(p.dx) && travel(p.dy)
-    case 'key': return fields(p, KEY_FIELDS) && shortString(p.key, 64) && p.key.length > 0
-      && KEY_FIELDS.slice(1).every(key => p[key] === undefined || typeof p[key] === 'boolean')
+    case 'key': return fields(p, ['key', 'code', ...KEY_FLAGS]) && shortString(p.key, 64) && p.key.length > 0 && (p.code === undefined || shortString(p.code, 64))
+      && KEY_FLAGS.every(key => p[key] === undefined || typeof p[key] === 'boolean')
     case 'scroll':
       if (fields(p, ['intent', 'instant']) && typeof p.intent === 'string') return SCROLL_INTENTS.includes(p.intent) && (p.instant === undefined || typeof p.instant === 'boolean')
       return fields(p, ['x', 'y']) && coordinate(p.x) && coordinate(p.y)
@@ -210,7 +212,7 @@ function installEmbeddedPdfEmbeds(send: (type: string, payload?: Record<string, 
   }, { once: true })
 }
 
-function documentRuntime(intent: typeof keyIntent, forward: typeof shouldForwardDocumentKey, bindings: typeof surfaceBindings, allowed: readonly KeyIntent[], limits: { count: number; length: number; interval: number }, references: typeof referenceRuntime, css: string, protocol: string, version: number, swipe: typeof installPageSwipe, swipeLimits: typeof SWIPE, mentions: typeof mentionRuntime, mentionCss: string, reportMentions: typeof reportMentionRuntime, embeddedPdfs: typeof installEmbeddedPdfEmbeds, boardOrigin: string, parseBoardRoute: typeof parseRoute, anchors: typeof readingAnchors, anchorLimit: number, uncached: typeof keepQueriesUncached, isPage: typeof isPageHref): void {
+function documentRuntime(intent: typeof keyIntent, forward: typeof shouldForwardDocumentKey, bindings: typeof surfaceBindings, allowed: readonly KeyIntent[], limits: { count: number; length: number; interval: number }, references: typeof referenceRuntime, css: string, protocol: string, version: number, swipe: typeof installPageSwipe, swipeLimits: typeof SWIPE, mentions: typeof mentionRuntime, mentionCss: string, reportMentions: typeof reportMentionRuntime, embeddedPdfs: typeof installEmbeddedPdfEmbeds, boardOrigin: string, parseBoardRoute: typeof parseRoute, anchors: typeof readingAnchors, anchorLimit: number, uncached: typeof keepQueriesUncached, isPage: typeof isPageHref, isRest: typeof restChord): void {
   uncached()
   // Storage belongs to this document's lifetime, never the board's origin.
   // Decks and plotting libraries can keep preferences without escaping isolation.
@@ -468,7 +470,7 @@ function documentRuntime(intent: typeof keyIntent, forward: typeof shouldForward
       links.scan()
       const sendKey = (event: KeyboardEvent): void => {
         event.preventDefault()
-        send('key', { key: event.key, altKey: event.altKey, ctrlKey: event.ctrlKey, metaKey: event.metaKey,
+        send('key', { key: event.key, code: event.code, altKey: event.altKey, ctrlKey: event.ctrlKey, metaKey: event.metaKey,
           shiftKey: event.shiftKey, repeat: event.repeat })
       }
       window.addEventListener('keydown', event => {
@@ -494,7 +496,7 @@ function documentRuntime(intent: typeof keyIntent, forward: typeof shouldForward
       window.addEventListener('keydown', event => {
         if (!event.isTrusted || !forward(event)) return
         const action = intent(event, 'reader', bindings, target => !forward({ target, defaultPrevented: false } as KeyboardEvent))
-        if (!action || !allowed.includes(action)) return
+        if (!isRest(event) && (!action || !allowed.includes(action))) return
         sendKey(event)
       })
     }, 0)
@@ -503,7 +505,7 @@ function documentRuntime(intent: typeof keyIntent, forward: typeof shouldForward
 
 /** Inject after the doctype/base so standalone fragments keep standards mode. */
 export function withWorkspaceKeyBridge(html: string): string {
-  const bridge = `<script data-shuttle-workspace-bridge>(${documentRuntime.toString()})(${keyIntent.toString()},${shouldForwardDocumentKey.toString()},${JSON.stringify(surfaceBindings)},${JSON.stringify([...DOCUMENT_KEY_INTENTS, ...FOCUSED_DOCUMENT_KEY_INTENTS])},${JSON.stringify({ count: REFERENCE_LIMIT, length: REFERENCE_LENGTH, interval: Math.ceil(1000 / REFERENCE_RATE) + 10 })},${referenceRuntime.toString()},${JSON.stringify(referenceStyles)},${JSON.stringify(PROTOCOL)},${VERSION},${installPageSwipe.toString()},${JSON.stringify(SWIPE)},${mentionRuntime.toString()},${JSON.stringify(mentionStyles)},${reportMentionRuntime.toString()},${installEmbeddedPdfEmbeds.toString()},${JSON.stringify(window.location.origin)},${parseRoute.toString()},${readingAnchors.toString()},${ANCHOR_LIMIT},${keepQueriesUncached.toString()},${isPageHref.toString()});</script>`
+  const bridge = `<script data-shuttle-workspace-bridge>(${documentRuntime.toString()})(${keyIntent.toString()},${shouldForwardDocumentKey.toString()},${JSON.stringify(surfaceBindings)},${JSON.stringify([...DOCUMENT_KEY_INTENTS, ...FOCUSED_DOCUMENT_KEY_INTENTS])},${JSON.stringify({ count: REFERENCE_LIMIT, length: REFERENCE_LENGTH, interval: Math.ceil(1000 / REFERENCE_RATE) + 10 })},${referenceRuntime.toString()},${JSON.stringify(referenceStyles)},${JSON.stringify(PROTOCOL)},${VERSION},${installPageSwipe.toString()},${JSON.stringify(SWIPE)},${mentionRuntime.toString()},${JSON.stringify(mentionStyles)},${reportMentionRuntime.toString()},${installEmbeddedPdfEmbeds.toString()},${JSON.stringify(window.location.origin)},${parseRoute.toString()},${readingAnchors.toString()},${ANCHOR_LIMIT},${keepQueriesUncached.toString()},${isPageHref.toString()},${restChord.toString()});</script>`
   let insertion = 0
   const doctype = /<!doctype\b[^>]*>/i.exec(html)
   if (doctype) insertion = doctype.index + doctype[0].length

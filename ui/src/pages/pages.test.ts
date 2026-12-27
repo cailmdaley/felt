@@ -1381,13 +1381,19 @@ describe('the thread page', () => {
       expect(sent()).toStrictEqual([['/api/v1/lifecycle', { action: 'rest', fiber: raw('thread-review').fiber.id, origin: WORKSPACE_HOST, until: '', actor: 'board' }]])
     })
 
-    it('in a Rex pane, bare t tempers outside the message box and types inside it, its chord is Rex\'s alone, and its button names the one key', async () => {
+    it('in a Rex pane, bare t tempers outside the message box and types inside it, a chord Rex left acts anywhere, and its button names the one key', async () => {
       const { page } = await open(`?f=thread-review@${WORKSPACE_HOST}&in=rex`)
       const box = page.el.querySelector<HTMLElement>('.ws-worker-message')!
       for (const key of ['t', 's', 'a', 'x']) bare(key, box)
-      for (const code of ['KeyT', 'KeyS', 'KeyA', 'KeyX']) expect(chord(code, box).defaultPrevented).toBe(false)
       await settle()
       expect([sent(), document.querySelector('.kbn-rest-popover'), dialogIn()]).toStrictEqual([[], null, null])
+      expect(chord('KeyS', box).defaultPrevented).toBe(true)
+      await settle()
+      const rest = document.querySelector<HTMLElement>('.kbn-rest-popover')!
+      expect(rest).not.toBeNull()
+      bare('Escape', rest)
+      await settle()
+      expect([sent(), document.querySelector('.kbn-rest-popover')]).toStrictEqual([[], null])
       expect([face(page).title, face(page).getAttribute('aria-label')]).toStrictEqual(['Temper review (t)', 'Temper review (t)'])
       bare('t', page.el)
       for (let i = 0; i < 4; i++) await settle()
@@ -1795,7 +1801,7 @@ describe('the desk page', () => {
     expect(navigate).not.toHaveBeenCalled()
   })
 
-  it('lifecycle keys act on the selected row as bare letters alone, and on none when no row is selected', async () => {
+  it('lifecycle keys act on the selected row, and on none when no row is selected', async () => {
     const { page } = await openDesk('?in=rex')
     const press = (init: KeyboardEventInit): void => { document.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })) }
     press({ key: 't' })
@@ -1805,7 +1811,11 @@ describe('the desk page', () => {
     const line = page.el.querySelector<HTMLElement>('[data-card-uid="thread-review"]')!
     line.tabIndex = -1
     line.focus()
-    press({ key: '†', code: 'KeyT', metaKey: true, altKey: true })
+    press({ key: 'ß', code: 'KeyS', metaKey: true, altKey: true })
+    await settle()
+    const rest = document.querySelector<HTMLElement>('.kbn-rest-popover')!
+    expect(rest, 'a chord Rex left opens the rest dates').not.toBeNull()
+    rest.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
     await settle()
     expect(posts()).toStrictEqual([])
     press({ key: 't' })

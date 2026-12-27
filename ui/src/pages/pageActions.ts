@@ -19,7 +19,11 @@ import { actsOn } from './pageFocus.js'
 /** What a page can do to a constitution: the board's lifecycle verbs, withdrawing its question, and a fresh session. */
 export type PageAct = LifecycleVerb | 'ask-clear' | 'new_session'
 
-/** The ⌥⌘ chords, by physical key: on macOS Option changes the character a key types. They are Rex's own (`shuttle.lua`). */
+/**
+ * The ⌥⌘ chords, by physical key: on macOS Option changes the character a key
+ * types. They are Rex's own (`shuttle.lua`); a page answers the ones it hears,
+ * which Rex did not take.
+ */
 const CHORD: Partial<Record<PageAct, string>> = { temper: 'T', rest: 'S', review: 'A', discard: 'X', new_session: 'N' }
 const CHORD_ACT = new Map(Object.entries(CHORD).map(([act, letter]) => [`Key${letter}`, act as PageAct]))
 /** The bare keys a page answers to are the board's, read through its key table. */
@@ -51,7 +55,7 @@ export interface PageActionsOptions {
   say(text: string): void
   /** An act landed: read the board again. */
   changed(): void
-  /** Whether the board's bare letters are the keys for its verdicts and rest, outside a text field, in place of their ⌥⌘ chords. */
+  /** Whether the board's bare letters are the keys for its verdicts and rest, outside a text field, and what it draws for them in place of their ⌥⌘ chords. */
   bareKeys: boolean
   /** A menu or dialog of these acts has closed. */
   closed?(): void
@@ -144,11 +148,11 @@ export class PageActions {
     this.openMenu?.close()
   }
 
-  /** An ⌥⌘ chord for an act with no bare letter here, wherever the caret is: the message box keeps its keys from the page, so this hears them first. */
+  /** An ⌥⌘ chord, wherever the caret is: the message box keeps its keys from the page, so this hears them first. */
   private readonly onChord = (event: KeyboardEvent): void => {
     if (!event.metaKey || !event.altKey || event.ctrlKey || event.shiftKey || blockingDialogOpen()) return
     const act = CHORD_ACT.get(event.code), card = this.opts.target()
-    if (!act || !card || this.bare(act)) return
+    if (!act || !card) return
     event.preventDefault()
     event.stopPropagation()
     if (!event.repeat) this.run(card, act)

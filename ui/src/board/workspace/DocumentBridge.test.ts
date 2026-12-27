@@ -118,6 +118,16 @@ describe('forwardDocumentKey', () => {
     expect(document.activeElement).toBe(frame)
     expect(heard(frame)).toEqual(['c'])
     expect(heard(frame, 't'), 'verdicts never pass').toEqual([])
+    const chord = (code: string) => {
+      const heardChord = vi.fn()
+      document.addEventListener('keydown', heardChord)
+      forwardDocumentKey(document.body, { key: 'ß', code, metaKey: true, altKey: true }, frame)
+      document.removeEventListener('keydown', heardChord)
+      return heardChord.mock.calls.length
+    }
+    expect([chord('KeyS'), chord('KeyT')], 'rest asks for its date; a verdict would act').toEqual([1, 0])
+    frame.blur()
+    expect(chord('KeyS')).toBe(0)
     frame.remove()
   })
 })
