@@ -16,7 +16,8 @@ const hasArg = (command, arg) => ` ${command} `.includes(` ${arg} `)
 
 export const system = {
   processes() {
-    const output = execFileSync('ps', ['-ww', '-axo', 'pid=,ppid=,rss=,command='], { encoding: 'utf8' })
+    // A command line carries a worker's whole prompt, so a busy host's list passes Node's 1 MiB.
+    const output = execFileSync('ps', ['-ww', '-axo', 'pid=,ppid=,rss=,command='], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
     return output.split('\n').flatMap(line => {
       const match = line.match(/^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/)
       return match ? [{ pid: +match[1], ppid: +match[2], rssKiB: +match[3], command: match[4] }] : []
