@@ -15,19 +15,27 @@ defmodule Shuttle.Terminal.Composer do
   # Rex's capture holds the scrollback too; the box is at the bottom.
   @tail_lines 200
 
-  @doc "The box between the screen's last two horizontal rules, its first line opening with `prompt`."
+  @doc """
+  The box between the screen's last horizontal rule and the one of the same
+  width above it, its first line opening with `prompt`. A rule of another width
+  is text someone pasted into the box.
+  """
   @spec ruled(String.t(), String.t()) :: t()
   def ruled(screen, prompt) do
     lines = lines(screen)
-    rules = for {{text, _}, at} <- Enum.with_index(lines), text =~ ~r/^─{3,}/u, do: at
 
-    case Enum.take(rules, -2) do
-      [top, bottom] when bottom > top + 1 ->
-        [first | rest] = Enum.slice(lines, (top + 1)..(bottom - 1))
-        read(first, prompt, &blank?([&1 | Enum.map(rest, fn {_, typed} -> typed end)]))
+    rules =
+      for {{text, _}, at} <- Enum.with_index(lines),
+          text =~ ~r/^─{3,}/u,
+          do: {String.length(text), at}
 
-      _ ->
-        :unreadable
+    with {width, bottom} <- List.last(rules),
+         {_, top} when bottom > top + 1 <-
+           rules |> Enum.drop(-1) |> Enum.reverse() |> List.keyfind(width, 0) do
+      [first | rest] = Enum.slice(lines, (top + 1)..(bottom - 1))
+      read(first, prompt, &blank?([&1 | Enum.map(rest, fn {_, typed} -> typed end)]))
+    else
+      _ -> :unreadable
     end
   end
 

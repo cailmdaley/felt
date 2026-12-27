@@ -350,6 +350,21 @@ defmodule Shuttle.InboxLaunchTest do
     assert text =~ "it holds unsent text"
   end
 
+  test "a pulse kept out by the human's unsent text waits in the inbox, once a day", %{host: host} do
+    id = armed(host, "tests/held-pulse")
+    poller = poller!(host)
+    assert {:ok, _} = Poller.dispatch_fiber(poller, id, force: true)
+    entry = entry(host, id)
+    refused = &{:ok, 422, %{"status" => "rejected", "detail" => &1}}
+
+    Delivery.pulse_beside_composer(refused.("session has ended"), entry, "tick")
+    assert pending(entry) == %{}
+
+    typed = refused.(Shuttle.Terminal.composer_refusal(:typed))
+    for _ <- 1..2, do: Delivery.pulse_beside_composer(typed, entry, "tick")
+    assert [%{"turn" => "ask"}] = Map.values(pending(entry))
+  end
+
   test "/deliver answers what a waking message to a dormant fiber did", %{host: host} do
     dormant = armed(host, "tests/inbox-route")
     closed = oneshot(host, "tests/inbox-route-closed", "closed")

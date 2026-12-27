@@ -36,6 +36,11 @@ defmodule Shuttle.Terminal.ComposerTest do
     assert read("codex", "") == :unreadable
   end
 
+  test "a rule the human pasted is text in the box, not its border" do
+    rule = String.duplicate("─", 40)
+    assert read("pi", "#{rule}\nhello\n─────\n\n#{rule}\n") == :typed
+  end
+
   test "shell mode is the human's" do
     rule = String.duplicate("─", 40)
     for h <- ~w(antigravity claude), do: assert(read(h, "#{rule}\n!\n#{rule}\n") == :typed)

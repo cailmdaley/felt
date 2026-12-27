@@ -199,11 +199,15 @@ defmodule Shuttle.Poller.Pulse do
                       payload["text"],
                       payload["message_id"],
                       "shuttle",
-                      fn _entry ->
-                        case Shuttle.Env.app(:pulse_sender) do
-                          sender when is_function(sender, 1) -> sender.(payload)
-                          _ -> Shuttle.Messaging.send_recorded(payload)
-                        end
+                      fn entry ->
+                        result =
+                          case Shuttle.Env.app(:pulse_sender) do
+                            sender when is_function(sender, 1) -> sender.(payload)
+                            _ -> Shuttle.Messaging.send_recorded(payload)
+                          end
+
+                        Shuttle.Delivery.pulse_beside_composer(result, entry, payload["text"])
+                        result
                       end,
                       source: "pulse",
                       entry: %{

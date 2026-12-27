@@ -713,11 +713,10 @@ defmodule Shuttle.Voice.TranscriptRelay.Worker do
               )
 
             :waiting ->
-              Map.put(
-                last,
-                "detail",
-                held(result) || "#{batch["origin"]} can't be reached; trying again."
-              )
+              Map.put(last, "detail", "#{batch["origin"]} can't be reached; trying again.")
+
+            :held ->
+              Map.put(last, "detail", held(result))
 
             :failed ->
               Map.put(last, "detail", inspect(result))
@@ -766,7 +765,7 @@ defmodule Shuttle.Voice.TranscriptRelay.Worker do
   defp held(_), do: nil
 
   defp delivery_outcome({status, body} = result) when status in 200..299 do
-    if held(result), do: :waiting, else: delivered(body)
+    if held(result), do: :held, else: delivered(body)
   end
 
   defp delivery_outcome(_), do: :failed

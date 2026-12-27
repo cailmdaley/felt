@@ -672,7 +672,7 @@ defmodule Shuttle.Messaging do
           false
 
         {"queued", transport} ->
-          transport in ["claude-native", "pi-native"] or
+          transport in ["claude-native", "pi-native", "codex-hook", "antigravity-hook"] or
             (transport == "claude-hook" and request.raw["context_if_busy"] == true)
 
         {"submitted", transport} ->

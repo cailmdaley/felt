@@ -97,12 +97,24 @@ defmodule Shuttle.DispatchIntegrationInboxHumanTest do
              post_api("/api/v1/deliver", line(id, "h-beside", "Do not merge it."))
 
     assert why =~ "text the human has typed and not sent"
+    # One that may start no session is refused instead, and stays with the human.
+    review = %{
+      "fiber_id" => id,
+      "user_message" => "A review.",
+      "message_id" => "h-review",
+      "resume_mode" => "previous",
+      "existing_only" => true
+    }
+
+    assert {422, %{"reason" => "composer_held"}} = post_api("/api/v1/dispatch", review)
+
     assert TransportRunner.pastes() == []
     assert launches(id) == 1
 
     # It waits there, asking for a turn of its own.
     assert {waiting, 0} = shuttle(["inbox", "ls", id])
     assert waiting =~ ~r/beside-h-beside .*force.*Do not merge it\./
+    refute waiting =~ "A review."
   end
 
   test "a >12 KB human launch message delivers end-to-end on dormant launch and when a worker is already running",

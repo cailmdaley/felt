@@ -70,7 +70,7 @@ defmodule ShuttleWeb.MessagingControllerTest do
             "preflight" -> {"rejected", "preflight_failed", 1}
             "conflict" -> {"rejected", "message_id_conflict", 1}
             "unproduced" -> {"unknown", "internal", 1}
-            "queued-hook" -> {"queued", nil, 0}
+            id when id in ["queued-hook", "beside-composer"] -> {"queued", nil, 0}
             id when id in ["queued", "context_added", "submitted"] -> {id, nil, 0}
             _ -> {"accepted", nil, 0}
           end
@@ -79,6 +79,7 @@ defmodule ShuttleWeb.MessagingControllerTest do
           case {request["message_id"], status} do
             {"pi-queued", "queued"} -> "pi-native"
             {"queued-hook", "queued"} -> "claude-hook"
+            {"beside-composer", "queued"} -> "antigravity-hook"
             {_, "queued"} -> "claude-native"
             {_, "submitted"} -> "codex-terminal"
             _ -> "codex"
@@ -359,6 +360,16 @@ defmodule ShuttleWeb.MessagingControllerTest do
         refute_receive {:cleared_ask, _, _}
       end
     end
+  end
+
+  test "a wake kept out of a terminal by unsent text is queued, not malformed", %{host: host} do
+    assert {:ok, 200, %{"status" => "queued", "transport" => "antigravity-hook"}} =
+             Shuttle.Messaging.send_message(%{
+               "address" => "shuttle://#{host}/antigravity/session",
+               "text" => "Check progress",
+               "message_id" => "beside-composer",
+               "wake" => true
+             })
   end
 
   test "Pi queue admission is a successful wake receipt", %{host: host} do

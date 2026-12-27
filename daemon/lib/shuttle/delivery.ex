@@ -92,7 +92,10 @@ defmodule Shuttle.Delivery do
 
       case result do
         {:error, {:paste_failed, {:composer, held}}} ->
-          beside_composer(entry, text, from, held, opts)
+          # A line that may start no session is the human's to send again.
+          if opts[:existing_only],
+            do: {:error, {:composer_held, Shuttle.Terminal.composer_refusal(held)}},
+            else: beside_composer(entry, text, from, held, opts)
 
         result ->
           result
@@ -129,6 +132,19 @@ defmodule Shuttle.Delivery do
         error
     end
   end
+
+  @doc """
+  A pulse the terminal's input box kept out, as `result` says, waits in the
+  fiber's inbox instead, at most one a day.
+  """
+  def pulse_beside_composer({:ok, _, %{"status" => "rejected", "detail" => detail}}, entry, text) do
+    if detail in Enum.map([:typed, :unreadable], &Shuttle.Terminal.composer_refusal/1) do
+      id = "pulse-beside-#{context_key(entry)}-#{Date.utc_today()}"
+      context(entry, text, id, turn: "ask", derived: true)
+    end
+  end
+
+  def pulse_beside_composer(_result, _entry, _text), do: nil
 
   @doc "What a message kept out of a worker's terminal for `refusal` waits for."
   def composer_wait(refusal),
@@ -731,9 +747,9 @@ defmodule Shuttle.Delivery do
         :miss -> {now, false}
       end
 
-    tell? = not told? and now - since >= Shuttle.Env.app(:composer_held_told_ms, @held_told_ms)
-    if tell?, do: tell_held(entry, answer["detail"])
-    Shuttle.RuntimeCache.put(key, {since, told? or tell?}, 10 * 60 * 1_000)
+    due? = now - since >= Shuttle.Env.app(:composer_held_told_ms, @held_told_ms)
+    told? = told? or (due? and tell_held(entry, answer["detail"]))
+    Shuttle.RuntimeCache.put(key, {since, told?}, 10 * 60 * 1_000)
   end
 
   defp note_held(entry, {:ok, _}),
@@ -746,11 +762,19 @@ defmodule Shuttle.Delivery do
       "A message for this worker has waited an hour because #{detail}. " <>
         "Send or clear what is in its terminal and the message goes in."
 
-    args = ["post", text, "--fiber", entry.fiber["uid"], "--to", "human"]
+    fiber = entry.fiber["uid"] || entry.fiber["id"]
 
-    with {:error, reason} <- Shuttle.CLI.run_in_store(entry.felt_store, args) do
-      require Logger
-      Logger.warning("Posting the held message of #{context_key(entry)}: #{inspect(reason)}")
+    case Shuttle.CLI.run_in_store(
+           entry.felt_store,
+           ["post", text, "--fiber", fiber, "--to", "human"]
+         ) do
+      {:ok, _} ->
+        true
+
+      failure ->
+        require Logger
+        Logger.warning("Posting the held message of #{context_key(entry)}: #{inspect(failure)}")
+        false
     end
   end
 

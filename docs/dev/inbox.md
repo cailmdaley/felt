@@ -178,11 +178,12 @@ An agent's message, a check-in or a notice stays pending in the fiber's inbox, a
 Its receipt is `queued` and says why; the consumer's answer carries `held: composer` and the reason in `detail`.
 The hook also offers an `ask` entry to the turn the human starts by sending their text.
 After an hour of waiting the daemon posts to the human, once, that a message waits on what is in that terminal.
-A message to a session address has no inbox to wait in, so it is queued as context for the session's next turn; a pulse is refused, and its next tick tries again.
+A message to a session address has no inbox to wait in, so it is queued as context for the session's next turn; a pulse waits in the fiber's inbox, at most one a day.
 A costly session whose human has text typed in it is woken, never replaced by a fresh one.
 
 A line the human sends from the board or by voice obeys the same rule: it does not submit the other text they are typing.
 It goes to the fiber's inbox under `beside-<message id>` with `turn: force`, which reaches Claude and Pi at once through their own sockets; on Antigravity and Codex it goes in when the box is empty, and the answer is 202 with `held: true` and the reason.
+A line sent with `existing_only`, which may start no session, is refused instead (422 `composer_held`) and stays with the human.
 The line's own record is settled delivered, since the inbox now answers for it.
 
 ### Lines an ended worker never read

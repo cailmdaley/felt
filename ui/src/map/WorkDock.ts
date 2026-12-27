@@ -6,6 +6,7 @@
 
 import { postDaemonJson } from '../board/daemonApi.js'
 import { repeatNotice } from '../board/humanMessageId.js'
+import { showToast } from '../board/utils.js'
 import { MessageBox } from './messageBox.js'
 import { hostOf, threadKey } from './selection.js'
 import type { PlacedCity } from './types.js'
@@ -134,7 +135,7 @@ export class WorkDock {
 
   private async send(city: PlacedCity, text: string, messageId: string): Promise<string | void> {
     const host = hostOf(city)
-    const answer = await postDaemonJson<{ duplicate?: boolean; disposition?: string } | undefined>(
+    const answer = await postDaemonJson<{ duplicate?: boolean; disposition?: string; held?: boolean; message?: string } | undefined>(
       this.hooks.base,
       '/api/v1/dispatch',
       {
@@ -150,6 +151,7 @@ export class WorkDock {
     )
     const doubt = repeatNotice(answer)
     if (doubt) return doubt
+    if (answer?.held && answer.message) showToast(answer.message, 'warning', 8000)
     this.sentTo = threadKey(city)
     this.hooks.answered(city)
   }

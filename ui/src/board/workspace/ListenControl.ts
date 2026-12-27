@@ -115,6 +115,8 @@ export class ListenControl {
     return this.localError
       ?? (state?.state === 'failed' ? state.error ?? 'Listening failed' : null)
       ?? (state?.enabled && state.last?.status === 'waiting' ? state.last.detail ?? 'Waiting for the other host' : null)
+      // Shuttle has the words and says nothing when they go in, so the note is for the moment they were spoken.
+      ?? (state?.enabled && state.last?.status === 'held' && Date.now() - Date.parse(state.last.at) < 120_000 ? state.last.detail ?? null : null)
       ?? (state?.enabled && state.last?.status === 'failed' ? `Delivery failed${state.last.detail ? `: ${state.last.detail}` : ''}` : null)
       ?? phone?.error
       ?? (phone?.needsRestore ? phone.warning ?? 'Phone microphone interrupted' : null)
