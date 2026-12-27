@@ -206,10 +206,10 @@ export interface ShuttleSentFile {
   caption?: string
 }
 
-/** What narrows `GET /find`: `tag`, `status` and `no_body` fibers, `scope` and `limit` both halves, the rest sessions. */
+/** What narrows `GET /find`: `tag`, `status` and `no_body` fibers, `person` and `channel` posts, `scope` and `limit` all slices, the rest sessions/posts. */
 export interface ShuttleFindOptions {
-  scope?: 'all' | 'fibers' | 'transcripts'
-  /** Hits per half, 1 to 100; 15 by default. */
+  scope?: 'all' | 'fibers' | 'transcripts' | 'posts'
+  /** Hits per slice, 1 to 100; 15 by default. */
   limit?: number
   since?: string
   host?: string[]
@@ -217,6 +217,8 @@ export interface ShuttleFindOptions {
   project?: string
   harness?: string
   backend?: string
+  person?: string
+  channel?: string
   tag?: string[]
   status?: 'open' | 'active' | 'closed' | 'all'
   no_body?: boolean
@@ -252,6 +254,29 @@ export interface ShuttleFindTranscriptHit {
   snippet: string
 }
 
+/** One file attached to a board post hit (`FindPostFile`). */
+export interface ShuttleFindPostFile {
+  path: string
+  name: string
+  caption?: string
+}
+
+/** One board post `GET /find` matched (`FindPostHit`). */
+export interface ShuttleFindPostHit {
+  id: string
+  kind: string
+  time: string
+  sender: string
+  to?: string
+  person?: string
+  channel: string
+  fiber?: string
+  uid?: string
+  origin?: string
+  text: string
+  files: ShuttleFindPostFile[]
+}
+
 /** The answer of `GET /find` (`FindResponse`). */
 export interface ShuttleFindResponse {
   query: string
@@ -259,6 +284,8 @@ export interface ShuttleFindResponse {
   fibers: ShuttleFindFiberHit[]
   fibers_total: number
   transcripts: ShuttleFindTranscriptHit[]
+  posts: ShuttleFindPostHit[]
+  posts_total: number
   scope?: Record<string, unknown>
   errors: string[]
 }

@@ -1887,8 +1887,8 @@
     },
     "/find": {
       "get": {
-        "summary": "Search fibers and session transcripts together.",
-        "description": "The HTTP counterpart of `shuttle find`: searches fibers (bodies included, across configured stores) and session transcripts (across the host's configured search backend, local or fleet-wide). Returns compact fiber hits (id, origin, name, outcome, match_line) and transcript hits (host, session, address, harness, timestamp, fibers, line, matches, snippet). A partial failure in one half is reported in errors while the other half still returns.",
+        "summary": "Search fibers, board posts, and session transcripts together.",
+        "description": "The HTTP counterpart of `shuttle find`: searches fibers (bodies included, across configured stores), board posts (both directions, other people's fleets included, answered or not), and session transcripts (across the host's configured search backend, local or fleet-wide). Returns compact fiber hits, board post hits, and transcript hits. With scope=posts, q may be omitted when filtering by person, channel, since, or fiber.",
         "tags": [
           "core"
         ],
@@ -1896,8 +1896,8 @@
           {
             "name": "q",
             "in": "query",
-            "required": true,
-            "description": "Search words (space-separated AND; uppercase OR for alternatives in transcripts).",
+            "required": false,
+            "description": "Search words (space-separated AND; uppercase OR for alternatives). Required unless scope=posts with person, channel, since, or fiber.",
             "schema": {
               "type": "string"
             }
@@ -1906,14 +1906,33 @@
             "name": "scope",
             "in": "query",
             "required": false,
-            "description": "Which half to search: all (default), fibers, or transcripts.",
+            "description": "Which slice to search: all (default), fibers, transcripts, or posts.",
             "schema": {
               "type": "string",
               "enum": [
                 "all",
                 "fibers",
-                "transcripts"
+                "transcripts",
+                "posts"
               ]
+            }
+          },
+          {
+            "name": "person",
+            "in": "query",
+            "required": false,
+            "description": "Posts only: filter board posts from or to this person (case-insensitive).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "channel",
+            "in": "query",
+            "required": false,
+            "description": "Posts only: filter board posts by channel name (case-insensitive).",
+            "schema": {
+              "type": "string"
             }
           },
           {
@@ -3915,9 +3934,82 @@
           "snippet"
         ]
       },
+      "FindPostFile": {
+        "type": "object",
+        "description": "One file attached to a board post hit from GET /find.",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "caption": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "name"
+        ]
+      },
+      "FindPostHit": {
+        "type": "object",
+        "description": "One matching board post from GET /find.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "time": {
+            "type": "string"
+          },
+          "sender": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          },
+          "person": {
+            "type": "string"
+          },
+          "channel": {
+            "type": "string"
+          },
+          "fiber": {
+            "type": "string"
+          },
+          "uid": {
+            "type": "string"
+          },
+          "origin": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FindPostFile"
+            }
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "time",
+          "sender",
+          "channel",
+          "text",
+          "files"
+        ]
+      },
       "FindResponse": {
         "type": "object",
-        "description": "Combined fiber and transcript search results from GET /find.",
+        "description": "Combined fiber, board post, and transcript search results from GET /find.",
         "properties": {
           "query": {
             "type": "string"
@@ -3940,6 +4032,15 @@
               "$ref": "#/components/schemas/FindTranscriptHit"
             }
           },
+          "posts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FindPostHit"
+            }
+          },
+          "posts_total": {
+            "type": "integer"
+          },
           "scope": {
             "type": "object",
             "additionalProperties": true
@@ -3957,6 +4058,8 @@
           "fibers",
           "fibers_total",
           "transcripts",
+          "posts",
+          "posts_total",
           "errors"
         ]
       }

@@ -14,7 +14,7 @@ defmodule ShuttleWeb.BoardController do
       rotating_file_tokens: 1
     ]
 
-  alias Shuttle.{Board, BoardFamily, CommitLedger, EventStream, PersonPosts, Poller}
+  alias Shuttle.{Board, BoardFamily, BoardSearch, CommitLedger, EventStream, PersonPosts, Poller}
   alias Shuttle.{RemoteFiberRegistry, RemoteTemporalRegistry, SessionLedger, ThreadMarks}
   alias ShuttleWeb.TemporalComposite, as: Composite
 
@@ -200,6 +200,29 @@ defmodule ShuttleWeb.BoardController do
       json_with_validator(conn, {since_ms, records}, fn -> %{records: records} end)
     else
       {:error, {:bad_param, key}} -> bad_param(conn, key)
+    end
+  end
+
+  @doc """
+  `GET /api/v1/board/posts` — search and filter board posts across the fleet's
+  retained board window (`q`, `person`, `channel`, `since`, `fiber`, `limit`).
+  """
+  def posts(conn, params) do
+    opts = %{
+      query: Map.get(params, "q", ""),
+      person: Map.get(params, "person", ""),
+      channel: Map.get(params, "channel", ""),
+      since: Map.get(params, "since", ""),
+      fiber: Map.get(params, "fiber", ""),
+      limit: Map.get(params, "limit")
+    }
+
+    case BoardSearch.search(opts) do
+      {:ok, result} ->
+        json(conn, Map.put(result, :host, Poller.own_host_id()))
+
+      {:error, message} ->
+        conn |> put_status(400) |> json(%{error: message})
     end
   end
 end

@@ -154,12 +154,16 @@ defmodule ShuttleWeb.FindControllerTest do
              "--json",
              "--no-index",
              "--include-self",
+             "--no-posts",
              "--since=30d",
              "--limit",
              "10",
              "--",
              "covariance"
            ]
+
+    assert is_list(body["posts"])
+    assert is_integer(body["posts_total"])
   end
 
   test "searches extra top-level stores and deduplicates by path" do
@@ -235,5 +239,58 @@ defmodule ShuttleWeb.FindControllerTest do
     conn_slow = get(api_conn(), "/api/v1/find", %{"q" => "slow"})
     assert conn_slow.status == 504
     assert_contract(conn_slow, "/find")
+  end
+
+  test "scope=posts allows query-less listing by person or channel and rejects fiber/session-only filters" do
+    conn = get(api_conn(), "/api/v1/find", %{"scope" => "posts", "person" => "calum", "since" => "7d"})
+    assert conn.status == 200
+    body = assert_contract(conn, "/find")
+    assert body["query"] == ""
+    assert body["fibers"] == []
+    assert body["transcripts"] == []
+    assert is_list(body["posts"])
+    assert is_integer(body["posts_total"])
+    refute_received {:argv, _}
+
+    bad_no_filter = get(api_conn(), "/api/v1/find", %{"scope" => "posts"})
+    assert bad_no_filter.status == 400
+    assert_contract(bad_no_filter, "/find")
+
+    bad_conflict = get(api_conn(), "/api/v1/find", %{"scope" => "posts", "person" => "calum", "tag" => "decision"})
+    assert bad_conflict.status == 400
+    assert_contract(bad_conflict, "/find")
+
+    board_posts = get(api_conn(), "/api/v1/board/posts", %{"person" => "calum", "since" => "7d"})
+    assert board_posts.status == 200
+    assert is_list(Jason.decode!(board_posts.resp_body)["posts"])
+  end
+
+  test "trusted collaborator cannot read owner's board posts through /api/v1/find or /api/v1/board/posts" do
+    dir = Path.join(System.tmp_dir!(), "find_trust_#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf(dir) end)
+    people_file = Path.join(dir, "people.json")
+
+    File.write!(
+      people_file,
+      Jason.encode!(%{
+        "owner" => ["cail@example.com"],
+        "trusted" => [%{"name" => "calum", "logins" => ["calum@example.com"]}]
+      })
+    )
+
+    Shuttle.Test.Env.put_env("SHUTTLE_PEOPLE_FILE", people_file)
+
+    for path <- ["/api/v1/find?scope=posts&person=calum", "/api/v1/board/posts?person=calum"] do
+      conn =
+        Phoenix.ConnTest.build_conn(:get, path)
+        |> Plug.Conn.put_req_header("accept", "application/json")
+        |> Plug.Conn.put_req_header("tailscale-user-login", "calum@example.com")
+        |> Map.put(:remote_ip, {127, 0, 0, 1})
+        |> ShuttleWeb.Endpoint.call(ShuttleWeb.Endpoint.init([]))
+
+      assert conn.status == 403
+      assert Jason.decode!(conn.resp_body)["error"] == "owner_only"
+    end
   end
 end

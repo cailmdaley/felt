@@ -21,6 +21,8 @@ import (
 type findResult struct {
 	Query       string                  `json:"query"`
 	Fibers      []feltcli.FindHit       `json:"fibers"`
+	Posts       []findPostHit           `json:"posts"`
+	PostsTotal  int                     `json:"posts_total"`
 	Transcripts []transcriptSearchHit   `json:"transcripts"`
 	Scope       *transcriptsearch.Scope `json:"scope,omitempty"`
 	Index       *transcriptindex.Stats  `json:"index,omitempty"`
@@ -30,34 +32,31 @@ type findResult struct {
 func (a *app) findCmd() *cobra.Command {
 	var fq feltcli.FindQuery
 	var tq transcriptQuery
-	var onlyFibers, onlyTranscripts bool
+	var channelFilter string
+	var onlyFibers, onlyTranscripts, onlyPosts, noPosts bool
 	var fiberFilters, sessionFilters []string
 	cmd := &cobra.Command{
 		Use:   "find <query...>",
-		Short: "Search fibers and session transcripts together",
+		Short: "Search fibers, board posts, and session transcripts together",
 		Long: `find answers "does this exist, was this discussed, where did we put X" in one
-call. It runs felt find over the whole store, then a transcript search over
-the configured search backend (this host's Claude, Codex, Pi and
-Antigravity sessions by default, or the fleet-wide index when configured in
-~/.config/shuttle/search.json), and prints the fibers first and the sessions
-after alongside the scope covered.
+call. It runs felt find over the whole store, searches board posts (both
+directions, posts from other people's fleets included, answered or not), and
+runs a transcript search over the configured search backend (this host's
+Claude, Codex, Pi and Antigravity sessions by default, or the fleet-wide
+index when configured in ~/.config/shuttle/search.json).
 
-The fiber half takes felt find's flags and ranking. The transcript half
-searches the same words, grouped by session, leaving out the calling session.
-It covers what was said and what was done: user and assistant messages rank
-first, and tool calls (first 2 KB: commands, paths, written content) and tool
-results (first 4 KB) are searched too. Each session prints the address
-shuttle show opens it at. The transcript half is skipped for a regex (-r) or
-a query-less filter (-t, --has-field).
-The session filters are transcript search's (--fiber, --session, --host,
---since, ...); they narrow the sessions, not the fibers.
---limit caps both the enclosing store's fiber block and the session count.
-A half that fails is reported and the other still prints.
+The fiber half takes felt find's flags and ranking. The posts slice searches
+post text, sender, recipient, channel, and attached file names and captions.
+The transcript half searches the same words, grouped by session, leaving out
+the calling session.
 
---fibers searches fibers alone, as felt find does. --transcripts searches
-sessions alone (20 by default); --per-message lists individual messages.`,
+--fibers searches fibers alone, as felt find does. --posts searches board
+posts alone (and allows omitting words when filtering with --person,
+--channel, --since, or --fiber). --transcripts searches sessions alone.`,
 		Example: `  shuttle find "fish recipe"
   shuttle find covariance --since 30d
+  shuttle find --posts --person calum --since 7d
+  shuttle find --posts "christmas card"
   shuttle find "kappa map" --fiber cmbx/spt-collaborator-mocks
   shuttle find covariance --host cluster-a --project /work/sky
   shuttle find --transcripts "deploy lock" --per-message
@@ -66,6 +65,20 @@ sessions alone (20 by default); --per-message lists individual messages.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if onlyTranscripts {
 				if err := refuseFlags(cmd, "filters fibers, and --transcripts searches sessions alone", fiberFilters...); err != nil {
+					return err
+				}
+				if err := refuseFlags(cmd, "filters board posts, and --transcripts searches sessions alone", "channel"); err != nil {
+					return err
+				}
+			}
+			if onlyPosts {
+				postExcluded := make([]string, 0, len(fiberFilters))
+				for _, f := range fiberFilters {
+					if f != "person" {
+						postExcluded = append(postExcluded, f)
+					}
+				}
+				if err := refuseFlags(cmd, "filters fibers, and --posts searches board posts alone", postExcluded...); err != nil {
 					return err
 				}
 			}
@@ -78,6 +91,45 @@ sessions alone (20 by default); --per-message lists individual messages.`,
 					tq.Limit = 20
 				}
 			}
+			pq := boardPostQuery{
+				Query:   fq.Query,
+				Person:  fq.Person,
+				Channel: channelFilter,
+				Since:   tq.Since,
+				Fiber:   tq.Fiber,
+				Limit:   fq.Limit,
+			}
+			if pq.Limit <= 0 {
+				pq.Limit = 15
+			}
+			if onlyPosts {
+				if strings.TrimSpace(pq.Query) == "" && strings.TrimSpace(pq.Person) == "" && strings.TrimSpace(pq.Channel) == "" && strings.TrimSpace(pq.Since) == "" && strings.TrimSpace(pq.Fiber) == "" {
+					return fmt.Errorf("find --posts needs words or a filter (--person, --channel, --since, --fiber)")
+				}
+				if _, err := parseTranscriptSince(pq.Since, a.eventNow()); err != nil {
+					return err
+				}
+				postsRes, err := a.searchBoardPosts(pq)
+				if err != nil {
+					return err
+				}
+				if a.json {
+					return a.outputJSON(findResult{
+						Query:       fq.Query,
+						Fibers:      []feltcli.FindHit{},
+						Posts:       postsRes.Posts,
+						PostsTotal:  postsRes.PostsTotal,
+						Transcripts: []transcriptSearchHit{},
+						Errors:      []string{},
+					})
+				}
+				if len(postsRes.Posts) == 0 {
+					fmt.Fprintf(a.env.Stdout, "No board posts matching %q\n", strings.TrimSpace(fq.Query))
+					return nil
+				}
+				writePostHits(a.env.Stdout, postsRes.Posts)
+				return nil
+			}
 			if strings.TrimSpace(tq.Query) == "" && (onlyTranscripts || tq.Since != "") {
 				return fmt.Errorf("find needs words to search for; `shuttle sessions --since 4h [--host <host>]` lists recent sessions")
 			}
@@ -85,8 +137,14 @@ sessions alone (20 by default); --per-message lists individual messages.`,
 				return a.printTranscriptSearch(cmd, tq)
 			}
 			searchTranscripts := strings.TrimSpace(fq.Query) != "" && !fq.Regex && !onlyFibers
+			searchPosts := !noPosts && !onlyFibers && !fq.Regex && (strings.TrimSpace(fq.Query) != "" || strings.TrimSpace(fq.Person) != "" || strings.TrimSpace(channelFilter) != "")
 			if !searchTranscripts {
 				if err := refuseFlags(cmd, "filters sessions, and this search (--fibers, -r, or no words) covers fibers alone", sessionFilters...); err != nil {
+					return err
+				}
+			}
+			if onlyFibers {
+				if err := refuseFlags(cmd, "filters board posts, and --fibers searches fibers alone", "channel"); err != nil {
 					return err
 				}
 			}
@@ -99,29 +157,55 @@ sessions alone (20 by default); --per-message lists individual messages.`,
 
 			var transcripts transcriptSearchResult
 			var transcriptErr error
-			done := make(chan struct{})
+			doneTranscripts := make(chan struct{})
 			if searchTranscripts {
 				go func() {
-					defer close(done)
+					defer close(doneTranscripts)
 					ctx, cancel := context.WithTimeout(cmd.Context(), 2*time.Minute)
 					defer cancel()
 					transcripts, transcriptErr = a.searchTranscripts(ctx, tq)
 				}()
 			} else {
-				close(done)
+				close(doneTranscripts)
 			}
+
+			var postsRes boardPostSearchResult
+			var postsErr error
+			donePosts := make(chan struct{})
+			if searchPosts {
+				go func() {
+					defer close(donePosts)
+					postsRes, postsErr = a.searchBoardPosts(pq)
+				}()
+			} else {
+				close(donePosts)
+			}
+
 			fibers, fiberErr := feltcli.Find(a.env, a.dir, fq, a.json)
-			<-done
+			<-doneTranscripts
+			<-donePosts
 
-			if fiberErr != nil && (transcriptErr != nil || !searchTranscripts) {
-				return errors.Join(fiberErr, transcriptErr)
+			if fiberErr != nil && (transcriptErr != nil || !searchTranscripts) && (postsErr != nil || !searchPosts) {
+				return errors.Join(fiberErr, transcriptErr, postsErr)
 			}
 
-			result := findResult{Query: fq.Query, Fibers: []feltcli.FindHit{}, Transcripts: []transcriptSearchHit{}, Errors: []string{}}
+			result := findResult{
+				Query:       fq.Query,
+				Fibers:      []feltcli.FindHit{},
+				Posts:       []findPostHit{},
+				Transcripts: []transcriptSearchHit{},
+				Errors:      []string{},
+			}
 			if fiberErr != nil {
 				result.Errors = append(result.Errors, "fibers: "+fiberErr.Error())
 			} else {
 				result.Fibers = fibers.Hits()
+			}
+			if postsErr != nil {
+				result.Errors = append(result.Errors, "posts: "+postsErr.Error())
+			} else if searchPosts {
+				result.Posts = postsRes.Posts
+				result.PostsTotal = postsRes.PostsTotal
 			}
 			if transcriptErr != nil {
 				result.Errors = append(result.Errors, "transcripts: "+transcriptErr.Error())
@@ -151,10 +235,18 @@ sessions alone (20 by default); --per-message lists individual messages.`,
 			if fiberErr == nil {
 				fibers.Write(out)
 			}
+			if searchPosts && postsErr == nil && len(result.Posts) > 0 {
+				if fiberErr == nil {
+					fmt.Fprintln(out)
+				}
+				fmt.Fprintln(out, "── posts ──")
+				fmt.Fprintln(out)
+				writePostHits(out, result.Posts)
+			}
 			if !searchTranscripts || transcriptErr != nil {
 				return nil
 			}
-			if fiberErr == nil {
+			if fiberErr == nil || len(result.Posts) > 0 {
 				fmt.Fprintln(out)
 			}
 			scopeLine := transcriptsearch.FormatScopeLine(transcripts.Scope, a.eventNow())
@@ -171,11 +263,15 @@ sessions alone (20 by default); --per-message lists individual messages.`,
 	}
 	feltcli.AddFindFlags(cmd, &fq)
 	fiberFilters = flagNames(cmd, "limit")
-	cmd.Flags().Lookup("limit").Usage = "Cap on fibers printed from the enclosing store and on sessions (0 = fibers uncapped, 100 sessions)"
+	cmd.Flags().Lookup("limit").Usage = "Cap on fibers printed from the enclosing store, board posts, and sessions (0 = fibers uncapped, 15 posts, 100 sessions)"
 	addTranscriptFilterFlags(cmd, &tq, "sessions: ")
 	sessionFilters = flagNames(cmd, append(fiberFilters, "limit")...)
+	cmd.Flags().StringVar(&channelFilter, "channel", "", "posts: filter board posts by channel name")
 	cmd.Flags().BoolVar(&onlyFibers, "fibers", false, "Search fibers alone")
 	cmd.Flags().BoolVar(&onlyTranscripts, "transcripts", false, "Search session transcripts alone")
-	cmd.MarkFlagsMutuallyExclusive("fibers", "transcripts")
+	cmd.Flags().BoolVar(&onlyPosts, "posts", false, "Search board posts alone")
+	cmd.Flags().BoolVar(&noPosts, "no-posts", false, "Skip board posts (used by the daemon's /api/v1/find)")
+	_ = cmd.Flags().MarkHidden("no-posts")
+	cmd.MarkFlagsMutuallyExclusive("fibers", "transcripts", "posts")
 	return cmd
 }

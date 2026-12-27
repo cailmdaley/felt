@@ -22,12 +22,12 @@ defmodule ShuttleWeb.FindController do
 
   require Logger
 
-  alias Shuttle.{CLI, FeltStores, Poller}
+  alias Shuttle.{BoardSearch, CLI, FeltStores, Poller}
 
   @default_limit 15
   @max_limit 100
   @timeout_ms 120_000
-  @scopes ~w(all fibers transcripts)
+  @scopes ~w(all fibers transcripts posts)
   @statuses ~w(open active closed all)
   @harnesses Enum.map(Shuttle.Harness.modules(), & &1.name())
 
@@ -41,8 +41,7 @@ defmodule ShuttleWeb.FindController do
   end
 
   defp parse_params(conn, params) do
-    with {:ok, query} <- query_param(params),
-         {:ok, scope} <- scope_param(params["scope"]),
+    with {:ok, scope} <- scope_param(params["scope"]),
          {:ok, harness} <- harness_param(params["harness"]),
          {:ok, status} <- status_param(params["status"]),
          {:ok, no_body} <- bool_param(params["no_body"], "no_body"),
@@ -52,7 +51,25 @@ defmodule ShuttleWeb.FindController do
          fiber = scalar(params["fiber"]) |> String.trim(),
          project = scalar(params["project"]) |> String.trim(),
          backend = scalar(params["backend"]) |> String.trim(),
-         :ok <- validate_scope_filters(scope, tags, status, no_body, hosts, since, fiber, project, harness, backend) do
+         person = scalar(params["person"]) |> String.trim(),
+         channel = scalar(params["channel"]) |> String.trim(),
+         {:ok, query} <- query_param(params, scope, person, channel, since, fiber),
+         :ok <-
+           validate_scope_filters(
+             scope,
+             tags,
+             status,
+             no_body,
+             hosts,
+             since,
+             fiber,
+             project,
+             harness,
+             backend,
+             person,
+             channel
+           ),
+         :ok <- validate_since(scope, since) do
       {:ok,
        %{
          query: query,
@@ -66,28 +83,107 @@ defmodule ShuttleWeb.FindController do
          fiber: fiber,
          project: project,
          harness: harness,
-         backend: backend
+         backend: backend,
+         person: person,
+         channel: channel
        }}
     end
   end
 
-  defp validate_scope_filters("transcripts", tags, status, no_body, _hosts, _since, _fiber, _project, _harness, _backend) do
-    if tags != [] or status != "" or no_body do
-      {:error, "tag, status and no_body filter fibers and cannot be combined with scope=transcripts"}
+  defp validate_since(scope, since) when scope in ["all", "posts"] and since != "" do
+    case BoardSearch.parse_since(since) do
+      {:ok, _} -> :ok
+      {:error, msg} -> {:error, msg}
+    end
+  end
+
+  defp validate_since(_scope, _since), do: :ok
+
+  defp validate_scope_filters(
+         "transcripts",
+         tags,
+         status,
+         no_body,
+         _hosts,
+         _since,
+         _fiber,
+         _project,
+         _harness,
+         _backend,
+         person,
+         channel
+       ) do
+    if tags != [] or status != "" or no_body or person != "" or channel != "" do
+      {:error,
+       "tag, status, no_body, person and channel cannot be combined with scope=transcripts"}
     else
       :ok
     end
   end
 
-  defp validate_scope_filters("fibers", _tags, _status, _no_body, hosts, since, fiber, project, harness, backend) do
-    if hosts != [] or since != "" or fiber != "" or project != "" or harness != "" or backend != "" do
-      {:error, "host, since, fiber, project, harness and backend filter transcripts and cannot be combined with scope=fibers"}
+  defp validate_scope_filters(
+         "fibers",
+         _tags,
+         _status,
+         _no_body,
+         hosts,
+         since,
+         fiber,
+         project,
+         harness,
+         backend,
+         person,
+         channel
+       ) do
+    if hosts != [] or since != "" or fiber != "" or project != "" or harness != "" or
+         backend != "" or person != "" or channel != "" do
+      {:error,
+       "host, since, fiber, project, harness, backend, person and channel cannot be combined with scope=fibers"}
     else
       :ok
     end
   end
 
-  defp validate_scope_filters("all", _, _, _, _, _, _, _, _, _), do: :ok
+  defp validate_scope_filters(
+         "posts",
+         tags,
+         status,
+         no_body,
+         hosts,
+         _since,
+         _fiber,
+         project,
+         harness,
+         backend,
+         _person,
+         _channel
+       ) do
+    if tags != [] or status != "" or no_body or hosts != [] or project != "" or harness != "" or
+         backend != "" do
+      {:error,
+       "tag, status, no_body, host, project, harness and backend cannot be combined with scope=posts"}
+    else
+      :ok
+    end
+  end
+
+  defp validate_scope_filters("all", _, _, _, _, _, _, _, _, _, _, _), do: :ok
+
+  defp run(conn, %{scope: "posts"} = opts) do
+    own_host = Poller.own_host_id()
+    {posts, posts_total, errors} = search_posts(opts)
+
+    json(conn, %{
+      query: opts.query,
+      host: own_host,
+      fibers: [],
+      fibers_total: 0,
+      transcripts: [],
+      posts: posts,
+      posts_total: posts_total,
+      errors: errors
+    })
+  end
 
   defp run(conn, %{scope: "transcripts"} = opts) do
     own_host = Poller.own_host_id()
@@ -113,6 +209,8 @@ defmodule ShuttleWeb.FindController do
             fibers: [],
             fibers_total: 0,
             transcripts: hits,
+            posts: [],
+            posts_total: 0,
             errors: errors
           }
           |> maybe_put_map(:scope, doc["scope"])
@@ -135,14 +233,52 @@ defmodule ShuttleWeb.FindController do
             fibers: [],
             fibers_total: 0,
             transcripts: [],
+            posts: [],
+            posts_total: 0,
             errors: []
           })
         else
-          run(conn, %{opts | scope: "transcripts"})
+          run_without_stores(conn, opts, own_host)
         end
 
       [first | rest] ->
         run_stores(conn, opts, own_host, first, rest)
+    end
+  end
+
+  defp run_without_stores(conn, opts, own_host) do
+    {posts, posts_total, post_errors} = search_posts(opts)
+    args = ["find", "--transcripts", "--json", "--no-index", "--include-self"] ++
+      session_flags(opts) ++ ["--limit", Integer.to_string(opts.limit), "--", opts.query]
+
+    case run_cli(args) do
+      {:ok, doc} ->
+        hits =
+          doc
+          |> Map.get("hits", [])
+          |> list_of_maps()
+          |> Enum.take(opts.limit)
+          |> Enum.map(&compact_transcript(&1, own_host))
+
+        errors = string_list(doc["errors"]) ++ post_errors
+
+        json(
+          conn,
+          %{
+            query: opts.query,
+            host: own_host,
+            fibers: [],
+            fibers_total: 0,
+            transcripts: hits,
+            posts: posts,
+            posts_total: posts_total,
+            errors: errors
+          }
+          |> maybe_put_map(:scope, doc["scope"])
+        )
+
+      {:error, status, message, detail} ->
+        fail(conn, status, message, detail)
     end
   end
 
@@ -151,7 +287,7 @@ defmodule ShuttleWeb.FindController do
       if opts.scope == "fibers" do
         ["--fibers"]
       else
-        ["--no-index", "--include-self"] ++ session_flags(opts)
+        ["--no-index", "--include-self", "--no-posts"] ++ session_flags(opts)
       end
 
     primary_args =
@@ -159,6 +295,9 @@ defmodule ShuttleWeb.FindController do
         mode_flags ++
         fiber_flags(opts) ++
         ["--limit", Integer.to_string(opts.limit), "--", opts.query]
+
+    {posts, posts_total, post_errors} =
+      if opts.scope == "all", do: search_posts(opts), else: {[], 0, []}
 
     case run_cli(primary_args) do
       {:ok, doc} ->
@@ -178,7 +317,7 @@ defmodule ShuttleWeb.FindController do
           end
 
         scope_doc = if opts.scope == "fibers", do: nil, else: doc["scope"]
-        errors = string_list(doc["errors"]) ++ extra_errors
+        errors = string_list(doc["errors"]) ++ extra_errors ++ post_errors
 
         json(
           conn,
@@ -188,6 +327,8 @@ defmodule ShuttleWeb.FindController do
             fibers: fibers,
             fibers_total: length(all_fibers),
             transcripts: transcripts,
+            posts: posts,
+            posts_total: posts_total,
             errors: errors
           }
           |> maybe_put_map(:scope, scope_doc)
@@ -195,6 +336,20 @@ defmodule ShuttleWeb.FindController do
 
       {:error, status, message, detail} ->
         fail(conn, status, message, detail)
+    end
+  end
+
+  defp search_posts(opts) do
+    case BoardSearch.search(%{
+           query: opts.query,
+           person: opts.person,
+           channel: opts.channel,
+           since: opts.since,
+           fiber: opts.fiber,
+           limit: opts.limit
+         }) do
+      {:ok, %{posts: posts, posts_total: total}} -> {posts, total, []}
+      {:error, msg} -> {[], 0, ["posts: #{msg}"]}
     end
   end
 
@@ -351,10 +506,17 @@ defmodule ShuttleWeb.FindController do
 
   defp maybe_put_fibers(map, _key, _), do: map
 
-  defp query_param(params) do
+  defp query_param(params, scope, person, channel, since, fiber) do
     case params |> Map.get("q", "") |> scalar() |> String.trim() do
-      "" -> {:error, "q is required"}
-      query -> {:ok, query}
+      "" ->
+        if scope == "posts" and (person != "" or channel != "" or since != "" or fiber != "") do
+          {:ok, ""}
+        else
+          {:error, "q is required (or pass scope=posts with person, channel, since, or fiber)"}
+        end
+
+      query ->
+        {:ok, query}
     end
   end
 

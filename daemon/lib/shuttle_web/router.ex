@@ -175,6 +175,8 @@ defmodule ShuttleWeb.Router do
     post("/channels/order", ChannelsController, :order)
     get("/channels/dismissed", ChannelsController, :dismissed)
     get("/board/family", BoardController, :family)
+    # Search and filter board posts across the fleet's retained board window.
+    get("/board/posts", BoardController, :posts)
     # Each thread's launches and commits over the board's reach, fleet-wide.
     get("/board/marks", BoardController, :marks)
     # The installed board's minute-by-minute account of what it holds.

@@ -135,3 +135,48 @@ func TestFindKeepsOneHalfWhenTheOtherFails(t *testing.T) {
 		t.Fatalf("storeless find: %s", out)
 	}
 }
+
+func TestFindSearchesBoardPostsAndFileCaptions(t *testing.T) {
+	e := testEnv(t)
+	dir := t.TempDir()
+	store := filepath.Join(dir, "store")
+	if err := os.MkdirAll(filepath.Join(store, ".felt"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	events := filepath.Join(dir, "events.jsonl")
+	lines := strings.Join([]string{
+		`{"type":"board","id":"brd-01CARD","kind":"post","timestamp":1798198490531,"received_at":1798198491507,"originName":"lensing","fiber":"01CALUM","by":{"fiber":"01CALUM","id":"pando/ocarina/coordinator-lensing","label":"Calum's agent","person":"calum"},"to":{"label":"Cail"},"text":"Merry Christmas, Cail! Watercolour tapestry.","files":["/tmp/merry_christmas_cail.html"]}`,
+		`{"type":"file_sent","files":["/tmp/merry_christmas_cail.html"],"caption":"moonlit Nile postcard"}`,
+		`{"type":"board","id":"brd-01OUT","kind":"post","timestamp":1798200000000,"originName":"lensing","fiber":"01UNIONS","by":{"fiber":"01UNIONS"},"to":{"person":"calum"},"text":"PSF summary for Calum."}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(events, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e.Set("SHUTTLE_EVENTS_FILE", events)
+	e.Set("SHUTTLE_DAEMON_URL", "http://127.0.0.1:1")
+
+	out, _, err := executeIn(t, e, store, "find", "--posts", "moonlit", "postcard", "--json")
+	if err != nil {
+		t.Fatalf("find --posts by caption: %v\n%s", err, out)
+	}
+	var got struct {
+		Posts []findPostHit `json:"posts"`
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("decode: %v\n%s", err, out)
+	}
+	if len(got.Posts) != 1 || got.Posts[0].ID != "brd-01CARD" || got.Posts[0].Channel != "Calum" {
+		t.Fatalf("unexpected post hit: %+v", got.Posts)
+	}
+
+	out, _, err = executeIn(t, e, store, "find", "--posts", "--person", "calum", "--json")
+	if err != nil {
+		t.Fatalf("find --posts --person: %v\n%s", err, out)
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("decode: %v\n%s", err, out)
+	}
+	if len(got.Posts) != 2 || got.Posts[0].ID != "brd-01OUT" || got.Posts[1].ID != "brd-01CARD" {
+		t.Fatalf("expected both directions for person=calum, got: %+v", got.Posts)
+	}
+}
