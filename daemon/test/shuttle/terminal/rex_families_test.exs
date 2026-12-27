@@ -189,7 +189,7 @@ defmodule Shuttle.Terminal.RexFamiliesTest do
     assert Enum.count(FakeRex.calls(), fn {_, args, _} -> "session.new_window" in args end) == 1
     assert :present = Backend.probe(FakeRex, "a")
     assert :present = Backend.probe(FakeRex, "b")
-    assert :ok = Backend.paste(FakeRex, "a", "message")
+    assert :ok = Backend.paste(FakeRex, "a", "message", false)
     assert {:ok, names} = Backend.list(FakeRex)
     assert Enum.sort(names) == ["a", "b"]
   end
@@ -329,7 +329,7 @@ defmodule Shuttle.Terminal.RexFamiliesTest do
     refute doc["bindings"]["a"]["session_id"] == old_sid
     assert doc["bindings"]["old-worker"] == old
     assert :present = Backend.probe(FakeRex, "old-worker")
-    assert :ok = Backend.paste(FakeRex, "old-worker", "still addressed by block")
+    assert :ok = Backend.paste(FakeRex, "old-worker", "still addressed by block", false)
     FakeRex.clients([%{"client_id" => "client:app", "info" => %{"kind" => "app"}}])
     assert :ok = Backend.reveal("old-worker", nil)
     {_, _, opts} = Enum.find(FakeRex.calls(), fn {_, args, _} -> "client.perform" in args end)

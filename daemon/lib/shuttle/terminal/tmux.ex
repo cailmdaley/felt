@@ -93,16 +93,16 @@ defmodule Shuttle.Terminal.Tmux do
   A failure from the paste onward is `{:error, {:unknown, reason}}`.
   """
   @impl true
-  def paste(runner, session, text) when is_binary(text) do
+  def paste(runner, session, text, submit_at_once?) when is_binary(text) do
     with {:ok, target} <- pane_target(runner, session) do
-      paste_target(runner, target, text)
+      paste_target(runner, target, text, submit_at_once?)
     else
       :absent -> {:error, "tmux: session not found"}
       {:error, _} = error -> error
     end
   end
 
-  defp paste_target(runner, target, text) do
+  defp paste_target(runner, target, text, submit_at_once?) do
     buffer = "shuttle-paste-" <> Base.encode16(:crypto.strong_rand_bytes(12), case: :lower)
     path = Path.join(System.tmp_dir() || "/tmp", buffer)
 
@@ -113,7 +113,7 @@ defmodule Shuttle.Terminal.Tmux do
            ),
            {_, 0} <-
              runner.cmd("tmux", ["load-buffer", "-b", buffer, path], stderr_to_stdout: true) do
-        submit_buffer(runner, target, buffer)
+        submit_buffer(runner, target, buffer, submit_at_once?)
       else
         {:error, reason} ->
           {:error, "cannot write the message: #{Shuttle.FS.format_error(reason)}"}
@@ -127,25 +127,37 @@ defmodule Shuttle.Terminal.Tmux do
   end
 
   # From paste-buffer on, a failure cannot show that the composer stayed empty.
-  defp submit_buffer(runner, target, buffer) do
-    with {_, 0} <-
-           runner.cmd("tmux", ["paste-buffer", "-p", "-d", "-b", buffer, "-t", target],
-             stderr_to_stdout: true
-           ),
-         :ok <- Process.sleep(Shuttle.Env.app(:paste_submit_delay_ms, 400)),
-         {_, 0} <-
-           runner.cmd("tmux", ["send-keys", "-t", target, "Enter"], stderr_to_stdout: true) do
-      :ok
-    else
+  defp submit_buffer(runner, target, buffer, submit_at_once?) do
+    paste = ["paste-buffer", "-p", "-d", "-b", buffer, "-t", target]
+    enter = ["send-keys", "-t", target, "Enter"]
+
+    if submit_at_once?,
+      do: submit_keys(runner, paste ++ [";" | enter]),
+      else: submit_later(runner, paste, enter)
+  end
+
+  defp submit_keys(runner, args) do
+    case runner.cmd("tmux", args, stderr_to_stdout: true) do
+      {_, 0} -> :ok
       {output, _status} -> {:error, {:unknown, tmux_error(output)}}
     end
   end
 
+  defp submit_later(runner, paste, enter) do
+    with :ok <- submit_keys(runner, paste),
+         :ok <- Process.sleep(Shuttle.Env.app(:paste_submit_delay_ms, 400)),
+         do: submit_keys(runner, enter)
+  end
+
   @impl true
-  def capture(runner, session) do
+  def capture(runner, session, format) do
+    styled = if format == :styled, do: ["-e"], else: []
+
     with {:ok, target} <- pane_target(runner, session),
          {screen, 0} <-
-           runner.cmd("tmux", ["capture-pane", "-p", "-t", target], stderr_to_stdout: true) do
+           runner.cmd("tmux", ["capture-pane", "-p"] ++ styled ++ ["-t", target],
+             stderr_to_stdout: true
+           ) do
       {:ok, screen}
     else
       :absent -> {:error, "tmux: session not found"}

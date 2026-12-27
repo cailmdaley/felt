@@ -422,20 +422,48 @@ defmodule Shuttle.Terminal do
   @doc """
   Type `text` into terminal `name` and submit it. A dialog that would take the
   Enter as its own answer is closed first, when the terminal's harness knows it.
+
+  The Enter would also submit whatever the human has typed there, so nothing is
+  typed unless their box is seen to be empty: `{:error, {:composer, :typed}}`
+  when it holds text, `{:error, {:composer, :unreadable}}` when the screen shows
+  no box. `composer_refusal/1` words either.
   """
   def paste(runner, name, text) do
     backend = holder(runner, name)
+    harness = harness(name)
 
-    with :ok <- close_dialog(runner, name, backend),
-         do: backend.paste(runner, name, text)
+    with :ok <- close_dialog(runner, name, backend, harness),
+         {:ok, :empty} <- composer(runner, name, backend, harness) do
+      at_once? = Shuttle.Harness.call(harness, :submits_at_once?, [], false)
+      backend.paste(runner, name, text, at_once?)
+    else
+      {:ok, held} -> {:error, {:composer, held}}
+      {:error, _} = error -> error
+    end
   end
 
-  defp close_dialog(runner, name, backend) do
-    harness = (Shuttle.SessionLedger.latest_for_terminal(name) || %{})["harness"]
+  @doc "Whether the human has text typed and not sent in terminal `name`."
+  def typing?(runner, name),
+    do: composer(runner, name, holder(runner, name), harness(name)) == {:ok, :typed}
 
+  @doc "Why a paste was not typed, for whoever reads the message's receipt."
+  def composer_refusal(:typed),
+    do: "the terminal holds text the human has typed and not sent"
+
+  def composer_refusal(:unreadable),
+    do: "the terminal does not show an input box that could be checked for the human's own text"
+
+  defp composer(runner, name, backend, harness) do
+    with {:ok, screen} <- backend.capture(runner, name, :styled),
+         do: {:ok, Shuttle.Harness.call(harness, :composer, [screen], :unreadable)}
+  end
+
+  defp harness(name), do: (Shuttle.SessionLedger.latest_for_terminal(name) || %{})["harness"]
+
+  defp close_dialog(runner, name, backend, harness) do
     # Only a harness with such a dialog has its screen read.
     if Shuttle.Harness.call(harness, :dialog_answer, [""], nil) do
-      with {:ok, screen} <- backend.capture(runner, name),
+      with {:ok, screen} <- backend.capture(runner, name, :text),
            [_ | _] = keys <- Shuttle.Harness.call(harness, :dialog_answer, [screen], []),
            :ok <- backend.send_keys(runner, name, keys) do
         Process.sleep(Shuttle.Env.app(:paste_submit_delay_ms, 400))
@@ -449,7 +477,7 @@ defmodule Shuttle.Terminal do
   end
 
   @doc "The text on terminal `name`'s screen."
-  def capture(runner, name), do: holder(runner, name).capture(runner, name)
+  def capture(runner, name), do: holder(runner, name).capture(runner, name, :text)
 
   @doc """
   Answer the startup prompt `harness` shows in terminal `name`, if its screen
@@ -459,7 +487,7 @@ defmodule Shuttle.Terminal do
   def answer_startup(runner, name, harness) do
     backend = holder(runner, name)
 
-    with {:ok, screen} <- backend.capture(runner, name) do
+    with {:ok, screen} <- backend.capture(runner, name, :text) do
       keys =
         if Code.ensure_loaded?(harness) and function_exported?(harness, :startup_answer, 1),
           do: harness.startup_answer(screen),

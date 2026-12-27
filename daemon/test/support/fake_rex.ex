@@ -56,7 +56,7 @@ defmodule Shuttle.Test.FakeRex do
     args =
       Enum.drop_while(
         args,
-        &(&1 not in ["api", "whoami", "client", "send-key", "server", "session"])
+        &(&1 not in ["api", "whoami", "client", "send-key", "server", "session", "capture"])
       )
 
     case args do
@@ -67,6 +67,7 @@ defmodule Shuttle.Test.FakeRex do
       ["server", "start" | args] -> {"server.start", args, nil}
       ["whoami", "--json"] -> {"whoami", %{}, nil}
       ["client", "ls", "--json"] -> {"client.list", %{}, nil}
+      ["capture", "-s", sid, "-b", bid | format] -> {"capture", %{bid: bid, format: format}, sid}
       ["send-key", "-s", sid, "-b", bid, key] -> {"send-key", %{bid: bid, key: key}, sid}
     end
   end
@@ -293,6 +294,8 @@ defmodule Shuttle.Test.FakeRex do
   defp run("com.superlogical.terminal.process", _, _, state),
     do: {fixture("process_running"), state}
 
+  # An empty Claude input box.
+  defp run("capture", _, _, state), do: {{"────\n❯ \n────\n", 0}, state}
   defp run("block.event", _, _, state), do: {fixture("block_event_paste"), state}
   defp run("block.method", %{"method" => "input"}, _, state), do: {%{"bytes_written" => 1}, state}
   defp run("send-key", _, _, state), do: {{"", 0}, state}

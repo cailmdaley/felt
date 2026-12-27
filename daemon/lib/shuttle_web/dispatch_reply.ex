@@ -31,6 +31,9 @@ defmodule ShuttleWeb.DispatchReply do
       {422,
        %{dispatched: false, fiber_id: fiber_id, reason: "inbox_record", error: inspect(error)}}
 
+  def render(fiber_id, {:held, detail}),
+    do: {202, %{dispatched: false, held: true, fiber_id: fiber_id, message: detail}}
+
   def render(fiber_id, {:ok, session}) do
     # A forced dispatch may have re-armed the doc (status:active). Re-read it
     # into the document cache so the board's post-dispatch refetch moves the

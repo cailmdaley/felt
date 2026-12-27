@@ -2,7 +2,8 @@ defmodule ShuttleWeb.SessionInputController do
   @moduledoc """
   Submit a message to a Codex terminal session on its owning host.
 
-  A 4xx or 503 answer means nothing was typed. A 502 `terminal_input_ambiguous`
+  A 4xx or 503 answer means nothing was typed; 409 `composer_held` that the
+  terminal's input box holds the human's own text, or cannot be read. A 502 `terminal_input_ambiguous`
   means the paste failed after text may have reached the composer.
   """
 
@@ -20,9 +21,17 @@ defmodule ShuttleWeb.SessionInputController do
         case terminal_state(runner, terminal) do
           :alive ->
             case Terminal.paste(runner, terminal, text) do
-              :ok -> json(conn, %{status: "submitted"})
-              {:error, {:unknown, reason}} -> error(conn, 502, "terminal_input_ambiguous", reason)
-              {:error, reason} -> error(conn, 503, "terminal_input_failed", reason)
+              :ok ->
+                json(conn, %{status: "submitted"})
+
+              {:error, {:composer, held}} ->
+                error(conn, 409, "composer_held", Terminal.composer_refusal(held))
+
+              {:error, {:unknown, reason}} ->
+                error(conn, 502, "terminal_input_ambiguous", reason)
+
+              {:error, reason} ->
+                error(conn, 503, "terminal_input_failed", reason)
             end
 
           :gone ->

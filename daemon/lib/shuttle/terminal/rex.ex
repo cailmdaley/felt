@@ -897,9 +897,9 @@ defmodule Shuttle.Terminal.Rex do
   end
 
   @impl true
-  def paste(runner, name, text) do
+  def paste(runner, name, text, submit_at_once?) do
     with {:ok, b} <- resolve(runner, name),
-         :later <- submit_at_once(runner, name, b, text),
+         :later <- submit_at_once(runner, b, text, submit_at_once?),
          {:paste, {:ok, _}} <- {:paste, Rex.paste(runner, b["session_id"], b["block_id"], text)},
          :ok <- Process.sleep(Env.app(:paste_submit_delay_ms, 400)),
          {:submit, {:ok, _}} <-
@@ -922,26 +922,27 @@ defmodule Shuttle.Terminal.Rex do
   end
 
   # `:later` when nothing was typed and the paste and its Enter go separately:
-  # the harness is unknown or has not been seen to take both at once, or Rex
+  # the harness has not been seen to take both at once, or Rex
   # has no such call (or no such block, which the paste then reports).
-  defp submit_at_once(runner, name, b, text) do
-    harness = (Shuttle.SessionLedger.latest_for_terminal(name) || %{})["harness"]
+  defp submit_at_once(_runner, _b, _text, false), do: :later
 
-    if Shuttle.Harness.call(harness, :submits_at_once?, [], false) do
-      case Rex.submit(runner, b["session_id"], b["block_id"], text) do
-        {:ok, _} -> :ok
-        {:error, :not_found} -> :later
-        error -> {:paste, error}
-      end
-    else
-      :later
+  defp submit_at_once(runner, b, text, true) do
+    case Rex.submit(runner, b["session_id"], b["block_id"], text) do
+      {:ok, _} -> :ok
+      {:error, :not_found} -> :later
+      error -> {:paste, error}
     end
   end
 
   @impl true
-  def capture(runner, name) do
+  def capture(runner, name, format) do
+    styled = if format == :styled, do: ["--format", "vt"], else: []
+
     with {:ok, b} <- resolve(runner, name) do
-      Rex.command(runner, ["capture", "-s", b["session_id"], "-b", b["block_id"], "--trim"])
+      Rex.command(
+        runner,
+        ["capture", "-s", b["session_id"], "-b", b["block_id"], "--trim"] ++ styled
+      )
     end
   end
 

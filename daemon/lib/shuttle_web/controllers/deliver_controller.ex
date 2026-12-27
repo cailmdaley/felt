@@ -53,7 +53,9 @@ defmodule ShuttleWeb.DeliverController do
   worker's terminal took it as typed input or its launch prompt carries it,
   `false` when it did not get it, and `null` (status 202) when its arrival is
   unconfirmed: input that may have been submitted, or an owner that did not
-  answer in time. `detail` then says what is known.
+  answer in time. `detail` then says what is known. `held` with `delivered`
+  false (status 202) says the inbox keeps the line, because typing it would
+  have submitted what the human is typing in that terminal, and delivers it.
   """
 
   use Phoenix.Controller, formats: [:json]
@@ -347,6 +349,10 @@ defmodule ShuttleWeb.DeliverController do
 
   defp consumed(%{"message" => "reserved"}, _sent?), do: %{status: "starting", delivered: false}
   defp consumed(%{"held" => "cost"}, _sent?), do: %{status: "held", delivered: false}
+
+  defp consumed(%{"held" => "composer", "detail" => detail}, _sent?),
+    do: %{status: "queued", delivered: false, detail: Delivery.composer_wait(detail)}
+
   defp consumed(_answer, _sent?), do: %{status: "queued", delivered: false}
 
   # An agent's fresh session: started (delivered), possibly started
@@ -410,6 +416,11 @@ defmodule ShuttleWeb.DeliverController do
     do: {200, %{delivery: "post", fiber_id: fiber_id, delivered: true, to: person}}
 
   defp reply({:human, {:ok, _} = result}, fiber_id), do: reply({:input, result}, fiber_id)
+
+  defp reply({:human, {:held, detail}}, fiber_id),
+    do:
+      {202,
+       %{delivery: "input", fiber_id: fiber_id, delivered: false, held: true, detail: detail}}
 
   defp reply({:human, {:duplicate, _, _} = result}, fiber_id),
     do: reply({:input, result}, fiber_id)

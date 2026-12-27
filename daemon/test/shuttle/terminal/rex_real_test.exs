@@ -141,7 +141,7 @@ defmodule Shuttle.Terminal.RexRealTest do
       end
     end)
 
-    assert :ok = Backend.paste(@runner, name, "first\nsecond")
+    assert :ok = Backend.paste(@runner, name, "first\nsecond", false)
     submitted = "\e[200~first\nsecond\e[201~\r"
     await(fn -> File.read(input) == {:ok, submitted} end)
     assert {:ok, _} = Rex.submit(@runner, sid, bid, "first\nsecond")

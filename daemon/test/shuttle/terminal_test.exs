@@ -1073,7 +1073,7 @@ defmodule Shuttle.TerminalTest do
              )
 
     assert :absent = Tmux.close(IsolatedTmuxRunner, "worker")
-    assert {:error, _} = Tmux.paste(IsolatedTmuxRunner, "worker", "unrelated input")
+    assert {:error, _} = Tmux.paste(IsolatedTmuxRunner, "worker", "unrelated input", false)
     assert :present = Tmux.probe(IsolatedTmuxRunner, "worker-other")
 
     assert {_, 0} =
@@ -1108,7 +1108,7 @@ defmodule Shuttle.TerminalTest do
                  []
                )
 
-      assert :ok = Tmux.paste(IsolatedTmuxRunner, name, "hello exact worker")
+      assert :ok = Tmux.paste(IsolatedTmuxRunner, name, "hello exact worker", false)
 
       assert {output, 0} =
                IsolatedTmuxRunner.cmd("tmux", ["capture-pane", "-p", "-t", String.trim(pane)], [])

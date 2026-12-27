@@ -167,6 +167,24 @@ A repeated id does nothing, including for `existing_only` review input, unless i
 Otherwise it answers `duplicate: true` with the record's `disposition`, and `/deliver`'s `delivered` is true only for `delivered`.
 The board reports such a repeat as sent only when it was delivered; for `unknown` (a daemon that died between recording and typing the line leaves it so) it tells the human the line may not have arrived, keeps it, and sends it again under a new id, as a new message, if they choose.
 
+### A terminal the human is typing in
+
+A paste ends in Enter, which submits whatever the terminal's input box already holds.
+So `Shuttle.Terminal.paste/3`, the one way Shuttle types a message, reads the box first and types only into one it sees to be empty.
+The harness reads it from a styled capture (`c:Shuttle.Harness.composer/1`): placeholder text is dim or bright black, and does not count.
+A box with text in it, and a screen that shows no box (a dialog, a program still starting), both refuse the paste with nothing typed.
+
+An agent's message, a check-in or a notice stays pending in the fiber's inbox, and every poll (30 seconds) tries it again.
+Its receipt is `queued` and says why; the consumer's answer carries `held: composer` and the reason in `detail`.
+The hook also offers an `ask` entry to the turn the human starts by sending their text.
+After an hour of waiting the daemon posts to the human, once, that a message waits on what is in that terminal.
+A message to a session address has no inbox to wait in, so it is queued as context for the session's next turn; a pulse is refused, and its next tick tries again.
+A costly session whose human has text typed in it is woken, never replaced by a fresh one.
+
+A line the human sends from the board or by voice obeys the same rule: it does not submit the other text they are typing.
+It goes to the fiber's inbox under `beside-<message id>` with `turn: force`, which reaches Claude and Pi at once through their own sockets; on Antigravity and Codex it goes in when the box is empty, and the answer is 202 with `held: true` and the reason.
+The line's own record is settled delivered, since the inbox now answers for it.
+
 ### Lines an ended worker never read
 
 When a worker is removed, or its conversation is replaced after ending, the receiver transition (`TransitionFiberReceiver`) reads the old conversation's own records before it writes the new receiver.

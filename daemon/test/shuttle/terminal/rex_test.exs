@@ -500,7 +500,7 @@ defmodule Shuttle.Terminal.RexTest do
     })
 
     assert :present = Rex.probe(FakeRex, @name)
-    assert :ok = Rex.paste(FakeRex, @name, "first\nsecond")
+    assert :ok = Rex.paste(FakeRex, @name, "first\nsecond", false)
 
     [paste, submit] =
       Enum.filter(FakeRex.calls(), fn {_, args, _} ->
@@ -587,17 +587,6 @@ defmodule Shuttle.Terminal.RexTest do
       :ok
     end
 
-    defp runs(harness) do
-      Shuttle.SessionLedger.record(
-        fiber: "tests/paste",
-        session: "11111111-2222-3333-4444-555555555555",
-        kind: :dispatch,
-        tmux: @name,
-        harness: harness,
-        host: "test-host"
-      )
-    end
-
     defp typed do
       for {_, args, _} <- FakeRex.calls(),
           method <- ["block.method", "block.event", "send-key"],
@@ -606,8 +595,7 @@ defmodule Shuttle.Terminal.RexTest do
     end
 
     test "gets both in one call" do
-      runs("codex")
-      assert :ok = Rex.paste(FakeRex, @name, "first\nsecond")
+      assert :ok = Rex.paste(FakeRex, @name, "first\nsecond", true)
       assert typed() == ["block.method"]
       {_, _, opts} = Enum.find(FakeRex.calls(), fn {_, args, _} -> "block.method" in args end)
 
@@ -619,28 +607,24 @@ defmodule Shuttle.Terminal.RexTest do
     end
 
     test "gets them one after the other from a Rex without that call" do
-      runs("claude-code")
-
       FakeRex.reply(
         "block.method",
         {~s|Error: stream response "control-3" failed: method not found: "input" (status=404 code=method_not_found)|,
          3}
       )
 
-      assert :ok = Rex.paste(FakeRex, @name, "message")
+      assert :ok = Rex.paste(FakeRex, @name, "message", true)
       assert typed() == ["block.method", "block.event", "send-key"]
     end
 
     test "is not typed to twice when the call's outcome is unknown" do
-      runs("codex")
       FakeRex.reply("block.method", {"request timed out", 1})
-      assert {:error, {:unknown, _}} = Rex.paste(FakeRex, @name, "message")
+      assert {:error, {:unknown, _}} = Rex.paste(FakeRex, @name, "message", true)
       assert typed() == ["block.method"]
     end
 
     test "any other harness gets them one after the other" do
-      runs("antigravity")
-      assert :ok = Rex.paste(FakeRex, @name, "message")
+      assert :ok = Rex.paste(FakeRex, @name, "message", false)
       assert typed() == ["block.event", "send-key"]
     end
   end
@@ -649,14 +633,14 @@ defmodule Shuttle.Terminal.RexTest do
     own_seed()
     assert :present = Rex.probe(FakeRex, @name)
     FakeRex.reply("block.event", {"timeout", 1})
-    assert {:error, {:unknown, _}} = Rex.paste(FakeRex, @name, "message")
+    assert {:error, {:unknown, _}} = Rex.paste(FakeRex, @name, "message", false)
     refute Enum.any?(FakeRex.calls(), fn {_, args, _} -> "send-key" in args end)
     FakeRex.reply("block.event", {"block not found", 3})
-    assert {:error, reason} = Rex.paste(FakeRex, @name, "message")
+    assert {:error, reason} = Rex.paste(FakeRex, @name, "message", false)
     assert is_binary(reason)
     FakeRex.clear_reply("block.event")
     FakeRex.reply("send-key", {"timeout", 1})
-    assert {:error, {:unknown, _}} = Rex.paste(FakeRex, @name, "message")
+    assert {:error, {:unknown, _}} = Rex.paste(FakeRex, @name, "message", false)
     FakeRex.clear_reply("send-key")
     assert :ok = Rex.close(FakeRex, @name)
     assert FakeRex.state().sessions == %{}
@@ -1008,7 +992,7 @@ defmodule Shuttle.Terminal.RexTest do
 
     assert :absent = Rex.probe(FakeRex, @name)
     assert :absent = Rex.probe(FakeRex, @name)
-    assert {:error, reason} = Rex.paste(FakeRex, @name, "not for the human")
+    assert {:error, reason} = Rex.paste(FakeRex, @name, "not for the human", false)
     assert is_binary(reason)
     assert :absent = Rex.close(FakeRex, @name)
 
@@ -1027,7 +1011,7 @@ defmodule Shuttle.Terminal.RexTest do
     })
 
     assert :absent = Rex.probe(FakeRex, @name)
-    assert {:error, _} = Rex.paste(FakeRex, @name, "not for the human")
+    assert {:error, _} = Rex.paste(FakeRex, @name, "not for the human", false)
   end
 
   test "lost-binding recovery never destroys a session based on a label" do

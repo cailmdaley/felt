@@ -175,7 +175,7 @@ Composites refresh remotes on demand (1-minute cache, 5s fetch timeout, disk fal
 | `POST /migrate` | local owner | Move a live worker between two fibers on the same host ([Worker migration](#worker-migration)) |
 | `POST /rehome` | orchestrated | Move a constitution to `target_host` (`{fiber, target_host, origin?, project_dir?, fiber_path?}`); `504` `takeover_unconfirmed` = the target may still take it over and nothing was released, so send the same move again |
 | `POST /sessions/resume` | local | Resume a past session (fiber's own or standalone terminal) |
-| `POST /sessions/input` | host-addressed | Paste `{session_uuid, text}` into a live owned Codex terminal (`404`/`503` = nothing typed, `502` = ambiguous) |
+| `POST /sessions/input` | host-addressed | Paste `{session_uuid, text}` into a live owned Codex or Antigravity terminal (`404`/`409`/`503` = nothing typed, `409 composer_held` because its input box holds the human's unsent text or cannot be read; `502` = ambiguous) |
 | `POST /sessions/receiver` | host-addressed | Probe live native Codex PID and process start for `{session_uuid}` |
 | `POST /sessions/prepare-terminal` | host-addressed | Recreate a missing terminal viewer for an owned Codex thread without starting a turn |
 | `POST /thread-signals/current` | owner-routed | Check whether a queued thread lifecycle signal is still current ([below](#post-apiv1thread-signalscurrent)) |

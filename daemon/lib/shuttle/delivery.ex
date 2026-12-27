@@ -77,16 +77,25 @@ defmodule Shuttle.Delivery do
       )
     end
 
-    launch = fn _entry ->
-      case Keyword.get(opts, :resume_mode, "continue") do
-        mode when mode in ["continue", nil] and is_binary(text) ->
-          human_launch(fiber_id, dispatch, opts[:source], mode)
+    launch = fn entry ->
+      result =
+        case Keyword.get(opts, :resume_mode, "continue") do
+          mode when mode in ["continue", nil] and is_binary(text) ->
+            human_launch(fiber_id, dispatch, opts[:source], mode)
 
-        "continue" ->
-          human_launch(fiber_id, dispatch, opts[:source], "continue")
+          "continue" ->
+            human_launch(fiber_id, dispatch, opts[:source], "continue")
 
-        mode ->
-          dispatch.(mode)
+          mode ->
+            dispatch.(mode)
+        end
+
+      case result do
+        {:error, {:paste_failed, {:composer, held}}} ->
+          beside_composer(entry, text, from, held, opts)
+
+        result ->
+          result
       end
     end
 
@@ -97,6 +106,34 @@ defmodule Shuttle.Delivery do
         ),
       else: launch.(nil)
   end
+
+  # A line whose paste would have submitted what the human is typing in the
+  # terminal goes to the fiber's inbox, which forces a turn for it: at once
+  # where the harness has its own way in (Claude, Pi), else once the terminal's
+  # input box is empty, or with the text in it when the human sends that.
+  defp beside_composer(entry, text, from, held, opts) do
+    id =
+      "beside-" <>
+        (opts[:message_id] || Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false))
+
+    case context(entry, text, id, turn: "force", from: from, reply_to: opts[:reply_to]) do
+      {:ok, {:consumed, %{"message" => state}}} when state in ["delivered", "sent"] ->
+        {:ok, Poller.live_worker(Shuttle.Threads.address(entry.fiber))[:session]}
+
+      {:ok, _} ->
+        {:held,
+         "Shuttle has it and delivers it by itself: " <>
+           composer_wait(Shuttle.Terminal.composer_refusal(held))}
+
+      error ->
+        error
+    end
+  end
+
+  @doc "What a message kept out of a worker's terminal for `refusal` waits for."
+  def composer_wait(refusal),
+    do:
+      refusal <> "; the message goes in when that is sent or cleared, and is tried on every poll"
 
   # A human's line in the mode the worker's state chooses, through `dispatch`
   # (a function of the resume mode): typed into a live worker (`previous`),
@@ -665,18 +702,60 @@ defmodule Shuttle.Delivery do
           )
         end
 
-        case consume.([]) do
-          {:ok, %{"turn" => true}} -> consume_turn(entry, server, fiber_id, consume, deadline)
-          answer -> answer
-        end
+        answer =
+          case consume.([]) do
+            {:ok, %{"turn" => true}} -> consume_turn(entry, server, fiber_id, consume, deadline)
+            answer -> answer
+          end
+
+        note_held(entry, answer)
+        answer
       end
     else
       :ok
     end
   end
 
+  @held_told_ms 60 * 60 * 1_000
+
+  # A message a terminal's input box has kept waiting for an hour is told to the
+  # human, once per wait: only they can send or clear what they typed there.
+  # Every poll tries it again, so a wait not seen for ten minutes has ended.
+  defp note_held(entry, {:ok, %{"held" => "composer"} = answer}) do
+    key = {__MODULE__, :held, context_key(entry)}
+    now = System.system_time(:millisecond)
+
+    {since, told?} =
+      case Shuttle.RuntimeCache.peek(key) do
+        {:ok, wait} -> wait
+        :miss -> {now, false}
+      end
+
+    tell? = not told? and now - since >= Shuttle.Env.app(:composer_held_told_ms, @held_told_ms)
+    if tell?, do: tell_held(entry, answer["detail"])
+    Shuttle.RuntimeCache.put(key, {since, told? or tell?}, 10 * 60 * 1_000)
+  end
+
+  defp note_held(entry, {:ok, _}),
+    do: Shuttle.RuntimeCache.delete({__MODULE__, :held, context_key(entry)})
+
+  defp note_held(_entry, _failure), do: :ok
+
+  defp tell_held(entry, detail) do
+    text =
+      "A message for this worker has waited an hour because #{detail}. " <>
+        "Send or clear what is in its terminal and the message goes in."
+
+    args = ["post", text, "--fiber", entry.fiber["uid"], "--to", "human"]
+
+    with {:error, reason} <- Shuttle.CLI.run_in_store(entry.felt_store, args) do
+      require Logger
+      Logger.warning("Posting the held message of #{context_key(entry)}: #{inspect(reason)}")
+    end
+  end
+
   # An idle worker is woken, or replaced by a fresh session when waking it is
-  # costly. A worker whose turn no hook has reported is woken for ask entries
+  # costly and the human has nothing typed in its terminal. A worker whose turn no hook has reported is woken for ask entries
   # without a cost check; its idle entries wait for an observed idle. A busy
   # one gets the consumer's follow-up. A worker that ended since the first
   # consume leaves the entries for the next pass.
@@ -684,7 +763,7 @@ defmodule Shuttle.Delivery do
     case Poller.worker_turn(server, fiber_id) do
       :idle ->
         worker = Poller.live_worker(server, fiber_id)
-        cost = worker && Shuttle.WakeCost.costly(worker[:session_uuid])
+        cost = worker && replaceable_cost(worker)
 
         case consume.(if cost, do: ["--idle", "--costly"], else: ["--idle"]) do
           {:ok, %{"action" => "fresh"}} = answer ->
@@ -703,6 +782,16 @@ defmodule Shuttle.Delivery do
       nil ->
         {:ok, %{"action" => "wait", "turn" => true}}
     end
+  end
+
+  # What waking `worker` would cost, when that is a reason to replace it.
+  defp replaceable_cost(worker) do
+    runner = Shuttle.Env.app(:terminal_runner, Shuttle.Runner.Default)
+
+    with cost when not is_nil(cost) <- Shuttle.WakeCost.costly(worker[:session_uuid]),
+         false <- Shuttle.Terminal.typing?(runner, worker[:session]),
+         do: cost,
+         else: (_ -> nil)
   end
 
   defp remaining(deadline), do: max(1, deadline - System.monotonic_time(:millisecond))

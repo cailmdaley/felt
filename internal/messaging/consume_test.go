@@ -3,6 +3,8 @@ package messaging
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -525,5 +527,48 @@ func TestConsumeReportsNoWakeForARejectedSend(t *testing.T) {
 	result, err = consumeWith(context.Background(), env, "fiber", "host", w, sender)
 	if len(statuses) != 0 || result.Action != "wait" || len(result.Members) != 0 {
 		t.Fatalf("rejected retry: %+v %v, unsent %v", result, err, statuses)
+	}
+}
+
+// 26 Dec 2026: a scheduled check-in was pasted into the text the human was
+// typing in Antigravity, and submitted it. The daemon refuses such a paste; the
+// message stays pending, says why, and goes in once the box is empty.
+func TestConsumeHoldsAMessageWhileTheHumanTypes(t *testing.T) {
+	typing := true
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if typing {
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"code":"composer_held","error":"the terminal holds text"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"status":"submitted"}`))
+	}))
+	defer server.Close()
+	env := testEnv(t)
+	env.Set("SHUTTLE_DAEMON_URL", server.URL)
+	if err := RegisterMailbox(env, "antigravity", "A", "host", t.TempDir(), os.Getpid(), true); err != nil {
+		t.Fatal(err)
+	}
+	address := "shuttle://host/antigravity/A"
+	w := Worker{Address: address, Epoch: transition(t, env, "A", address), Idle: true, Message: "check-in"}
+	putWish(t, env, "check-in", "ask", "fresh")
+	for range 2 {
+		got, err := Consume(context.Background(), env, "fiber", "host", w)
+		if err != nil || got.Action != "wait" || got.Held != "composer" || got.Detail != "the terminal holds text" || got.Message != "pending" {
+			t.Fatalf("while typing: %+v, %v", got, err)
+		}
+	}
+	typing = false
+	got, err := Consume(context.Background(), env, "fiber", "host", w)
+	if err != nil || got.Action != "wake" || got.Message != "delivered" {
+		t.Fatalf("after: %+v, %v", got, err)
+	}
+
+	// A session address has no inbox to wait in: its next turn takes the message.
+	typing = true
+	request := Request{Address: address, MessageID: "direct", Text: "continue", Wake: true}
+	receipt, err := Send(context.Background(), env, "host", request)
+	if err != nil || receipt.Status != StatusQueued || !strings.Contains(receipt.Detail, "the terminal holds text") {
+		t.Fatalf("session send: %+v, %v", receipt, err)
 	}
 }

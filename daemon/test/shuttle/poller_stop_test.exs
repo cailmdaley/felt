@@ -707,11 +707,11 @@ defmodule Shuttle.PollerStopTest do
     commands = MockRunner.commands() |> Enum.drop(before)
 
     assert Enum.any?(commands, &match?({"tmux", ["load-buffer" | _]}, &1))
-    assert {"tmux", ["send-keys", "-t", "=" <> session <> ":", "Enter"]} in commands
 
     assert Enum.any?(commands, fn
-             {"tmux", ["paste-buffer", "-p", "-d", "-b", _, "-t", target]} ->
-               target == "=" <> session <> ":"
+             {"tmux", ["paste-buffer", "-p", "-d", "-b", _, "-t", target, ";" | submit]} ->
+               target == "=" <> session <> ":" and
+                 submit == ["send-keys", "-t", target, "Enter"]
 
              _ ->
                false

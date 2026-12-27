@@ -140,6 +140,17 @@ func send(ctx context.Context, env *sysenv.Env, host string, req Request, record
 		delivery.Text = text
 		delivery.Attachments = nil
 		receipt, err := a.send(sendCtx, env, addr, delivery)
+		if ErrorCode(err) == composerHeld && !recorded {
+			// A session address has no inbox that tries again, so the
+			// session's next turn takes the message: the one the human is
+			// about to start.
+			held := receipt.Detail
+			delivery.Wake = false
+			receipt, err = queueMailbox(env, addr, delivery)
+			if err == nil {
+				receipt.Detail = held + "; queued as context for the session's next turn"
+			}
+		}
 		receipt.Files = files
 		if req.NotifyWhenIdle && receipt.Status != StatusRejected {
 			receipt.Idle = subscribeIdle(env, addr, req)

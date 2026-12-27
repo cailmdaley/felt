@@ -15,11 +15,11 @@ defmodule Shuttle.Terminal.Backend do
   @callback close(runner(), String.t()) :: :ok | :absent | {:error, String.t()}
   @doc "Give a claimed terminal back under `released_as`, so that `name` no longer finds it."
   @callback release(runner(), String.t(), String.t()) :: :ok | :absent | {:error, String.t()}
-  @doc "Tag failures after input may have reached the terminal {:error, {:unknown, reason}}; other errors confirm nothing was typed."
-  @callback paste(runner(), String.t(), String.t()) ::
+  @doc "Type text and submit it, in one write when `submit_at_once?`. Tag failures after input may have reached the terminal {:error, {:unknown, reason}}; other errors confirm nothing was typed."
+  @callback paste(runner(), String.t(), String.t(), submit_at_once? :: boolean()) ::
               :ok | {:error, String.t() | {:unknown, String.t()}}
-  @doc "The text of the terminal's screen, its bottom line last."
-  @callback capture(runner(), String.t()) :: {:ok, String.t()} | {:error, term()}
+  @doc "The terminal's screen, its bottom line last, as plain text or `:styled` with its escape sequences."
+  @callback capture(runner(), String.t(), :text | :styled) :: {:ok, String.t()} | {:error, term()}
   @doc "Press `keys` in the terminal, in order."
   @callback send_keys(runner(), String.t(), [:up | :down | :enter | :escape]) ::
               :ok | {:error, term()}

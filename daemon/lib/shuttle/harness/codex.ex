@@ -36,6 +36,8 @@ defmodule Shuttle.Harness.Codex do
   @impl true
   def submits_at_once?, do: true
   @impl true
+  def composer(screen), do: Shuttle.Terminal.Composer.prompted(screen, "›")
+  @impl true
   def resume_args(session), do: ["resume", session]
 
   @impl true

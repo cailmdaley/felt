@@ -6,6 +6,8 @@ import type { SessionMode, StartWorker } from './workspace/workerActions.js'
 export interface WorkerStartResult {
   ok: boolean
   tmuxSession?: string
+  /** Said after a send that worked, such as that the worker reads it later. */
+  notice?: string
   needsProjectDir?: DispatchFailureBody
   error?: string
 }
@@ -65,13 +67,14 @@ export async function dispatchWorkerStart(
   } catch (err: unknown) {
     return { ok: false, error: `Shuttle did not answer (${(err as { message?: string })?.message ?? String(err)}). Check the board before trying again.` }
   }
-  const body = (await res.json().catch(() => ({}))) as DispatchFailureBody & { tmux_session?: string; terminal?: string | null; duplicate?: boolean; disposition?: string }
+  const body = (await res.json().catch(() => ({}))) as DispatchFailureBody & { tmux_session?: string; terminal?: string | null; duplicate?: boolean; disposition?: string; held?: boolean }
   const said = !!message || images.length > 0
   const reachable = res.status === 409 && !!body.tmux_session && !!body.terminal
   if (res.ok || (reachable && !said)) {
     messageIds.sent()
     const notice = repeatNotice(body)
     if (notice) return { ok: false, error: notice }
+    if (body.held) return { ok: true, notice: body.message }
     return { ok: true, tmuxSession: body.tmux_session }
   }
   if (res.status === 409) return { ok: false, error: alreadyRunningMessage(body, said) }

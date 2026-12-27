@@ -70,6 +70,9 @@ defmodule Shuttle.Test.DispatchIntegrationCase do
     def commands, do: Agent.get(server(), & &1.commands)
     def tmux_sessions, do: Agent.get(server(), & &1.tmux_sessions)
 
+    # What a styled `tmux capture-pane` shows; an empty Claude input box unless set.
+    def set_screen(text), do: Agent.update(server(), &Map.put(&1, :screen, text))
+
     # The process scan's answers, in order; the last one repeats. Defaults to
     # no processes.
     def set_ps_results(results) when is_list(results) and results != [],
@@ -103,6 +106,9 @@ defmodule Shuttle.Test.DispatchIntegrationCase do
         end
       end
     end
+
+    def cmd("tmux", ["capture-pane", "-p", "-e" | _], _opts),
+      do: {Agent.get(server(), &Map.get(&1, :screen, "────\n❯ \n────\n")), 0}
 
     def cmd("tmux", ["has-session", "-t", session], _opts) do
       Agent.update(server(), fn s ->

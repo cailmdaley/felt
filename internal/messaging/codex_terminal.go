@@ -19,6 +19,11 @@ import (
 const codexTerminalInputRoute = "/api/v1/sessions/input"
 const codexTerminalReceiverRoute = "/api/v1/sessions/receiver"
 
+// composerHeld is the code of a paste the daemon refused because its Enter
+// would also have submitted what the human has typed in that terminal, or
+// because it could not read the terminal's input box. Nothing was typed.
+const composerHeld = "composer_held"
+
 // discoverTerminalReceiver makes sure a live receiver of a harness that takes
 // pasted input has its hook mailbox registered: one its hooks registered, or
 // else the process the daemon finds resuming the conversation in its
@@ -130,6 +135,13 @@ func submitTerminalInputWithClient(ctx context.Context, env *sysenv.Env, address
 		detail := strings.TrimSpace(string(body))
 		if detail == "" {
 			detail = response.Status
+		}
+		var refusal struct {
+			Code  string `json:"code"`
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(body, &refusal) == nil && refusal.Code == composerHeld {
+			return rejected(request, receipt.Transport, refusal.Error), errCode(composerHeld, "%s", refusal.Error)
 		}
 		// The daemon answers 4xx or 503 when nothing was typed. Any other 5xx,
 		// including 502 terminal_input_ambiguous, may follow a partial paste.

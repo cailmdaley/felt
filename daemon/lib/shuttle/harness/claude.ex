@@ -33,6 +33,8 @@ defmodule Shuttle.Harness.Claude do
   # Seen with 2.1.357, a one-line and a 30-line paste.
   @impl true
   def submits_at_once?, do: true
+  @impl true
+  def composer(screen), do: Shuttle.Terminal.Composer.ruled(screen, "❯")
 
   # Claude Code asks whether to trust a folder it has not been opened in, and
   # asks every time in the home folder, with "No, exit" selected; the human or

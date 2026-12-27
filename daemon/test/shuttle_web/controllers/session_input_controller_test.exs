@@ -20,9 +20,12 @@ defmodule ShuttleWeb.SessionInputControllerTest do
     def cmd("tmux", args, _opts) do
       send(Shuttle.Env.app(:session_input_test), {:tmux, args})
 
-      case Process.get({:session_input_tmux, hd(args)}) do
+      # A screen read with its styles is read for the input box.
+      verb = if "-e" in args, do: "composer", else: hd(args)
+
+      case Process.get({:session_input_tmux, verb}) do
         [reply | later] ->
-          tap(reply, fn _ -> Process.put({:session_input_tmux, hd(args)}, later) end)
+          tap(reply, fn _ -> Process.put({:session_input_tmux, verb}, later) end)
 
         nil ->
           Process.get(:session_input_tmux, {"", 0})
@@ -42,7 +45,13 @@ defmodule ShuttleWeb.SessionInputControllerTest do
     Env.put_app_env(:paste_submit_delay_ms, 0)
     Env.put_app_env(:session_input_test, self())
     on_exit(fn -> File.rm(path) end)
+    composer("codex-tmux-empty")
     {:ok, path: path}
+  end
+
+  defp composer(fixture) do
+    screen = File.read!(Path.expand("../../fixtures/composer/#{fixture}.ansi", __DIR__))
+    Process.put({:session_input_tmux, "composer"}, {screen, 0})
   end
 
   test "pastes only to the current terminal binding", %{path: path} do
@@ -73,8 +82,11 @@ defmodule ShuttleWeb.SessionInputControllerTest do
              |> json_response(200)
 
     assert_received {:tmux, ["load-buffer", "-b", _, _]}
-    assert_received {:tmux, ["paste-buffer", "-p", "-d", "-b", _, "-t", "=worker-shuttle:"]}
-    assert_received {:tmux, ["send-keys", "-t", "=worker-shuttle:", "Enter"]}
+
+    assert_received {:tmux,
+                     ["paste-buffer", "-p", "-d", "-b", _, "-t", "=worker-shuttle:", ";" | submit]}
+
+    assert submit == ["send-keys", "-t", "=worker-shuttle:", "Enter"]
 
     assert %{"tmux_session" => "worker-shuttle"} =
              post(
@@ -85,7 +97,50 @@ defmodule ShuttleWeb.SessionInputControllerTest do
              |> json_response(200)
   end
 
+  # 26 Dec 2026: a scheduled check-in was pasted into the message Cail was
+  # halfway through typing in Antigravity, its Enter sent both, and the worker
+  # began a merge he was about to forbid.
+  test "a message waits while the human has text typed in the terminal", %{path: path} do
+    session = "22222222-2222-4222-8222-222222222222"
+
+    :ok =
+      Shuttle.SessionLedger.record_checked(
+        session: session,
+        fiber: "work/worker",
+        uid: "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        harness: "antigravity",
+        host: "test-host",
+        tmux: "worker-shuttle",
+        kind: "dispatch",
+        path: path
+      )
+
+    check_in = fn ->
+      post(
+        api_conn(),
+        "/api/v1/sessions/input",
+        Jason.encode!(%{session_uuid: session, text: "[from work] check progress"})
+      )
+    end
+
+    composer("antigravity-tmux-typed")
+    assert %{"code" => "composer_held", "error" => why} = json_response(check_in.(), 409)
+    assert why =~ "text the human has typed and not sent"
+
+    Process.put({:session_input_tmux, "composer"}, {"no box here\n", 0})
+    assert %{"code" => "composer_held"} = json_response(check_in.(), 409)
+
+    refute_received {:tmux, ["load-buffer" | _]}
+    refute_received {:tmux, ["paste-buffer" | _]}
+    refute_received {:tmux, ["send-keys" | _]}
+
+    composer("antigravity-tmux-empty")
+    assert %{"status" => "submitted"} = json_response(check_in.(), 200)
+  end
+
   test "pastes to a harness that takes typed input, and to no other", %{path: path} do
+    composer("antigravity-tmux-empty")
+
     for {harness, session, status} <- [
           {"antigravity", "22222222-2222-4222-8222-222222222222", 200},
           {"claude-code", "33333333-3333-4333-8333-333333333333", 404}
@@ -114,8 +169,9 @@ defmodule ShuttleWeb.SessionInputControllerTest do
       assert conn.status == status, "#{harness}: #{conn.resp_body}"
     end
 
-    assert_received {:tmux, ["send-keys", "-t", "=antigravity-shuttle:", "Enter"]}
-    refute_received {:tmux, ["send-keys", "-t", "=claude-code-shuttle:", "Enter"]}
+    assert_received {:tmux, ["paste-buffer" | args]}
+    assert Enum.take(args, -5) == [";", "send-keys", "-t", "=antigravity-shuttle:", "Enter"]
+    refute_received {:tmux, ["paste-buffer" | _]}
   end
 
   # 25 Dec 2026: a message's Enter chose "Add AI credits", which lost the
@@ -123,6 +179,8 @@ defmodule ShuttleWeb.SessionInputControllerTest do
   test "Antigravity's quota dialog is closed before a message is typed", %{path: path} do
     session = "22222222-2222-4222-8222-222222222222"
     uid = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+
+    composer("antigravity-tmux-empty")
 
     dialog =
       File.read!(Path.expand("../../fixtures/antigravity/quota-dialog-screen.txt", __DIR__))
@@ -153,18 +211,17 @@ defmodule ShuttleWeb.SessionInputControllerTest do
 
       for {:tmux, [verb | _] = args} <- messages,
           verb in ["send-keys", "paste-buffer"] and "cancel" not in args,
-          do: if(verb == "paste-buffer", do: :text, else: List.last(args))
+          do: if(verb == "paste-buffer", do: :text_and_enter, else: List.last(args))
     end
 
-    assert keys_sent.(dialog) == ["Escape", :text, "Enter"]
-    assert keys_sent.(quoted) == [:text, "Enter"]
-    assert keys_sent.("> \n") == [:text, "Enter"]
+    assert keys_sent.(dialog) == ["Escape", :text_and_enter]
+    assert keys_sent.(quoted) == [:text_and_enter]
+    assert keys_sent.("> \n") == [:text_and_enter]
   end
 
   for {step, status, code} <- [
         {"load-buffer", 503, "terminal_input_failed"},
-        {"paste-buffer", 502, "terminal_input_ambiguous"},
-        {"send-keys", 502, "terminal_input_ambiguous"}
+        {"paste-buffer", 502, "terminal_input_ambiguous"}
       ] do
     test "a paste failing at #{step} answers #{status} #{code}", %{path: path} do
       session = "11111111-1111-4111-8111-111111111111"

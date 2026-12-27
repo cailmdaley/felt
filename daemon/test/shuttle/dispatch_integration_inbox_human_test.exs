@@ -81,6 +81,30 @@ defmodule Shuttle.DispatchIntegrationInboxHumanTest do
     assert launches(id) == 1
   end
 
+  test "a line sent while the terminal holds unsent text goes to the inbox, never into the terminal",
+       %{host: host} do
+    id = armed(host, "tests/half-typed")
+    serve_api!(host)
+    TransportRunner.start!(self())
+    poller!(host, runner: TransportRunner)
+
+    assert {200, _} = post_api("/api/v1/deliver", line(id, "h-start", "Begin."))
+
+    screen = Path.expand("../fixtures/composer/claude-tmux-typed.ansi", __DIR__)
+    IntegrationRunner.set_screen(File.read!(screen))
+
+    assert {202, %{"delivered" => false, "held" => true, "detail" => why}} =
+             post_api("/api/v1/deliver", line(id, "h-beside", "Do not merge it."))
+
+    assert why =~ "text the human has typed and not sent"
+    assert TransportRunner.pastes() == []
+    assert launches(id) == 1
+
+    # It waits there, asking for a turn of its own.
+    assert {waiting, 0} = shuttle(["inbox", "ls", id])
+    assert waiting =~ ~r/beside-h-beside .*force.*Do not merge it\./
+  end
+
   test "a >12 KB human launch message delivers end-to-end on dormant launch and when a worker is already running",
        %{host: host} do
     id = armed(host, "tests/large-launch")

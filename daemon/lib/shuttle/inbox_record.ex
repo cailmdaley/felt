@@ -114,6 +114,8 @@ defmodule Shuttle.InboxRecord do
 
   defp outcome({:error, _status, _reason}), do: "undeliverable"
   defp outcome({:ok, _}), do: "delivered"
+  # The inbox holds the line and delivers it (`Shuttle.Delivery.human/3`).
+  defp outcome({:held, _}), do: "delivered"
   defp outcome({:error, {:paste_failed, {:unknown, _}}}), do: "unknown"
   defp outcome({:error, :poller_busy}), do: "unknown"
   defp outcome({:error, _}), do: "undeliverable"

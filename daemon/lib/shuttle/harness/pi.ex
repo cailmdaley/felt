@@ -30,6 +30,8 @@ defmodule Shuttle.Harness.Pi do
   def takes_paste?, do: false
   @impl true
   def submits_at_once?, do: false
+  @impl true
+  def composer(screen), do: Shuttle.Terminal.Composer.ruled(screen, "")
 
   # Never stdin: piped stdin switches pi from interactive to print mode, so the
   # prompt is the positional `[messages...]` argument.

@@ -103,6 +103,11 @@ defmodule Shuttle.Harness do
   """
   @callback dialog_answer(String.t()) :: [:escape]
   @doc """
+  What the box the human types in holds, read from the terminal's styled
+  `screen` before anything is pasted into it (`Shuttle.Terminal.Composer`).
+  """
+  @callback composer(String.t()) :: Shuttle.Terminal.Composer.t()
+  @doc """
   The quota group (a `key` of `Shuttle.Quota`'s answer for this harness) whose
   limit ended the last turn, read from the terminal `screen`, or nil.
   """

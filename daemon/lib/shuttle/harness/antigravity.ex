@@ -38,7 +38,9 @@ defmodule Shuttle.Harness.Antigravity do
   @impl true
   def takes_paste?, do: true
   @impl true
-  def submits_at_once?, do: false
+  def submits_at_once?, do: true
+  @impl true
+  def composer(screen), do: Shuttle.Terminal.Composer.ruled(screen, ">")
   # At its quota limit agy ends the turn on a menu with "Add AI credits"
   # selected, which a pasted message's Enter would choose. The menu stays after
   # the quota resets. Its footer must stand at the bottom of the screen, so the

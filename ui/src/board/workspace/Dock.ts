@@ -599,6 +599,7 @@ export class Dock {
       if (result.ok) {
         this.onSaved()
         this.onSent?.()
+        if (result.notice) showToast(result.notice, 'warning', 8000)
         if (result.tmuxSession && !coarsePointer() && !this.keepPlace) this.onOpenWorker?.(result.tmuxSession, card.originId)
         return true
       }

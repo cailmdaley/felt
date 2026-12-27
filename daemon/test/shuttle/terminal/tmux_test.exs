@@ -15,7 +15,7 @@ defmodule Shuttle.Terminal.TmuxTest do
 
   test "paste stages its message in a private unpredictable file and removes it" do
     Env.put_app_env(:paste_submit_delay_ms, 0)
-    assert :ok = Tmux.paste(Runner, "worker", "private message")
+    assert :ok = Tmux.paste(Runner, "worker", "private message", false)
     assert_received {:buffer, buffer, path, mode, "private message"}
     assert buffer =~ ~r/^shuttle-paste-[0-9a-f]{24}$/
     assert Path.basename(path) == buffer

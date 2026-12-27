@@ -335,7 +335,10 @@ defmodule Shuttle.Test.FeltStoreRunner do
 
   @linger_pid 4242
 
-  @doc "What `tmux capture-pane` shows on every worker's screen."
+  # An empty Claude input box.
+  @empty_composer "────\n❯ \n────\n"
+
+  @doc "What `tmux capture-pane` shows on every worker's screen; unset, a styled capture shows an empty Claude input box."
   def set_screen(text), do: Agent.update(server(), &Map.put(&1, :screen, text))
 
   def tmux_sessions, do: Agent.get(server(), &MapSet.to_list(&1.tmux_sessions))
@@ -839,7 +842,8 @@ defmodule Shuttle.Test.FeltStoreRunner do
         end)
 
       command == "tmux" and hd(args) == "capture-pane" ->
-        {Agent.get(server(), &Map.get(&1, :screen, "")), 0}
+        unset = if "-e" in args, do: @empty_composer, else: ""
+        {Agent.get(server(), &Map.get(&1, :screen, unset)), 0}
 
       command == "tmux" and hd(args) == "rename-session" ->
         ["rename-session", "-t", target, new_name] = args

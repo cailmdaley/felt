@@ -41,7 +41,10 @@ type Consumption struct {
 	Action  string   `json:"action"`
 	Members []string `json:"members,omitempty"`
 	Turn    bool     `json:"turn,omitempty"`
-	Held    string   `json:"held,omitempty"`
+	// Held says what keeps a wanted wake back: "cost", or "composer", when the
+	// worker's terminal holds text its human has not sent; Detail then says so.
+	Held   string `json:"held,omitempty"`
+	Detail string `json:"detail,omitempty"`
 	// Followup marks a wake sent while the worker was busy in a turn.
 	Followup bool `json:"followup,omitempty"`
 	// Launching marks a wait for a fiber with no worker while a launch
@@ -313,6 +316,10 @@ func consumePass(ctx context.Context, env *sysenv.Env, fiber, host string, w Wor
 	}
 	attempt := newConsumedAttempt(w, selected, action == "wake")
 	sent, err := sendBatch(ctx, env, root, host, &attempt, send)
+	if attempt.ErrorCode == composerHeld {
+		result.Held, result.Detail = "composer", attempt.Receipt.Detail
+		return result, errors.Join(errs...)
+	}
 	if sent {
 		result.Action, result.Members = action, append(result.Members, attempt.Members...)
 		result.Followup = result.Followup || (w.Busy && action == "wake")

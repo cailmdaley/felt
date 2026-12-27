@@ -713,7 +713,11 @@ defmodule Shuttle.Voice.TranscriptRelay.Worker do
               )
 
             :waiting ->
-              Map.put(last, "detail", "#{batch["origin"]} can't be reached; trying again.")
+              Map.put(
+                last,
+                "detail",
+                held(result) || "#{batch["origin"]} can't be reached; trying again."
+              )
 
             :failed ->
               Map.put(last, "detail", inspect(result))
@@ -756,7 +760,18 @@ defmodule Shuttle.Voice.TranscriptRelay.Worker do
       do: Map.merge(batch, %{"unreachable_since" => since, "retry_at" => now + @retry_ms})
   end
 
-  defp delivery_outcome({status, body}) when status in 200..299 do
+  # The owner's inbox keeps the words and delivers them itself.
+  defp held({_, %{held: true, detail: detail}}), do: detail
+  defp held({_, %{"held" => true, "detail" => detail}}), do: detail
+  defp held(_), do: nil
+
+  defp delivery_outcome({status, body} = result) when status in 200..299 do
+    if held(result), do: :waiting, else: delivered(body)
+  end
+
+  defp delivery_outcome(_), do: :failed
+
+  defp delivered(body) do
     case Map.fetch(body, :delivered) do
       {:ok, true} ->
         :delivered
@@ -775,8 +790,6 @@ defmodule Shuttle.Voice.TranscriptRelay.Worker do
         end
     end
   end
-
-  defp delivery_outcome(_), do: :failed
 
   defp persist!(%{config: config, persisted: config} = state), do: state
 
