@@ -22,8 +22,8 @@ func (a *app) questionsCmd() *cobra.Command {
 		Use:   `questions ["words"]`,
 		Short: "List what the notes have asked and tried",
 		Long: `Lists the questions on file, the ones with the most lines first: how far any
-attempt got (answered, partly, open), how many attempts there are, and how many
-notes ask it. With words, the questions nearest to them; with a question's own
+attempt got (answered, partly, open), how many attempts there are, how many notes ask
+it, and the note that got furthest. With words, the questions nearest to them; with a question's own
 words, everything tried on it and who asks it.
 
 Questions live in the notes that file them (felt tried, felt asks), and notes
@@ -341,9 +341,13 @@ func answerWord(answered string) string {
 	}
 }
 
+// writeQuestions lists questions, each with the note that got furthest on it.
 func writeQuestions(w io.Writer, questions []*felt.Question) {
 	for _, q := range questions {
 		fmt.Fprintf(w, "  %-8s  %3d tried  %2d ask  %s\n", answerWord(q.Answered()), len(q.Tried), len(q.Asked), q.Text)
+		if len(q.Tried) > 0 && q.Answered() != "no" {
+			fmt.Fprintf(w, "            in %s\n", q.Furthest().Note.Address)
+		}
 	}
 }
 
