@@ -294,8 +294,8 @@ void main(){
   c+=(min(alb,vec3(.30))*.9+.035)*firelight(uv)*(.55+.45*N.y);
   if(uLens>.001){ float g=dot(c,vec3(.3,.55,.15)); vec3 q=mix(vec3(g)*.42*vec3(.8,.95,1.15),vec3(1.25,.34,.08)*(g*1.5+.05),smoothstep(.2,.8,bad)); c=mix(c,q,uLens); }
   // the border of the country that is marked: a line as wide whatever the distance, a glow inside it, the rest a little back
-  if(uPicked>.001){ float d=(texture(uLit,uv).a*2.-1.)*1.6, w=max(px*1.4,.012), e=1.-smoothstep(w*.55,w*1.25,abs(d)), g=step(0.,d)*exp(-d*2.6/max(1.,px*14.)); vec3 gold=vec3(1.,.74,.34)*mix(1.,.34,uNight);
-    c=mix(c,mix(vec3(dot(c,vec3(.3,.55,.15))),c,.72)*.74,smoothstep(.05,-.35,d)*uPicked); c=mix(c,gold*1.5,(e*.92+g*.16)*uPicked); }
+  if(uPicked>.001){ float d=(texture(uLit,uv).a*2.-1.)*1.6, w=max(px*1.4,.012), e=1.-smoothstep(w*.55,w*1.25,abs(d)), g=step(0.,d)*exp(-d*2.6/max(1.,px*14.)); vec3 pale=vec3(.80,.90,1.)*mix(1.,.34,uNight); // cool, since a path is gold
+    c=mix(c,mix(vec3(dot(c,vec3(.3,.55,.15))),c,.72)*.74,smoothstep(.05,-.35,d)*uPicked); c=mix(c,pale*1.5,(e*.92+g*.16)*uPicked); }
   float mi=mist(vP,uv); vec3 mc=(uAmb*1.15+uSunCol*.30*cl); c=mix(c,mc,mi);
   o=vec4(through(vAir,c),1.); }`
 
