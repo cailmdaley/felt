@@ -3170,6 +3170,7 @@ export class MapPage {
   /** Show, with nothing selected, what needs the human and what is running, or the shape of the notes. */
   private openNow(side: 'now' | 'notes' = 'now'): void {
     if (!this.atlas) return
+    this.untell()
     this.clearSelected()
     this.side = side
     this.nowOpen = true

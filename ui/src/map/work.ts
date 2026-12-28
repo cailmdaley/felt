@@ -67,11 +67,11 @@ export function needWords(city: Pick<PlacedCity, 'askText' | 'phase' | 'turn' | 
   return city.outcome || (city.turn === 'blocked' ? 'Blocked, and gave no reason.' : 'Waiting on you.')
 }
 
-/** What a thread's worker says it is working out, a sentence each, the last with how long ago it said so. */
+/** What a thread's worker says it is working out, a sentence each, then how long ago it said so. */
 export function thinkingWords({ thinking }: Pick<PlacedCity, 'thinking'>, now: number): string[] {
   if (!thinking) return []
   const said = [`“${thinking.text}”`, ...(thinking.unsure ? [`Least sure of: “${thinking.unsure}”`] : [])]
-  return [...said, `Said ${relativeAge(thinking.at, now, { short: true })}`]
+  return [...said, `Said ${relativeAge(thinking.at, now)}`]
 }
 
 /** What goes to a worker with words written under its light, so that its answer comes back there. */

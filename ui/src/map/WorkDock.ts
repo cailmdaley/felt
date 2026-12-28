@@ -33,7 +33,7 @@ export class WorkDock {
   readonly el = document.createElement('div')
   private readonly hooks: WorkDockHooks
   private readonly boxes = new Map<string, MessageBox>()
-  private readonly quote = document.createElement('p')
+  private readonly quote = document.createElement('div')
   private readonly slot = document.createElement('div')
   private readonly foot = document.createElement('p')
   private shown = ''
@@ -79,7 +79,10 @@ export class WorkDock {
     if (asking) this.sentTo = ''
     // A prompt in the terminal takes keys, not a message.
     const atPrompt = asking && !city.askText && city.phase === 'attention'
-    this.text(this.quote, asking ? needWords(city) : thinkingWords(city, Date.now()).join('\n'))
+    const words = asking ? [needWords(city)] : thinkingWords(city, Date.now())
+    this.quote.replaceChildren(...words.map(text => Object.assign(document.createElement('p'), { textContent: text })))
+    this.quote.classList.toggle('thinking', !asking)
+    this.quote.hidden = !words.length
     const kind = asking ? 'answer' : 'say'
     this.show(
       atPrompt ? `prompt:${key}` : `${kind}:${key}`,
@@ -88,7 +91,7 @@ export class WorkDock {
         : () =>
             new MessageBox({
               label: asking ? `Answer ${city.name}` : `Message ${city.name}`,
-              placeholder: asking ? 'Your answer' : SAY[city.state] ?? 'Say something to pick this up again',
+              placeholder: asking ? 'Your answer' : city.thinking ? 'Answer it, or ask it something' : SAY[city.state] ?? 'Say something to pick this up again',
               button: asking ? 'Answer' : 'Send',
               send: (text, id) => this.send(this.city ?? city, text, id),
             }),

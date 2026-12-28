@@ -52,6 +52,8 @@ Diagonal agrees to 3%. `validate/offdiag.py` loads the mocks; plotting is unfini
 3. **Work.** Decide rather than ask; when a choice is load-bearing, make it and lay out the alternatives in the tapestry.
 4. **Keep the surfaces current.** Refresh Status and outcome at each transition so another session could take over at any moment. Every worker reads the whole constitution at launch, so keep it short: rewrite a long Status before adding, and give a finding that outgrows a few lines a sub-fiber and one linked sentence. Commit as you go, and see background jobs through before you leave.
 
+**Say what you are thinking.** `shuttle thinking "<what you are trying to figure out>" --unsure "<the choice you are least sure of>"` puts your words on your light on the human's Fleet Map, where they can answer. Say it once the work has a real question, and again when the question moves on: a sentence each, for someone who has lost touch with this work, naming things as the field does. When their words come from the map, answer there the same way.
+
 ## Leaving
 
 **A stop the human will review starts with the tapestry.** Before you leave work for the human, whether by `close`, `ask` or waiting in chat for them to look, rewrite `tapestry.html` so it is true and useful right now; outcome and Status don't stand in for it. `close` and `ask` refuse on a top-level oneshot whose page predates your dispatch. A routine thread its orchestrator will temper needs only its outcome; a thread whose result is headed for the human (a decision, comparison, benchmark, visual artifact) writes its tapestry before closing.

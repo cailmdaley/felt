@@ -1711,6 +1711,23 @@ html.map-page body {
   user-select: text;
 }
 
+.pg-map .map-work-quote p {
+  margin: 0;
+}
+
+.pg-map .map-work-quote.thinking {
+  font-size: var(--type-row);
+}
+
+.pg-map .map-work-quote.thinking p + p {
+  margin-top: 6px;
+}
+
+.pg-map .map-work-quote.thinking p:last-child {
+  font-size: var(--type-note);
+  color: var(--map-muted);
+}
+
 .pg-map .map-work-foot,
 .pg-map .map-say-note {
   margin: 0;
@@ -1766,10 +1783,6 @@ html.map-page body {
 
 /* What a thread asks, under its name. */
 .pg-map .rd-row-quote {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-  overflow: hidden;
   margin: 2px 0;
   font-size: var(--type-label);
   line-height: var(--leading-ui);
