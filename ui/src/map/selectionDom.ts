@@ -160,7 +160,7 @@ function rowItem(row: Row, h: SelectionHandlers, locate: boolean): HTMLLIElement
   else link.type = 'button'
   link.dataset.target = row.target.kind
   if (row.state) link.append(el('span', `rd-row-dot ${row.state}`))
-  const text = el('span', `rd-row-text${row.whole ? ' whole' : ''}`)
+  const text = el('span', 'rd-row-text')
   text.append(el('span', 'rd-row-name', row.name))
   if (row.quote) text.append(el('span', 'rd-row-quote', row.quote))
   if (row.meta) text.append(el('span', 'rd-row-meta', row.meta))

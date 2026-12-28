@@ -74,10 +74,8 @@ export class Homes {
     return { kind: 'fiber', id: note, name: this.name(note), status: this.notes.get(note)?.status, district: this.region(note)?.id ?? note }
   }
   /** The places a region lies in, down to it. */
-  path(region: PlacedRegion | undefined): string {
-    return regionChain(this.atlas, region?.id, this.regions)
-      .map(r => r.name)
-      .join(' › ')
+  path(region: PlacedRegion | undefined): string[] {
+    return regionChain(this.atlas, region?.id, this.regions).map(r => r.name)
   }
 }
 
@@ -97,7 +95,7 @@ export function openSection(questions: readonly Question[], place: string, homes
   return [
     {
       title: 'Still open here',
-      rows: here.slice(0, QUESTIONS_SHOWN).map(({ text, note }) => ({ key: `open:${text}`, name: text, meta: homes.name(note), whole: true, target: homes.target(note) })),
+      rows: here.slice(0, QUESTIONS_SHOWN).map(({ text, note }) => ({ key: `open:${text}`, name: text, meta: homes.name(note), target: homes.target(note) })),
       ...(rest > 0 ? { more: `and ${rest} more` } : {}),
     },
   ]
@@ -108,7 +106,8 @@ export function openSection(questions: readonly Question[], place: string, homes
 /** A village agents go to from a place, or a single note where that lies in the same village. */
 export interface Way {
   name: string
-  where: string
+  /** The places it lies in, from the largest down. */
+  where: readonly string[]
   target: Target
   /** The note there that was opened most, where its path ends. */
   note: string
@@ -161,7 +160,7 @@ export function waysSection(ways: readonly Way[], now: number): Section[] {
   return [
     {
       title: 'Where agents go from here',
-      rows: ways.map(w => ({ key: wayKey(w), name: w.name, meta: [w.where, `${plural(w.sessions, 'step')}, ${last(w.week)}`].filter(Boolean).join(' · '), target: w.target })),
+      rows: ways.map(w => ({ key: wayKey(w), name: w.name, meta: [w.where.join(' › '), `${plural(w.sessions, 'step')}, ${last(w.week)}`].filter(Boolean).join(' · '), target: w.target })),
     },
   ]
 }

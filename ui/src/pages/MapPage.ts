@@ -43,7 +43,6 @@ import {
 } from '../map/framing.js'
 import { limit, nudged, placeAt, screenToTable, settle, squared, tableMoves, tableToScreen, type TableView } from '../map/tableCamera.js'
 import {
-  HOLD_MS,
   IDLE,
   busy,
   doubleTapView,
@@ -126,7 +125,7 @@ import {
   type Step,
   type Way,
 } from '../map/findings.js'
-import { NameCard } from '../map/NameCard.js'
+import { NameCard, type Told } from '../map/NameCard.js'
 import { WayMarks, type WayMark } from '../map/WayMarks.js'
 import { footpaths, type Piece } from '../map/ways.js'
 import { spread } from '../map/land/spread.js'
@@ -139,7 +138,7 @@ import {
   continentSizeTier,
   farEdge,
   isNightHour,
-  placeWords,
+  SPREAD_LETTERS,
   rimOf,
   spreadAreaWords,
   spreadLetters,
@@ -163,8 +162,6 @@ const TRACKPAD_PX = 100
 /** How brightly the ways out of a place are picked out: all alike, and the others while one is pointed at. */
 const WAY_LIT = 0.14
 const WAY_DIM = 0.05
-/** Names in the panel, the list and the path at the top that a line can cut short. */
-const CUT_NAMES = '.rd-title, .rd-row-name, .res-title, .map-crumb, .rd-btn.back, .map-host-name'
 const VIEW_KEY = 'fleet-map:view'
 /** localStorage key for the threads as they stood when the human last looked away. */
 const VISIT_KEY = 'fleet-map:visit'
@@ -194,6 +191,8 @@ const COUNTRY_NAMED = 120
 const CONTINENT_SPREAD = [0, 6] as const
 /** The letter spacing of a country's name, in CSS px: its least, and its most when its land is wide. */
 const COUNTRY_SPREAD = [0, 4] as const
+/** The widest a place's name of several lines is set, px. */
+const AREA_WRAP_MOST = 280
 
 export const TERRAIN_TIMEOUT_MS = 45_000
 /** Reads tried before the page offers Retry: the daemon keeps building past a page's timeout, so the next read usually finds the map done. */
@@ -241,9 +240,8 @@ export class MapPage {
   private readonly searchCount = document.createElement('span')
   private readonly searchClose = document.createElement('button')
   private readonly searchList = document.createElement('ul')
-  /** The whole name of what is pointed at on the map, and of a row of the panel. */
+  /** What is pointed at on the map, or by a way's row in the panel. */
   private readonly card = new NameCard()
-  private readonly rowCard = new NameCard(true)
   private readonly toastEl = document.createElement('div')
   private readonly loadingEl = document.createElement('div')
   private readonly loadingMsg = document.createElement('div')
@@ -588,7 +586,6 @@ export class MapPage {
       this.surface.el,
       this.searchModal,
       this.card.el,
-      this.rowCard.el,
       this.carryEl,
       this.toastEl,
       this.loadingEl,
@@ -596,7 +593,7 @@ export class MapPage {
   }
 
   private bindUiEvents(): void {
-    this.bindNames()
+    this.bindRows()
     // What a press, a key or an edit opens or closes moves labels, so it draws
     for (const type of ['pointerdown', 'wheel', 'keydown', 'click', 'input']) {
       this.el.addEventListener(type, () => this.invalidate(), { capture: true, passive: true })
@@ -1338,7 +1335,7 @@ export class MapPage {
     const { name, where } = this.ways[i]
     const label = this.placedLabels.find(({ item }) => this.wayTo(item) === i)
     const rect = label ? rectOf(label.rect) : this.wayMarks.spot(i, this.view, this.vp(), bounds)
-    if (rect) this.card.over(rect, bounds, name, where, label?.item.el ?? this.wayMarks.signOf(i), finger)
+    if (rect) this.card.over(rect, bounds, { name, places: where, about: '' }, label?.item.el ?? this.wayMarks.signOf(i), finger)
   }
 
   /** Nothing on the map is pointed at. */
@@ -1347,62 +1344,19 @@ export class MapPage {
     this.pointAt(-1)
   }
 
-  /** The panel, the list and the path at the top tell a name they cut short, to a mouse over it or a finger held on it. */
-  private bindNames(): void {
-    let hold = 0
-    let held = false
-    const tell = (e: PointerEvent, finger: boolean): void => {
-      const at = e.target as Element
-      const row = at.closest<HTMLElement>('.rd-row-item')
-      const i = row ? this.ways.findIndex(w => wayKey(w) === row.dataset.key) : -1
-      if (i < 0) this.untell()
-      else if (i !== this.pointed) this.tellWay(i)
-      const text = (row ?? at.closest('.map-search-results li, .map-crumb, .rd-btn, .map-host'))?.querySelector<HTMLElement>(CUT_NAMES) ?? at.closest<HTMLElement>(CUT_NAMES)
-      if (!text || (text.scrollWidth <= text.clientWidth && text.scrollHeight <= text.clientHeight + 4)) {
-        this.rowCard.hide()
-        return
-      }
-      const root = this.el.getBoundingClientRect()
-      const r = text.getBoundingClientRect()
-      const { width: x1, height: y1 } = this.viewportSize()
-      this.rowCard.over(
-        { x0: r.left - root.left, y0: r.top - root.top, x1: r.right - root.left, y1: r.bottom - root.top },
-        { x0: 0, y0: 0, x1, y1 },
-        text.textContent ?? '',
-        '',
-        text,
-        finger ? { x: e.clientX - root.left, y: e.clientY - root.top } : null,
-      )
-    }
-    const over = (): void => {
-      clearTimeout(hold)
-      this.rowCard.hide()
-      this.untell()
-    }
-    const onCanvas = (e: Event): boolean => this.canvasHost.contains(e.target as Node)
+  /** A mouse over a way's row in the panel picks out its path and tells its end. */
+  private bindRows(): void {
+    const away = (): void => this.untell()
     this.el.addEventListener('pointerover', e => {
-      if (e.pointerType === 'mouse' && !onCanvas(e)) tell(e, false)
+      if (e.pointerType !== 'mouse' || this.canvasHost.contains(e.target as Node)) return
+      const key = (e.target as Element).closest<HTMLElement>('.rd-row-item')?.dataset.key
+      const i = key ? this.ways.findIndex(w => wayKey(w) === key) : -1
+      if (i < 0) away()
+      else if (i !== this.pointed) this.tellWay(i)
     })
-    this.el.addEventListener('pointerleave', e => e.pointerType === 'mouse' && over())
-    this.el.addEventListener('pointerdown', e => {
-      held = false
-      if (onCanvas(e)) return
-      over()
-      if (e.pointerType !== 'mouse') hold = window.setTimeout(() => ((held = true), tell(e, true)), HOLD_MS)
-    })
-    for (const type of ['pointerup', 'pointercancel'] as const) this.el.addEventListener(type, e => e.pointerType !== 'mouse' && !onCanvas(e) && over())
-    this.el.addEventListener('scroll', over, true)
-    // Letting go of a name that was told chooses nothing.
-    this.el.addEventListener(
-      'click',
-      e => {
-        if (!held) return
-        held = false
-        e.preventDefault()
-        e.stopPropagation()
-      },
-      true,
-    )
+    this.el.addEventListener('pointerleave', e => e.pointerType === 'mouse' && away())
+    this.el.addEventListener('pointerdown', e => !this.canvasHost.contains(e.target as Node) && away())
+    this.el.addEventListener('scroll', away, true)
   }
 
   private setMode(mode: LightingMode): void {
@@ -1687,17 +1641,14 @@ export class MapPage {
         pushChain(pinned.id)
       } else if (pinned.isTile) {
         pushChain(pinned.id ?? pinned.continent)
-      } else if (pinned.isPlainFiber) {
+      } else {
         const rid = pinned.regionId || pinned.area || pinned.continent
         pushChain(rid)
+        // A place's own note goes by the place's name, which is said once.
         if (pinned.id !== rid) {
           targets.push(pinned)
           names.push(pinned.name)
         }
-      } else {
-        pushChain(pinned.regionId || pinned.area || pinned.continent)
-        targets.push(pinned)
-        names.push(pinned.name)
       }
     } else if (r && near) {
       const hit = this.landHitAt({ x: (r.x0 + r.x1) / 2, y: (r.y0 + r.y1) / 2 })
@@ -1988,7 +1939,8 @@ export class MapPage {
       b.type = 'button'
       const depthCls = r.depth === 2 ? ' county' : r.depth >= 3 ? ' estate' : ''
       b.className = 'area-label' + depthCls + (c.shared || r.shared ? ' shared' : '')
-      const { words, cut } = placeWords(r.name)
+      const words = r.name.split(/\s+/).filter(Boolean)
+      const spreads = r.name.length <= SPREAD_LETTERS
       const wordEls: HTMLSpanElement[] = []
       const children: Node[] = []
       let letterGaps = 0
@@ -1996,9 +1948,11 @@ export class MapPage {
         if (wi > 0) children.push(document.createTextNode(' '))
         const wEl = document.createElement('span')
         wEl.className = 'al-word'
-        const chars = [...words[wi]]
-        letterGaps += Math.max(0, chars.length - 1)
-        wEl.replaceChildren(...chars.map(ch => Object.assign(document.createElement('span'), { textContent: ch })))
+        if (spreads) {
+          const chars = [...words[wi]]
+          letterGaps += Math.max(0, chars.length - 1)
+          wEl.replaceChildren(...chars.map(ch => Object.assign(document.createElement('span'), { textContent: ch })))
+        } else wEl.textContent = words[wi]
         wordEls.push(wEl)
         children.push(wEl)
       }
@@ -2010,7 +1964,6 @@ export class MapPage {
         el: b,
         wordEls,
         letterGaps,
-        cut,
         p: { x: r.x, y: this.groundAt(r.x, r.z) + 0.1, z: r.z },
         area,
         region: r,
@@ -2255,7 +2208,7 @@ export class MapPage {
         ? this.pinned.id
         : this.pinned.regionId || this.pinned.area || this.pinned.continent
       if (pinnedRegionId) {
-        const selfId = this.pinned.isTile ? this.pinned.id : ''
+        const selfId = this.pinned.id
         const chain = regionChain(this.atlas, pinnedRegionId, this.regionById).filter(r => r.id !== selfId)
         for (const r of chain.slice(-2)) selectedAncestors.add(r.id)
       }
@@ -2315,7 +2268,8 @@ export class MapPage {
       .map(l => ({ l, sel: isSelected(l) }))
       .map(x => ({
         ...x,
-        want: this.labelWanted(x.l, x.sel, town, selectedAncestors),
+        // The name of a place whose own note is selected is on the note's tag.
+        want: this.labelWanted(x.l, x.sel, town, selectedAncestors) && (x.sel || x.l.kind !== 'area' || x.l.region?.id !== this.pinned?.id),
         rank: this.labelRank(x.l, x.sel, selectedAncestors),
       }))
       .map(x => ({ ...x, far: x.want ? this.uppAt(x.l.p) : 0 }))
@@ -2424,7 +2378,7 @@ export class MapPage {
         const regExtent = l.region?.extent ?? l.area?.extent ?? 0
         const across = regExtent / far
         const canWrap = Boolean(l.wordEls && l.wordEls.length >= 2)
-        const wrapMax = canWrap ? Math.max(84, Math.ceil(wBase * 0.58)) : undefined
+        const wrapMax = canWrap ? Math.min(AREA_WRAP_MOST, Math.max(84, Math.ceil(wBase * 0.58))) : undefined
 
         // Build candidate offsets, starting with anchor and inland nudges toward the continent's centre.
         const areaOffsets: Array<[number, number]> = [[0, 0]]
@@ -2789,6 +2743,7 @@ export class MapPage {
   }
 
   private openSearch(initialQuery = ''): void {
+    this.untell()
     this.searchOpen = true
     this.searchModal.classList.add('open')
     this.searchModal.setAttribute('aria-hidden', 'false')
@@ -3870,7 +3825,7 @@ export class MapPage {
     else this.select(target.item, target.how, target.at)
   }
 
-  /** A mouse at rest names what a click there would select, where a label cuts the name short or none stands. */
+  /** A mouse at rest tells what a click there would select. */
   private onHover(p: Point): void {
     if (!this.landscape) return
     const target = this.pickTarget(p, 'mouse')
@@ -3904,32 +3859,27 @@ export class MapPage {
     const land = item.isContinent || item.isTile
     const placed = 'label' in target ? this.placedLabels.find(l => l.item === target.label) : land ? undefined : this.placedLabels.find(l => (l.item.plain ?? l.item.node)?.id === item.id)
     // A country's name that stands whole says enough.
-    if ('label' in target && land && !target.label.cut) {
+    if ('label' in target && land) {
       this.card.hide()
       return
     }
-    const [title, sub] = this.words(item, Boolean(placed))
-    if (placed) this.card.over(rectOf(placed.rect), bounds, title, sub, placed.item.el, finger ? p : null)
-    else this.card.beside(p, bounds, title, sub, finger)
+    const told = this.words(item)
+    if (placed) this.card.over(rectOf(placed.rect), bounds, told, placed.item.el, finger ? p : null)
+    else this.card.beside(p, bounds, told, finger)
   }
 
-  /** An item's name and what it is; a place is named by the way to it unless `alone`. */
-  private words(item: PinSelectionItem, alone: boolean): [title: string, sub: string] {
-    const path = (id: string | undefined): string =>
-      this.atlas && id
-        ? regionChain(this.atlas, id)
-            .map(r => r.name)
-            .join(' › ')
-        : ''
-    if (item.isContinent) return [item.name, [`${formatCount(item.total)} fibers`, item.cities ? `${item.cities} threads` : ''].filter(Boolean).join(' · ')]
-    if (item.isPlainFiber) {
-      return [item.name, [path(item.regionId || item.area) || item.continent, item.isDirectory ? 'hall' : item.status, item.citers ? `${item.citers} cited` : ''].filter(Boolean).join(' · ')]
-    }
-    if (item.isTile) {
-      const chain = path(item.id) || `${item.continentName} › ${item.areaName}`
-      return [alone ? item.areaName : chain, `${formatCount(item.mass || 0)} fibers`]
-    }
-    return [item.name, [stateWord(item), item.origin || item.host].filter(Boolean).join(' · ')]
+  /** An item's name, the places it lies in and what it is. */
+  private words(item: PinSelectionItem): Told {
+    const places = (id: string | undefined): string[] => (this.atlas && id ? regionChain(this.atlas, id).map(r => r.name) : [])
+    if (item.isContinent) return { name: item.name, places: [], about: [`${formatCount(item.total)} fibers`, item.cities ? `${item.cities} threads` : ''].filter(Boolean).join(' · ') }
+    if (item.isTile) return { name: item.areaName, places: item.id ? places(item.id).slice(0, -1) : [item.continentName], about: `${formatCount(item.mass || 0)} fibers` }
+    const around = item.regionId || item.area || item.continent
+    // A place's own note goes by the place's name, which is told once.
+    const lies = places(around).slice(0, around === item.id ? -1 : undefined)
+    const about = item.isPlainFiber
+      ? [item.isDirectory ? 'hall' : item.status, item.citers ? `${item.citers} cited` : '']
+      : [stateWord(item), item.origin || item.host]
+    return { name: item.name, places: lies, about: about.filter(Boolean).join(' · ') }
   }
 
   /** The middle of the open map. */

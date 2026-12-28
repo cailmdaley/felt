@@ -40,8 +40,6 @@ export interface Row {
   state?: string
   /** A worker's own words, set under the name in full. */
   quote?: string
-  /** Its name is a sentence, shown in full. */
-  whole?: boolean
   /** How big the place is beside the others listed, and how much of it is untended, both 0 to 1. */
   bar?: { size: number; part: number }
   target: Target
