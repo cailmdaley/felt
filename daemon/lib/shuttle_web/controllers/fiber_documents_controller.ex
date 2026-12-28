@@ -37,7 +37,9 @@ defmodule ShuttleWeb.FiberDocumentsController do
       route_origin: 4,
       etag_hash: 1,
       if_none_match?: 2,
+      pack_cached_json: 2,
       remember_validator: 3,
+      serve_cached_json: 2,
       weak_etag: 1
     ]
 
@@ -363,20 +365,18 @@ defmodule ShuttleWeb.FiberDocumentsController do
     versions = composite_versions(params["archived"])
     snap = composite_snapshot(versions, params)
 
-    conn =
-      conn
-      |> put_resp_header("etag", snap.etag)
-      |> put_resp_header("cache-control", "no-cache")
-
     cond do
-      if_none_match?(conn, snap.etag) ->
-        send_resp(conn, 304, "")
+      if_none_match?(conn, snap.cached.etag) ->
+        serve_cached_json(conn, snap.cached)
 
       changed = changed_rows(conn, params, snap.body, snap.hashes) ->
-        json(conn, changed)
+        conn
+        |> put_resp_header("etag", snap.cached.etag)
+        |> put_resp_header("cache-control", "no-cache")
+        |> json(changed)
 
       true ->
-        conn |> put_resp_content_type("application/json") |> send_resp(200, snap.encoded)
+        serve_cached_json(conn, snap.cached)
     end
   end
 
@@ -403,7 +403,8 @@ defmodule ShuttleWeb.FiberDocumentsController do
               parts = {params["archived"], body.host, body.origins, hashes}
               etag = weak_etag(parts)
               RowChanges.remember(etag, hashes)
-              snap = %{etag: etag, body: body, hashes: hashes, encoded: Jason.encode!(body)}
+              cached = pack_cached_json(etag, Jason.encode!(body))
+              snap = %{cached: cached, body: body, hashes: hashes}
               Shuttle.RuntimeCache.put(key, snap, @composite_cache_ms)
               snap
           end

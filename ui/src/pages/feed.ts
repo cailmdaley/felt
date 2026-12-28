@@ -163,7 +163,10 @@ export class PageFeed {
     if (this.live.feed) this.readOwn()
     this.live.start()
     if (document.visibilityState === 'visible') void this.live.read()
-    if (this.pollsSends) this.pollSends(false)
+    // On a fixed thread page without cached feed yet, wait until the first live
+    // read lands before polling fleet-wide sent files so it doesn't contend with
+    // the initial composite + tapestry requests on HTTP/1.1.
+    if (this.pollsSends && (this.wholeBoard || this.live.feed)) this.pollSends(false)
     if (this.wholeBoard) this.board.readBoard()
   }
   stop(): void {
@@ -262,6 +265,7 @@ export class PageFeed {
       this.failure = null
       this.reads++
       this.readOwn()
+      if (this.pollsSends && !this.sends.loaded && this.sendsTimer === undefined) this.pollSends(false)
       // The first records are read beside the first board, from `start`.
       if (this.wholeBoard && this.reads > 1) this.board.readBoard()
     } else this.failure = this.live.state === 'booting' ? 'The daemon is starting…' : daemonErrorMessage(this.live.error)

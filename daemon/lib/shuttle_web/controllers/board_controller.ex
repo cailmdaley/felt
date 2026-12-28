@@ -11,6 +11,9 @@ defmodule ShuttleWeb.BoardController do
       json_with_validator: 3,
       bad_param: 2,
       etag_hash: 1,
+      pack_cached_json: 2,
+      serve_cached_json: 2,
+      weak_etag: 1,
       rotating_file_tokens: 1
     ]
 
@@ -25,22 +28,21 @@ defmodule ShuttleWeb.BoardController do
     key = {__MODULE__, :family_response, etag_hash(versions)}
 
     case RuntimeCache.peek(key) do
-      {:ok, %{etag: etag, encoded: encoded}} ->
-        serve_cached_json(conn, etag, encoded)
+      {:ok, cached} ->
+        serve_cached_json(conn, cached)
 
       :miss ->
         SingleFlight.run(key, fn ->
           case RuntimeCache.peek(key) do
-            {:ok, %{etag: etag, encoded: encoded}} ->
-              {:cached, etag, encoded}
+            {:ok, cached} ->
+              {:cached, cached}
 
             :miss ->
               case build_family_body(params, versions) do
                 {:ok, body} ->
-                  etag = ShuttleWeb.RelayHelpers.weak_etag(body)
-                  encoded = Jason.encode!(body)
-                  RuntimeCache.put(key, %{etag: etag, encoded: encoded}, @family_cache_ms)
-                  {:cached, etag, encoded}
+                  cached = pack_cached_json(weak_etag(body), Jason.encode!(body))
+                  RuntimeCache.put(key, cached, @family_cache_ms)
+                  {:cached, cached}
 
                 error ->
                   error
@@ -48,23 +50,12 @@ defmodule ShuttleWeb.BoardController do
           end
         end)
         |> case do
-          {:cached, etag, encoded} -> serve_cached_json(conn, etag, encoded)
+          {:cached, cached} -> serve_cached_json(conn, cached)
           {:error, {:bad_param, key}} -> bad_param(conn, key)
           {:error, :missing_scope} -> conn |> put_status(400) |> json(%{error: "fiber or session is required"})
           {:error, reason} -> conn |> put_status(503) |> json(%{error: reason})
         end
     end
-  end
-
-  defp serve_cached_json(conn, etag, encoded) do
-    conn =
-      conn
-      |> put_resp_header("etag", etag)
-      |> put_resp_header("cache-control", "no-cache")
-
-    if ShuttleWeb.RelayHelpers.if_none_match?(conn, etag),
-      do: send_resp(conn, 304, ""),
-      else: conn |> put_resp_content_type("application/json") |> send_resp(200, encoded)
   end
 
   # Everything `build_family_body/2` reads, by version where it is many records.

@@ -344,6 +344,59 @@ defmodule ShuttleWeb.RelayHelpers do
   def weak_etag(parts), do: ~s(W/"#{etag_hash(parts)}")
 
   @doc """
+  Pack a pre-encoded JSON response with its ETag and pre-compressed gzip bytes
+  so cached snapshots skip per-request JSON encoding and gzip compression.
+  """
+  def pack_cached_json(etag, encoded) when is_binary(etag) and is_binary(encoded) do
+    %{etag: etag, encoded: encoded, gzipped: :zlib.gzip(encoded)}
+  end
+
+  @doc """
+  Serve a packed cached JSON response (`pack_cached_json/2`), answering 304 on
+  a matching `If-None-Match` and sending the pre-compressed gzip bytes when the
+  client accepts `gzip`.
+  """
+  def serve_cached_json(conn, %{etag: etag, encoded: encoded, gzipped: gzipped}) do
+    conn =
+      conn
+      |> put_resp_header("etag", etag)
+      |> put_resp_header("cache-control", "no-cache")
+      |> put_resp_header("vary", "accept-encoding")
+
+    cond do
+      if_none_match?(conn, etag) ->
+        send_resp(conn, 304, "")
+
+      accepts_gzip?(conn) ->
+        conn
+        |> put_resp_content_type("application/json")
+        |> put_resp_header("content-encoding", "gzip")
+        |> send_resp(200, gzipped)
+
+      true ->
+        conn
+        |> put_resp_content_type("application/json")
+        |> send_resp(200, encoded)
+    end
+  end
+
+  defp accepts_gzip?(conn) do
+    conn
+    |> get_req_header("accept-encoding")
+    |> Enum.any?(fn value ->
+      value
+      |> String.downcase()
+      |> String.split(",")
+      |> Enum.any?(fn part ->
+        case String.split(String.trim(part), ";") do
+          ["gzip" | params] -> not Enum.any?(params, &(String.trim(&1) == "q=0"))
+          _ -> false
+        end
+      end)
+    end)
+  end
+
+  @doc """
   Whether the request's `If-None-Match` names this etag, alone or in a list.
   """
   def if_none_match?(conn, etag) do

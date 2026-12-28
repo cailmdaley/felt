@@ -94,6 +94,19 @@ defmodule ShuttleWeb.FileController do
   end
 
   defp read_all(paths) do
+    case Shuttle.RuntimeCache.peek({__MODULE__, :framed_scripts, paths}) do
+      {:ok, cached} ->
+        {:ok, cached}
+
+      :miss ->
+        with {:ok, text} <- read_all_uncached(paths) do
+          Shuttle.RuntimeCache.put({__MODULE__, :framed_scripts, paths}, text, 15_000)
+          {:ok, text}
+        end
+    end
+  end
+
+  defp read_all_uncached(paths) do
     Enum.reduce_while(paths, {:ok, ""}, fn path, {:ok, read} ->
       case Shuttle.FS.read(path) do
         {:ok, text} -> {:cont, {:ok, read <> text}}

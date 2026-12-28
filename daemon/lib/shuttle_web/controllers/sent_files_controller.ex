@@ -42,7 +42,8 @@ defmodule ShuttleWeb.SentFilesController do
       json_with_validator: 3,
       bad_param: 2,
       etag_hash: 1,
-      if_none_match?: 2,
+      pack_cached_json: 2,
+      serve_cached_json: 2,
       weak_etag: 1
     ]
 
@@ -124,7 +125,7 @@ defmodule ShuttleWeb.SentFilesController do
       validator = Composite.validator({since_ms, local_ver}, entries)
       key = {__MODULE__, :composite_all, etag_hash(validator)}
 
-      %{etag: etag, encoded: encoded} =
+      cached =
         case RuntimeCache.peek(key) do
           {:ok, cached} ->
             cached
@@ -149,25 +150,15 @@ defmodule ShuttleWeb.SentFilesController do
                     origins: Composite.origins(entries)
                   }
 
-                  built = %{
-                    etag: weak_etag(Composite.validator({since_ms, sent}, entries)),
-                    encoded: Jason.encode!(body)
-                  }
-
+                  etag = weak_etag(Composite.validator({since_ms, sent}, entries))
+                  built = pack_cached_json(etag, Jason.encode!(body))
                   RuntimeCache.put(key, built, @composite_cache_ms)
                   built
               end
             end)
         end
 
-      conn =
-        conn
-        |> put_resp_header("etag", etag)
-        |> put_resp_header("cache-control", "no-cache")
-
-      if if_none_match?(conn, etag),
-        do: send_resp(conn, 304, ""),
-        else: conn |> put_resp_content_type("application/json") |> send_resp(200, encoded)
+      serve_cached_json(conn, cached)
     else
       {:error, {:bad_param, key}} -> bad_param(conn, key)
     end

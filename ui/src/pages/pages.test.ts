@@ -1096,6 +1096,7 @@ describe('the thread page', () => {
     expect(posts().filter(each => each.url === '/api/v1/fibers/thread-analysis/change')).toHaveLength(0)
 
     changesTab.click()
+    await vi.dynamicImportSettled()
     await waitUntil(() => changesPane.querySelector('.change-reader') !== null)
     expect(changesTab.getAttribute('aria-selected')).toBe('true')
     expect(changesPane.hidden).toBe(false)

@@ -44,20 +44,24 @@ self.addEventListener('fetch', event => {
     event.respondWith(
       caches.open(SHELL_CACHE).then(async cache => {
         const cached = await cache.match(SHELL_KEY)
+        const serveCached = Boolean(cached) && request.cache !== 'reload'
         const cachedEtag = cached?.headers.get('etag') || null
         const refresh = fetch(new Request(SHELL_KEY, { cache: 'no-cache' }))
           .then(async res => {
             if (res.ok && (res.headers.get('content-type') || '').includes('text/html')) {
               const nextEtag = res.headers.get('etag') || null
               await cache.put(SHELL_KEY, res.clone())
-              if (cachedEtag && nextEtag && cachedEtag !== nextEtag) {
+              // Only drop the hashed-asset cache when serving the new shell;
+              // deleting it while a stale shell is booting races with that
+              // shell's own chunk requests.
+              if (!serveCached && cachedEtag && nextEtag && cachedEtag !== nextEtag) {
                 await caches.delete(ASSETS_CACHE)
               }
             }
             return res
           })
           .catch(() => undefined)
-        if (cached && request.cache !== 'reload') {
+        if (serveCached) {
           event.waitUntil(refresh)
           return cached
         }
