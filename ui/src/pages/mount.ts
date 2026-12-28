@@ -2,6 +2,7 @@ import { PageFeed } from './feed.js'
 import { reportPageFocus } from './pageFocus.js'
 import { PageVoice } from './pageVoice.js'
 import type { PageRoute } from './route.js'
+import { tryReloadOnChunkError } from '../runtime/reloadOnStaleChunk.js'
 import '../styles/type.css'
 import '../board/palette.css'
 import '../board/workspace/tokens.css'
@@ -20,6 +21,7 @@ export function mountPage(host: HTMLElement, route: PageRoute, base: string): vo
     feed?.start()
     code.then(mount).catch((error: unknown) => {
       feed?.stop()
+      if (tryReloadOnChunkError(error)) return
       host.replaceChildren()
       host.textContent = `Could not load ${name}: ${error instanceof Error ? error.message : String(error)}`
       host.className = 'pg-missing'

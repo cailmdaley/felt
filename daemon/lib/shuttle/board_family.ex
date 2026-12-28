@@ -49,9 +49,21 @@ defmodule Shuttle.BoardFamily do
     end)
   end
 
+  @doc "Precompute the lookup and root maps for a fiber list so many family reads can share them."
+  def index_entries(entries) do
+    by_ref = index(entries)
+    tree = Map.new(entries, &{key(&1), &1})
+    roots = Enum.reduce(entries, %{}, fn entry, acc -> elem(root(entry, tree, acc), 1) end)
+    %{by_ref: by_ref, tree: tree, roots: roots}
+  end
+
   @doc "Resolve the viewer before reading board records."
   def prepare(entries, sessions, own_host, params) do
-    by_ref = index(entries)
+    entries |> index_entries() |> prepare_indexed(sessions, own_host, params)
+  end
+
+  @doc "Resolve the viewer against a precomputed `index_entries/1` map."
+  def prepare_indexed(%{by_ref: by_ref, tree: tree, roots: roots}, sessions, own_host, params) do
     all? = params["all"] == "true"
 
     named =
@@ -64,8 +76,6 @@ defmodule Shuttle.BoardFamily do
     if not all? and is_nil(viewer) do
       nil
     else
-      tree = Map.new(entries, &{key(&1), &1})
-      roots = Enum.reduce(entries, %{}, fn entry, acc -> elem(root(entry, tree, acc), 1) end)
       root = if viewer, do: Map.fetch!(roots, key(viewer))
 
       %{

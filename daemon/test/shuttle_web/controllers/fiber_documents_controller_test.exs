@@ -1546,16 +1546,12 @@ defmodule ShuttleWeb.FiberDocumentsControllerTest do
     poller = warm_poller!(store)
     Shuttle.Poller.refresh_document(poller, "tests/polled")
 
-    # Building the body calls it once; answering from the remembered ETag never.
-    poll =
-      &traced_poll(
-        "/api/v1/fibers/composite?archived=false",
-        &1,
-        {Shuttle.FiberDocuments, :without_copies, 1}
-      )
+    # Building the body calls it once; answering from the cached snapshot never.
+    poll = &traced_composite_poll("/api/v1/fibers/composite?archived=false", &1)
 
     {200, true, etag} = poll.("")
     assert poll.(etag) == {304, false, etag}
+    assert poll.("") == {200, false, etag}
 
     # Reading the fiber and the remote again finds nothing new.
     RemoteFiberRegistry.refresh_now()
@@ -1605,6 +1601,36 @@ defmodule ShuttleWeb.FiberDocumentsControllerTest do
   end
 
   # `{status, whether `mfa` was called, etag}` of one conditional GET.
+  defp traced_composite_poll(path, etag) do
+    scope = Shuttle.Env.scope_key(:build)
+    parent = self()
+    ref = make_ref()
+    handler = {__MODULE__, ref}
+
+    :telemetry.attach(
+      handler,
+      [:shuttle, :composite, :build],
+      fn _event, _measurements, %{scope: ^scope}, _config -> send(parent, {ref, :built}) end,
+      nil
+    )
+
+    conn =
+      try do
+        api_conn() |> put_req_header("if-none-match", etag) |> get(path)
+      after
+        :telemetry.detach(handler)
+      end
+
+    built? =
+      receive do
+        {^ref, :built} -> true
+      after
+        0 -> false
+      end
+
+    {conn.status, built?, conn |> get_resp_header("etag") |> hd()}
+  end
+
   defp traced_poll(path, etag, mfa) do
     :erlang.trace_pattern(mfa, true, [])
 

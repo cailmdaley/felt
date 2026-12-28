@@ -114,6 +114,7 @@ defmodule Shuttle.EventStream do
       board_rotated: %{},
       board_live: %{},
       board_version: nil,
+      sent_version: nil,
       copies_rotated: %{},
       copies_live: %{},
       copies_published: {nil, nil, %{}},
@@ -154,6 +155,11 @@ defmodule Shuttle.EventStream do
   @spec sent_events(GenServer.server()) :: [SentFiles.event()]
   def sent_events(server \\ __MODULE__),
     do: call(server, :sent_events)
+
+  @doc "A version reference that changes only when the retained sent-file events change."
+  @spec sent_version(GenServer.server()) :: reference()
+  def sent_version(server \\ __MODULE__),
+    do: call(server, :sent_version)
 
   @doc """
   The copy store file holding the newest retained send's copy of `path`, an
@@ -355,6 +361,19 @@ defmodule Shuttle.EventStream do
       end
 
     {:reply, elem(held, 0), %{state | board_version: held}}
+  end
+
+  def handle_call(:sent_version, _from, state) do
+    state = state |> follow() |> publish()
+    sent = {state.sent_rotated, state.sent_live}
+
+    held =
+      case state.sent_version do
+        {_version, ^sent} = held -> held
+        _ -> {make_ref(), sent}
+      end
+
+    {:reply, elem(held, 0), %{state | sent_version: held}}
   end
 
   def handle_call({:session_phase, session_id}, _from, state) do

@@ -296,18 +296,22 @@ export class Unfold {
   }
 
   /** The files it shows, in order; an unfolded file that is gone folds. */
-  update(files: readonly UnfoldFile[]): void {
+  update(files: readonly UnfoldFile[], opts?: { deferPreview?: boolean }): void {
     this.files = [...files]
     const keys = new Set(files.map(file => file.key))
     for (const [key, card] of this.cards) if (!keys.has(key)) { card.thumbnail?.dispose(); card.el.remove(); this.cards.delete(key) }
-    const shown = this.opts.single ? this.files.slice(0, 1) : this.files, cards = shown.map(file => this.card(file))
-    // The same cards stay where they stand: moving one reloads its page, drops its focus and resets the row's scroll.
-    if (cards.length !== this.row.children.length || cards.some((card, i) => this.row.children[i] !== card)) this.row.replaceChildren(...cards)
+    const shown = this.opts.single ? this.files.slice(0, 1) : this.files
+    if (!opts?.deferPreview) this.syncRow(shown)
     this.el.hidden = !files.length
     this.el.toggleAttribute('data-several', shown.length > 1)
     if (this.open && !keys.has(this.open.key)) this.fold(false)
     else if (this.open) this.paintBar()
     this.list?.update(this.files, this.open?.key)
+  }
+  private syncRow(shown = this.opts.single ? this.files.slice(0, 1) : this.files): void {
+    const cards = shown.map(file => this.card(file))
+    // The same cards stay where they stand: moving one reloads its page, drops its focus and resets the row's scroll.
+    if (cards.length !== this.row.children.length || cards.some((card, i) => this.row.children[i] !== card)) this.row.replaceChildren(...cards)
   }
   /** Gives the keys to the unfolded file, if one is; false when none is. */
   focus(): boolean {
@@ -371,6 +375,7 @@ export class Unfold {
     this.drop()
     this.el.removeAttribute('data-unfolded')
     this.el.removeAttribute('data-pinned-file')
+    if (!this.row.children.length && this.files.length) this.syncRow()
     this.el.replaceChildren(this.row)
     // Folded from a file the row does not draw, it returns to the row's first.
     const card = this.cards.get(key)?.el.isConnected ? this.cards.get(key)!.el : this.row.querySelector<HTMLButtonElement>('.uf-card')

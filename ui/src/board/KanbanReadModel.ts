@@ -372,6 +372,7 @@ function toCard(
     fiberDir:
       entry.dir ??
       (entry.reportPath ? entry.reportPath.replace(/\/[^/]*$/, '') : undefined),
+    reportPath: entry.reportPath,
     status: f.status,
     column: entry.column,
     turn: entry.turn,

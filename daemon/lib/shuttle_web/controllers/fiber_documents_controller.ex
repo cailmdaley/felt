@@ -37,7 +37,6 @@ defmodule ShuttleWeb.FiberDocumentsController do
       route_origin: 4,
       etag_hash: 1,
       if_none_match?: 2,
-      json_with_validator: 3,
       remember_validator: 3,
       weak_etag: 1
     ]
@@ -358,14 +357,58 @@ defmodule ShuttleWeb.FiberDocumentsController do
   This is the local-composer counterpart of `/state/composite`: the kanban talks
   to ONE (local) Shuttle and sees local + every configured remote.
   """
+  @composite_cache_ms 15_000
+
   def composite(conn, params) do
-    remember_validator(conn, composite_versions(params["archived"]), fn conn ->
-      body = composite_body(params)
-      hashes = RowChanges.hashes(body.fibers)
-      parts = {params["archived"], body.host, body.origins, hashes}
-      RowChanges.remember(weak_etag(parts), hashes)
-      json_with_validator(conn, parts, fn -> changed_rows(conn, params, body, hashes) || body end)
-    end)
+    versions = composite_versions(params["archived"])
+    snap = composite_snapshot(versions, params)
+
+    conn =
+      conn
+      |> put_resp_header("etag", snap.etag)
+      |> put_resp_header("cache-control", "no-cache")
+
+    cond do
+      if_none_match?(conn, snap.etag) ->
+        send_resp(conn, 304, "")
+
+      changed = changed_rows(conn, params, snap.body, snap.hashes) ->
+        json(conn, changed)
+
+      true ->
+        conn |> put_resp_content_type("application/json") |> send_resp(200, snap.encoded)
+    end
+  end
+
+  defp composite_snapshot(versions, params) do
+    key = {__MODULE__, :composite_snapshot, etag_hash(versions)}
+
+    case Shuttle.RuntimeCache.peek(key) do
+      {:ok, snap} ->
+        snap
+
+      :miss ->
+        Shuttle.SingleFlight.run(key, fn ->
+          case Shuttle.RuntimeCache.peek(key) do
+            {:ok, snap} ->
+              snap
+
+            :miss ->
+              :telemetry.execute([:shuttle, :composite, :build], %{count: 1}, %{
+                scope: Shuttle.Env.scope_key(:build)
+              })
+
+              body = composite_body(params)
+              hashes = RowChanges.hashes(body.fibers)
+              parts = {params["archived"], body.host, body.origins, hashes}
+              etag = weak_etag(parts)
+              RowChanges.remember(etag, hashes)
+              snap = %{etag: etag, body: body, hashes: hashes, encoded: Jason.encode!(body)}
+              Shuttle.RuntimeCache.put(key, snap, @composite_cache_ms)
+              snap
+          end
+        end)
+    end
   end
 
   defp changed_rows(conn, %{"changes" => "1"}, body, hashes) do

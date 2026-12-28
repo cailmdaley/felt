@@ -40,12 +40,17 @@ defmodule ShuttleWeb.SentFilesController do
       route_origin: 4,
       integer_param: 3,
       json_with_validator: 3,
-      bad_param: 2
+      bad_param: 2,
+      etag_hash: 1,
+      if_none_match?: 2,
+      weak_etag: 1
     ]
 
-  alias Shuttle.{OriginRouter, Poller, SentFiles}
+  alias Shuttle.{EventStream, OriginRouter, Poller, RuntimeCache, SentFiles, SingleFlight}
 
   alias ShuttleWeb.TemporalComposite, as: Composite
+
+  @composite_cache_ms 15_000
 
   def show(conn, %{"uid" => uid} = params) when is_binary(uid) and uid != "" do
     session_id = params["session"]
@@ -115,22 +120,54 @@ defmodule ShuttleWeb.SentFilesController do
   def composite_all(conn, params) do
     with {:ok, since_ms} <- integer_param(params, "since_ms", default: 0) do
       entries = Composite.remote_entries(:sent_files)
-      sent = SentFiles.all_since(since_ms)
-      validator = Composite.validator({since_ms, sent}, entries)
+      local_ver = EventStream.sent_version()
+      validator = Composite.validator({since_ms, local_ver}, entries)
+      key = {__MODULE__, :composite_all, etag_hash(validator)}
 
-      json_with_validator(conn, validator, fn ->
-        own = Shuttle.Poller.own_host_id()
+      %{etag: etag, encoded: encoded} =
+        case RuntimeCache.peek(key) do
+          {:ok, cached} ->
+            cached
 
-        files =
-          Enum.map(sent, &Composite.stamp(&1, own)) ++
-            Composite.remote_items(entries, :timestamp, since_ms, nil)
+          :miss ->
+            SingleFlight.run(key, fn ->
+              case RuntimeCache.peek(key) do
+                {:ok, cached} ->
+                  cached
 
-        %{
-          host: own,
-          files: Enum.sort_by(files, &(Composite.item_ms(&1, :timestamp) || 0)),
-          origins: Composite.origins(entries)
-        }
-      end)
+                :miss ->
+                  sent = SentFiles.all_since(since_ms)
+                  own = Shuttle.Poller.own_host_id()
+
+                  files =
+                    Enum.map(sent, &Composite.stamp(&1, own)) ++
+                      Composite.remote_items(entries, :timestamp, since_ms, nil)
+
+                  body = %{
+                    host: own,
+                    files: Enum.sort_by(files, &(Composite.item_ms(&1, :timestamp) || 0)),
+                    origins: Composite.origins(entries)
+                  }
+
+                  built = %{
+                    etag: weak_etag(Composite.validator({since_ms, sent}, entries)),
+                    encoded: Jason.encode!(body)
+                  }
+
+                  RuntimeCache.put(key, built, @composite_cache_ms)
+                  built
+              end
+            end)
+        end
+
+      conn =
+        conn
+        |> put_resp_header("etag", etag)
+        |> put_resp_header("cache-control", "no-cache")
+
+      if if_none_match?(conn, etag),
+        do: send_resp(conn, 304, ""),
+        else: conn |> put_resp_content_type("application/json") |> send_resp(200, encoded)
     else
       {:error, {:bad_param, key}} -> bad_param(conn, key)
     end

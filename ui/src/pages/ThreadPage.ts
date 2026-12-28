@@ -36,7 +36,7 @@ import { VoiceStrip, voiceLine } from '../board/workspace/voiceStrip.js'
 import { WorkerActions, type StartWorker } from '../board/workspace/workerActions.js'
 import '../board/workspace/dock.css'
 import { isMobileViewport } from '../board/mobile.js'
-import type { PageFeed } from './feed.js'
+import { TAPESTRY_PATHS_CACHE_KEY, type PageFeed } from './feed.js'
 import type { PageVoice } from './pageVoice.js'
 import type { Voice } from '../board/voice.js'
 import { openFiber, openedFrom } from './openFiber.js'
@@ -71,6 +71,24 @@ const archived = (card: KanbanCard): boolean => card.column === 'tempered' || ca
 const isChangeFile = (path: string): boolean => /\.change\.json$/i.test(path)
 
 const canBakeChanges = (card: KanbanCard): boolean => Boolean(card.shuttleProjectDir || card.shuttleChangePRs?.length)
+
+const TAPESTRY_PATH_CACHE_LIMIT = 200
+
+function rememberTapestryPath(uid: string, host: string, path: string): void {
+  try {
+    const raw = globalThis.localStorage?.getItem(TAPESTRY_PATHS_CACHE_KEY)
+    const map: Record<string, string> = raw ? (JSON.parse(raw) as Record<string, string>) : {}
+    const key = `${uid}@${host}`
+    if (map[key] === path) return
+    delete map[key]
+    map[key] = path
+    const keys = Object.keys(map)
+    while (keys.length > TAPESTRY_PATH_CACHE_LIMIT) delete map[keys.shift()!]
+    globalThis.localStorage?.setItem(TAPESTRY_PATHS_CACHE_KEY, JSON.stringify(map))
+  } catch {
+    // Storage disabled or over quota: skip prefetch hint.
+  }
+}
 
 const fiberPath = (card: KanbanCard): string => {
   if (card.fiberDir) return `${card.fiberDir}/${card.path.endsWith('.md') ? card.path.split('/').at(-1) : `${card.id.split('/').at(-1)}.md`}`
@@ -358,6 +376,7 @@ export class ThreadPage {
     const card = this.card()
     this.status.hidden = !!card
     if (card) {
+      if (card.reportPath && this.opts.base === '') rememberTapestryPath(this.fiber.uid, this.fiber.host, card.reportPath)
       this.localPane.hidden = true
       this.el.removeAttribute('data-local')
       this.disposeLocalTapestry()

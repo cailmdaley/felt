@@ -26,16 +26,36 @@
          (pagePreloads, vite.config.ts). -->
     <script>
       if (!document.hidden && !/^\/map\b/.test(location.pathname)) {
-        var etag = null
+        var etag = null, raw = null
         try {
-          var cachedEtag = localStorage.getItem('shuttle.pages.live-feed.etag.v1')
-          if (cachedEtag && localStorage.getItem('shuttle.pages.live-feed.v1')) etag = cachedEtag
+          raw = localStorage.getItem('shuttle.pages.live-feed.v1')
+          if (raw) {
+            window.shuttleLiveCached = raw
+            var cachedEtag = localStorage.getItem('shuttle.pages.live-feed.etag.v1')
+            if (cachedEtag) etag = cachedEtag
+          }
         } catch (e) {}
         window.shuttleLiveRead = fetch(
-          '/api/v1/fibers/composite?archived=false',
+          '/api/v1/fibers/composite?archived=false' + (etag ? '&changes=1' : ''),
           etag ? { headers: { 'If-None-Match': etag } } : undefined,
         )
         window.shuttleLiveRead.catch(function () {})
+        if (/^\/thread\b/.test(location.pathname)) {
+          try {
+            var f = new URLSearchParams(location.search).get('f') || ''
+            var at = f.lastIndexOf('@')
+            if (at > 0) {
+              var map = JSON.parse(localStorage.getItem('shuttle.pages.tapestry-paths.v1') || 'null')
+              var path = map && map[f]
+              if (typeof path === 'string' && path.charAt(0) === '/') {
+                var host = f.slice(at + 1)
+                var url = '/api/v1/file?path=' + encodeURIComponent(path) + '&origin=' + encodeURIComponent(host)
+                window.shuttleEarlyFile = { url: url, promise: fetch(url, { cache: 'no-cache' }) }
+                window.shuttleEarlyFile.promise.catch(function () {})
+              }
+            }
+          } catch (e) {}
+        }
       }
     </script>
     <!-- page code -->

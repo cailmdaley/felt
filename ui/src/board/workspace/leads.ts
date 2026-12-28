@@ -26,7 +26,7 @@ export async function companion(base: string, fiberDir: string, owner: string, l
 
 /** Each constitution's tapestry or report, read once and again when its card's file changes or its owner could not say. */
 export class Leads {
-  private readonly reads = new Map<string, { modified?: string; read: Promise<MapFile | null | undefined> }>()
+  private readonly reads = new Map<string, { stamp: string; read: Promise<MapFile | null | undefined> }>()
   private readonly base: string
   private readonly gone: () => boolean
   /** `gone` says its reader was disposed: no read then asks further. */
@@ -34,14 +34,23 @@ export class Leads {
 
   of(card: KanbanCard): Promise<MapFile | null | undefined> {
     const key = `${card.originId}:${card.uid ?? card.id}`, known = this.reads.get(key)
-    if (known && known.modified === card.modifiedAt) return known.read
+    const stamp = `${card.modifiedAt ?? ''}\0${card.reportPath ?? ''}`
+    if (known && known.stamp === stamp) return known.read
     const read = this.read(card)
-    this.reads.set(key, { modified: card.modifiedAt, read })
+    this.reads.set(key, { stamp, read })
     void read.then(found => { if (found === null && this.reads.get(key)?.read === read) this.reads.delete(key) })
     return read
   }
 
   private async read(card: KanbanCard): Promise<MapFile | null | undefined> {
+    if (card.reportPath) {
+      const file = card.reportPath.split('/').pop() ?? 'tapestry.html'
+      const stem = file.replace(/\.html?$/i, '') || 'tapestry'
+      const name = stem[0].toUpperCase() + stem.slice(1)
+      const key = docKey(card.originId, card.reportPath, card.originId, card.fiberDir)
+      const at = Date.parse(card.modifiedAt ?? '') || 0
+      return { key, name, at, unread: at > 0 && unseenSince(key, at) }
+    }
     if (!card.fiberDir) return undefined
     const found = await companion(this.base, card.fiberDir, card.originId, undefined, this.gone)
     if (!found) return found

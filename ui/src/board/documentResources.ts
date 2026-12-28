@@ -367,6 +367,14 @@ function answer(found: WholeRead, validator: string | undefined): Response {
   } as unknown as Response
 }
 
+function takeEarlyFile(src: string): Promise<Response> | undefined {
+  const holder = globalThis as { shuttleEarlyFile?: { url: string; promise: Promise<Response> } }
+  const early = holder.shuttleEarlyFile
+  if (!early || resourceKey(early.url) !== resourceKey(src)) return undefined
+  delete holder.shuttleEarlyFile
+  return early.promise
+}
+
 async function readWhole(entry: Entry, init: RequestInit, onSelected: (lift: () => void) => void): Promise<WholeRead> {
   const etag = ifNoneMatch(init.headers)
   // A background read finishes, body and all, within the deadline; once the
@@ -374,7 +382,8 @@ async function readWhole(entry: Entry, init: RequestInit, onSelected: (lift: () 
   const limit = deadline(init.signal, RESOURCE_DEADLINE_MS)
   onSelected(limit.answered)
   try {
-    const response = await fetch(entry.src, { ...init, signal: limit.signal })
+    const early = !etag ? takeEarlyFile(entry.src) : undefined
+    const response = early ? await early : await fetch(entry.src, { ...init, signal: limit.signal })
     if (response.status === 304) {
       const held = entry.text?.value.etag === etag ? entry.text : undefined
       if (held) held.at = Date.now()

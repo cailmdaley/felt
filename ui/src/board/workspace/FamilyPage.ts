@@ -466,16 +466,18 @@ export class FamilyPage {
       const leadFiles = [...lead ? [lead] : [], ...this.feeds.files(card).filter(file => file.key !== lead?.key)]
       const files = [...leadFiles, ...asked]
       this.shown = { card: uid, files: new Map(files.map(file => [file.key, file])) }
-      this.unfold.update(files)
-      // Shown here, it is seen.
-      if (!this.unfold.unfolded && files[0]?.unread) this.feeds.seen(files[0])
       const pending = this.pendingUnfold
       this.pendingUnfold = null
       const wanted = this.wanted
       this.wanted = null
+      const autoUnfold = !wanted && !(pending && this.shown.files.has(pending) && !isChangeDoc(pending))
+        && this.unfoldLead && this.leadOpened !== uid && Boolean(leadFiles[0]) && !isChangeDoc(leadFiles[0].key) && !this.unfold.unfolded
+      this.unfold.update(files, { deferPreview: autoUnfold })
+      // Shown here, it is seen.
+      if (!this.unfold.unfolded && files[0]?.unread) this.feeds.seen(files[0])
       if (wanted) this.show(card, wanted)
       else if (pending && this.shown.files.has(pending) && !isChangeDoc(pending)) this.unfold.unfold(pending, false)
-      else if (this.unfoldLead && this.leadOpened !== uid && leadFiles[0] && !isChangeDoc(leadFiles[0].key) && !this.unfold.unfolded) {
+      else if (autoUnfold) {
         this.leadOpened = uid
         this.unfold.unfold(leadFiles[0].key, false)
       }

@@ -62,6 +62,8 @@ export interface KanbanCard {
    * fibers felt carries no path for; the reader then falls back to a placeholder.
    */
   fiberDir?: string
+  /** Owner-resolved companion page (`tapestry.html` or `report.html`), when present. */
+  reportPath?: string
   status: string
   /** Its owner-served Desk column. */
   column: DeskColumn

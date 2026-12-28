@@ -57,12 +57,12 @@ self.addEventListener('fetch', event => {
             return res
           })
           .catch(() => undefined)
-        if (cached) {
+        if (cached && request.cache !== 'reload') {
           event.waitUntil(refresh)
           return cached
         }
         const live = await refresh
-        return live && live.ok ? live : fetch(request)
+        return live && live.ok ? live : (cached || fetch(request))
       }),
     )
     return

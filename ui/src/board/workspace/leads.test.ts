@@ -16,3 +16,20 @@ it('a lead read asks no further once its reader is gone', async () => {
   expect(await new Leads('', () => gone).of(card)).toBeUndefined()
   expect(asked).toStrictEqual(['/store/leads-gone/tapestry.html'])
 })
+
+it('uses card.reportPath directly without issuing a /file-info round-trip', async () => {
+  const spy = vi.fn()
+  vi.stubGlobal('fetch', spy)
+  const card = {
+    id: 'leads-fast',
+    uid: 'leads-fast',
+    originId: 'host-a',
+    fiberDir: '/store/leads-fast',
+    reportPath: '/store/leads-fast/tapestry.html',
+    modifiedAt: '2026-12-28T12:00:00Z',
+  } as KanbanCard
+  const lead = await new Leads('').of(card)
+  expect(lead?.name).toBe('Tapestry')
+  expect(lead?.key).toContain('/store/leads-fast/tapestry.html')
+  expect(spy).not.toHaveBeenCalled()
+})

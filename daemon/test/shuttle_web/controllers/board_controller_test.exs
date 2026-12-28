@@ -240,26 +240,32 @@ defmodule ShuttleWeb.BoardControllerTest do
     Shuttle.Test.Env.put_server(Shuttle.RemoteTemporalRegistry, registry)
 
     # Composing an answer calls it once; answering from the remembered ETag never.
-    :erlang.trace_pattern({Shuttle.BoardFamily, :compose_prepared, 3}, true, [])
+    scope = Shuttle.Env.scope_key(:build)
 
     poll = fn etag ->
-      task =
-        Task.async(fn ->
-          receive do: (:go -> :ok)
+      parent = self()
+      ref = make_ref()
+      handler = {__MODULE__, ref}
 
+      :telemetry.attach(
+        handler,
+        [:shuttle, :board_family, :build],
+        fn _event, _measurements, %{scope: ^scope}, _config -> send(parent, {ref, :built}) end,
+        nil
+      )
+
+      conn =
+        try do
           api_conn()
           |> put_req_header("if-none-match", etag)
           |> get("/api/v1/board/family?fiber=root&since_ms=0")
-        end)
-
-      :erlang.trace(task.pid, true, [:call])
-      send(task.pid, :go)
-      conn = Task.await(task)
-      pid = task.pid
+        after
+          :telemetry.detach(handler)
+        end
 
       composed? =
         receive do
-          {:trace, ^pid, :call, _} -> true
+          {^ref, :built} -> true
         after
           0 -> false
         end
@@ -275,6 +281,7 @@ defmodule ShuttleWeb.BoardControllerTest do
     Shuttle.RemoteTemporalRegistry.entries(registry, :board)
     {200, true, etag} = poll.("")
     assert poll.(etag) == {304, false, etag}
+    assert poll.("") == {200, false, etag}
 
     say.("second")
     assert {200, true, etag} = poll.(etag)

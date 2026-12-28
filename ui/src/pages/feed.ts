@@ -14,6 +14,8 @@ export const SENDS_POLL_MS = 10_000
 /** Same-origin localStorage keys for stale-while-revalidate boot of the live composite feed. */
 export const LIVE_FEED_CACHE_KEY = 'shuttle.pages.live-feed.v1'
 export const LIVE_FEED_ETAG_KEY = 'shuttle.pages.live-feed.etag.v1'
+/** Same-origin localStorage map of `uid@host -> reportPath` for early tapestry prefetch on `/thread`. */
+export const TAPESTRY_PATHS_CACHE_KEY = 'shuttle.pages.tapestry-paths.v1'
 
 /**
  * The live read `pages.html` asks for as the document arrives, before any of
@@ -69,6 +71,7 @@ export class PageFeed {
   /** The body last kept, and the wait before another is. */
   private persisted: unknown = null
   private persistTimer: number | undefined
+  private idleWrite: number | undefined
 
   constructor(base: string, own?: { uid: string; host: string }, opts: { sends?: boolean; archive?: boolean } = {}) {
     this.base = base
@@ -88,7 +91,9 @@ export class PageFeed {
   private hydrateCachedLive(): void {
     if (this.base !== '') return
     try {
-      const raw = globalThis.localStorage?.getItem(LIVE_FEED_CACHE_KEY)
+      const holder = window as { shuttleLiveCached?: string }
+      const raw = holder.shuttleLiveCached ?? globalThis.localStorage?.getItem(LIVE_FEED_CACHE_KEY)
+      delete holder.shuttleLiveCached
       if (!raw) return
       this.live.hold(JSON.parse(raw), globalThis.localStorage?.getItem(LIVE_FEED_ETAG_KEY) || null)
       this.classify(this.live.feed!)
@@ -101,17 +106,35 @@ export class PageFeed {
   /**
    * Keeps the feed held for the next page to open with. It is megabytes to
    * write, so a feed that changed again within a poll of the last write waits
-   * the poll out, or for the page to go out of sight.
+   * the poll out, or for the page to go out of sight, and the serialization
+   * itself defers to an idle slice so first paint is never blocked.
    */
   private persistCachedLive(): void {
     if (this.base !== '' || this.persistTimer !== undefined) return
-    this.writeCachedLive()
+    this.scheduleCachedWrite()
     this.persistTimer = window.setTimeout(() => {
       this.persistTimer = undefined
       if (this.persisted !== this.live.body) this.persistCachedLive()
     }, POLL_MS)
   }
+  private scheduleCachedWrite(): void {
+    if (this.idleWrite !== undefined) return
+    const ric = (globalThis as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback
+    if (ric) {
+      this.idleWrite = ric(() => { this.idleWrite = undefined; this.writeCachedLive() }, { timeout: 1000 })
+    } else {
+      this.idleWrite = window.setTimeout(() => { this.idleWrite = undefined; this.writeCachedLive() }, 0)
+    }
+  }
+  private cancelIdleWrite(): void {
+    if (this.idleWrite === undefined) return
+    const cic = (globalThis as { cancelIdleCallback?: (id: number) => void }).cancelIdleCallback
+    if (cic) cic(this.idleWrite)
+    else clearTimeout(this.idleWrite)
+    this.idleWrite = undefined
+  }
   private writeCachedLive(): void {
+    this.cancelIdleWrite()
     const { body, etag } = this.live
     if (!body) return
     this.persisted = body
@@ -150,6 +173,7 @@ export class PageFeed {
     clearTimeout(this.sendsTimer)
     clearTimeout(this.persistTimer)
     this.persistTimer = undefined
+    this.cancelIdleWrite()
   }
   /**
    * Shows `own` as the page's own fiber, or none: its card is drawn from the
@@ -193,7 +217,7 @@ export class PageFeed {
   }
 
   private readonly onVisibility = (): void => {
-    if (this.persistTimer !== undefined && document.hidden && this.persisted !== this.live.body) this.writeCachedLive()
+    if ((this.persistTimer !== undefined || this.idleWrite !== undefined) && document.hidden && this.persisted !== this.live.body) this.writeCachedLive()
     if (this.pollsSends) this.pollSends(true)
   }
 

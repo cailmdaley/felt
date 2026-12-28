@@ -9,19 +9,65 @@ defmodule ShuttleWeb.BoardController do
     only: [
       integer_param: 3,
       json_with_validator: 3,
-      remember_validator: 3,
       bad_param: 2,
+      etag_hash: 1,
       rotating_file_tokens: 1
     ]
 
   alias Shuttle.{Board, BoardFamily, BoardSearch, CommitLedger, EventStream, PersonPosts, Poller}
-  alias Shuttle.{RemoteFiberRegistry, RemoteTemporalRegistry, SessionLedger, ThreadMarks}
+  alias Shuttle.{RemoteFiberRegistry, RemoteTemporalRegistry, RuntimeCache, SessionLedger, SingleFlight, ThreadMarks}
   alias ShuttleWeb.TemporalComposite, as: Composite
 
-  def family(conn, params),
-    do: remember_validator(conn, family_versions(params), &serve_family(&1, params))
+  @family_cache_ms 15_000
 
-  # Everything `serve_family/2` reads, by version where it is many records.
+  def family(conn, params) do
+    versions = family_versions(params)
+    key = {__MODULE__, :family_response, etag_hash(versions)}
+
+    case RuntimeCache.peek(key) do
+      {:ok, %{etag: etag, encoded: encoded}} ->
+        serve_cached_json(conn, etag, encoded)
+
+      :miss ->
+        SingleFlight.run(key, fn ->
+          case RuntimeCache.peek(key) do
+            {:ok, %{etag: etag, encoded: encoded}} ->
+              {:cached, etag, encoded}
+
+            :miss ->
+              case build_family_body(params, versions) do
+                {:ok, body} ->
+                  etag = ShuttleWeb.RelayHelpers.weak_etag(body)
+                  encoded = Jason.encode!(body)
+                  RuntimeCache.put(key, %{etag: etag, encoded: encoded}, @family_cache_ms)
+                  {:cached, etag, encoded}
+
+                error ->
+                  error
+              end
+          end
+        end)
+        |> case do
+          {:cached, etag, encoded} -> serve_cached_json(conn, etag, encoded)
+          {:error, {:bad_param, key}} -> bad_param(conn, key)
+          {:error, :missing_scope} -> conn |> put_status(400) |> json(%{error: "fiber or session is required"})
+          {:error, reason} -> conn |> put_status(503) |> json(%{error: reason})
+        end
+    end
+  end
+
+  defp serve_cached_json(conn, etag, encoded) do
+    conn =
+      conn
+      |> put_resp_header("etag", etag)
+      |> put_resp_header("cache-control", "no-cache")
+
+    if ShuttleWeb.RelayHelpers.if_none_match?(conn, etag),
+      do: send_resp(conn, 304, ""),
+      else: conn |> put_resp_content_type("application/json") |> send_resp(200, encoded)
+  end
+
+  # Everything `build_family_body/2` reads, by version where it is many records.
   defp family_versions(params) do
     %{
       params: params,
@@ -38,40 +84,107 @@ defmodule ShuttleWeb.BoardController do
     }
   end
 
-  defp serve_family(conn, params) do
+  defp build_family_body(params, versions) do
     now = System.system_time(:millisecond)
     all? = params["all"] == "true"
     default = now - if(all?, do: 6, else: 24) * 3_600_000
 
     cond do
       not all? and params["fiber"] in [nil, ""] and params["session"] in [nil, ""] ->
-        conn |> put_status(400) |> json(%{error: "fiber or session is required"})
+        {:error, :missing_scope}
 
       true ->
         with {:ok, since_ms} <- integer_param(params, "since_ms", default: default),
              {:ok, since_by} <- since_by_param(params),
-             {:ok, {entries, _, _}} <- thread_inputs() do
-          host = Poller.own_host_id()
-          sessions = BoardFamily.session_index(entries, host)
-
+             {:ok, %{entries: entries_idx, notes: notes_idx, sessions: sessions, host: host}} <-
+               family_index(versions) do
           # A note that starts no work has a family of its own kind, so none of
           # them is in the family of a fiber that does.
-          case BoardFamily.prepare(entries, sessions, host, params) ||
-                 BoardFamily.prepare(Poller.notes_only_entries(), sessions, host, params) ||
+          case BoardFamily.prepare_indexed(entries_idx, sessions, host, params) ||
+                 BoardFamily.prepare_indexed(notes_idx, sessions, host, params) ||
                  person_family(sessions, host, params) do
             nil ->
-              answer(conn, %{
-                family: nil,
-                viewer: nil,
-                records: [],
-                reach_ms: Board.retention_ms(),
-                waiting: %{}
-              })
+              {:ok,
+               %{
+                 family: nil,
+                 viewer: nil,
+                 records: [],
+                 reach_ms: Board.retention_ms(),
+                 waiting: %{}
+               }}
 
             context ->
               reach = now - Board.retention_ms()
               since_ms = max(since_ms, reach)
+              %{records: all_records, waiting: waiting} = family_board_data(versions, reach)
+              records = Enum.filter(all_records, &in_window?(&1, since_ms, since_by))
 
+              :telemetry.execute([:shuttle, :board_family, :build], %{count: 1}, %{
+                scope: Shuttle.Env.scope_key(:build)
+              })
+
+              {:ok,
+               context
+               |> BoardFamily.compose_prepared(records, order: since_by)
+               |> Map.put(:reach_ms, Board.retention_ms())
+               |> Map.put(:waiting, waiting)}
+          end
+        end
+    end
+  end
+
+  defp family_index(versions) do
+    index_versions =
+      Map.take(versions, [:host, :fibers, :remote_fibers, :sessions, :bindings])
+
+    key = {__MODULE__, :family_index, etag_hash(index_versions)}
+
+    case RuntimeCache.peek(key) do
+      {:ok, cached} ->
+        {:ok, cached}
+
+      :miss ->
+        SingleFlight.run(key, fn ->
+          case RuntimeCache.peek(key) do
+            {:ok, cached} ->
+              {:ok, cached}
+
+            :miss ->
+              with {:ok, {entries, _, _}} <- thread_inputs() do
+                host = versions.host
+                sessions = BoardFamily.session_index(entries, host, versions.bindings)
+
+                built = %{
+                  entries: BoardFamily.index_entries(entries),
+                  notes: BoardFamily.index_entries(Poller.notes_only_entries()),
+                  sessions: sessions,
+                  host: host
+                }
+
+                RuntimeCache.put(key, built, @family_cache_ms)
+                {:ok, built}
+              end
+          end
+        end)
+    end
+  end
+
+  defp family_board_data(versions, reach) do
+    key =
+      {__MODULE__, :family_board_data,
+       etag_hash({div(reach, 60_000), versions.records, versions.remote_records})}
+
+    case RuntimeCache.peek(key) do
+      {:ok, cached} ->
+        cached
+
+      :miss ->
+        SingleFlight.run(key, fn ->
+          case RuntimeCache.peek(key) do
+            {:ok, cached} ->
+              cached
+
+            :miss ->
               remote =
                 RemoteTemporalRegistry.entries_nowait(:board)
                 |> Map.values()
@@ -79,26 +192,14 @@ defmodule ShuttleWeb.BoardController do
                 |> Enum.filter(&(is_integer(&1["received_at"]) and &1["received_at"] >= reach))
 
               local = Board.all_since(reach)
-
-              records =
-                Enum.filter(local ++ remote, &in_window?(&1, since_ms, since_by))
-
-              answer(
-                conn,
-                context
-                |> BoardFamily.compose_prepared(records, order: since_by)
-                |> Map.put(:reach_ms, Board.retention_ms())
-                |> Map.put(:waiting, BoardFamily.waiting(local ++ remote))
-              )
+              all_records = local ++ remote
+              built = %{records: all_records, waiting: BoardFamily.waiting(all_records)}
+              RuntimeCache.put(key, built, @family_cache_ms)
+              built
           end
-        else
-          {:error, {:bad_param, key}} -> bad_param(conn, key)
-          {:error, reason} -> conn |> put_status(503) |> json(%{error: reason})
-        end
+        end)
     end
   end
-
-  defp answer(conn, body), do: json_with_validator(conn, body, fn -> body end)
 
   # A fiber this fleet does not know may be one another person posted from.
   defp person_family(sessions, host, %{"fiber" => uid} = params) when uid not in [nil, ""],
