@@ -1162,3 +1162,75 @@ fi
 		}
 	})
 }
+
+func TestSyncMergeTreeRunsPostMergeHookWithOrigHead(t *testing.T) {
+	f := newSyncFixture(t)
+	if !parseGitVersionAtLeast(syncTestGit(t, f.clone, "--version"), 2, 38) {
+		t.Skip("git lacks merge-tree --write-tree")
+	}
+	// Diverge clone and peer so felt sync takes the merge-tree path.
+	writeSyncFile(t, f.clone, ".felt/local/local.md", "---\nname: Local\n---\n")
+	syncTestGit(t, f.clone, "add", ".felt")
+	syncTestGit(t, f.clone, "commit", "-m", "local commit")
+	preMergeHead := syncTestGit(t, f.clone, "rev-parse", "HEAD")
+
+	writeSyncFile(t, f.peer, ".felt/remote/remote.md", "---\nname: Remote\n---\n")
+	syncTestGit(t, f.peer, "add", ".felt")
+	syncTestGit(t, f.peer, "commit", "-m", "remote commit")
+	syncTestGit(t, f.peer, "push")
+
+	hooksDir := filepath.Join(f.clone, ".githooks")
+	if err := os.MkdirAll(hooksDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	logFile := filepath.Join(t.TempDir(), "post-merge.log")
+	hookScript := fmt.Sprintf("#!/bin/sh\nprintf '%%s|%%s|%%s\\n' \"$1\" \"$(git rev-parse ORIG_HEAD)\" \"$(git rev-parse HEAD)\" > %q\n", logFile)
+	hookPath := filepath.Join(hooksDir, "post-merge")
+	if err := os.WriteFile(hookPath, []byte(hookScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	syncTestGit(t, f.clone, "config", "core.hooksPath", hooksDir)
+
+	env, _ := testEnv(t)
+	var out bytes.Buffer
+	if err := testApp(t, env).syncStore(context.Background(), f.clone, false, syncGitTimeout, &out); err != nil {
+		t.Fatalf("sync failed: %v\noutput: %s", err, out.String())
+	}
+	if !strings.Contains(out.String(), "Merge made by the 'ort' strategy.") {
+		t.Fatalf("expected merge-tree merge output, got: %s", out.String())
+	}
+
+	postMergeHead := syncTestGit(t, f.clone, "rev-parse", "HEAD")
+	origHead := syncTestGit(t, f.clone, "rev-parse", "ORIG_HEAD")
+	if origHead != preMergeHead {
+		t.Fatalf("ORIG_HEAD = %s, want %s", origHead, preMergeHead)
+	}
+	got, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatalf("post-merge hook did not run: %v", err)
+	}
+	want := fmt.Sprintf("0|%s|%s", preMergeHead, postMergeHead)
+	if strings.TrimSpace(string(got)) != want {
+		t.Fatalf("post-merge hook logged %q, want %q", strings.TrimSpace(string(got)), want)
+	}
+}
+
+func TestParseGitVersionAtLeast(t *testing.T) {
+	cases := []struct {
+		in   string
+		want bool
+	}{
+		{"git version 2.35.9", false},
+		{"git version 2.36.0", true},
+		{"git version 2.39.5 (Apple Git-154)", true},
+		{"git version 2.53.0", true},
+		{"git version 3.0.0", true},
+		{"git version 1.9.5", false},
+		{"garbage", false},
+	}
+	for _, tc := range cases {
+		if got := parseGitVersionAtLeast(tc.in, 2, 36); got != tc.want {
+			t.Errorf("parseGitVersionAtLeast(%q, 2, 36) = %v, want %v", tc.in, got, tc.want)
+		}
+	}
+}

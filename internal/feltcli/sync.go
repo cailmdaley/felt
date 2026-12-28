@@ -605,6 +605,8 @@ func (a *app) tryMergeWithoutMergeHead(
 
 	refOut, refErr := git("update-ref", "-m", "felt sync: "+mergeMsg, "refs/heads/"+branch, mergeCommit, origHead)
 	if refErr == nil {
+		_, _ = git("update-ref", "--no-deref", "ORIG_HEAD", origHead)
+		runPostMergeHook(git, output)
 		return true, false, "Merge made by the 'ort' strategy.", nil
 	}
 
@@ -621,6 +623,38 @@ func (a *app) tryMergeWithoutMergeHead(
 	}
 	rollbackMergeTreeIndex(git, origHead, mergedTree)
 	return true, false, refOut, refErr
+}
+
+// runPostMergeHook invokes Git's post-merge hook (respecting core.hooksPath)
+// after a merge-tree commit, matching `git merge`. Skipped on Git older than
+// 2.36 where `git hook run` does not exist.
+func runPostMergeHook(git func(...string) (string, error), output io.Writer) {
+	verOut, err := git("--version")
+	if err != nil || !parseGitVersionAtLeast(verOut, 2, 36) {
+		return
+	}
+	hookOut, _ := git("hook", "run", "--ignore-missing", "post-merge", "--", "0")
+	if trimmed := strings.TrimSpace(hookOut); trimmed != "" {
+		_, _ = fmt.Fprintln(output, trimmed)
+	}
+}
+
+// parseGitVersionAtLeast reports whether a `git --version` string (e.g.
+// "git version 2.39.5 (Apple Git-154)") is at least wantMajor.wantMinor.
+func parseGitVersionAtLeast(versionOut string, wantMajor, wantMinor int) bool {
+	for _, field := range strings.Fields(versionOut) {
+		parts := strings.Split(field, ".")
+		if len(parts) < 2 {
+			continue
+		}
+		major, err1 := strconv.Atoi(parts[0])
+		minor, err2 := strconv.Atoi(parts[1])
+		if err1 != nil || err2 != nil {
+			continue
+		}
+		return major > wantMajor || (major == wantMajor && minor >= wantMinor)
+	}
+	return false
 }
 
 // rollbackMergeTreeIndex reverses `read-tree -m -u origHead mergedTree` only
