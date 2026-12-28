@@ -39,9 +39,9 @@ export class WorkDock {
   private shown = ''
   /** The thread whose answer just went, until the surface leaves it. */
   private sentTo = ''
-  /** The thread shown, as last read, and when it had said what it was thinking as words went to it. */
+  /** The thread shown, as last read, and when words last went to its light. */
   private city: PlacedCity | null = null
-  private heardAt = 0
+  private lightAt = 0
 
   constructor(hooks: WorkDockHooks) {
     this.hooks = hooks
@@ -57,6 +57,12 @@ export class WorkDock {
   /** Whether the caret is in the dock. */
   get typing(): boolean {
     return this.el.contains(document.activeElement)
+  }
+
+  /** Whether the box is the one of the thread `key` names, with words or the caret in it. */
+  holds(key: string): boolean {
+    const box = this.boxes.get(this.shown)
+    return this.shown.endsWith(`:${key}`) && Boolean(this.typing || box?.text)
   }
 
   /** Whether words just went to the thread `key` names. */
@@ -80,7 +86,9 @@ export class WorkDock {
     // A prompt in the terminal takes keys, not a message.
     const atPrompt = asking && !city.askText && city.phase === 'attention'
     const words = asking ? [needWords(city)] : thinkingWords(city, Date.now())
-    this.quote.replaceChildren(...words.map(text => Object.assign(document.createElement('p'), { textContent: text })))
+    // Words that stand are left alone, with what is selected in them.
+    if (words.join('\n') !== [...this.quote.children].map(p => p.textContent).join('\n'))
+      this.quote.replaceChildren(...words.map(text => Object.assign(document.createElement('p'), { textContent: text })))
     this.quote.classList.toggle('thinking', !asking)
     this.quote.hidden = !words.length
     const kind = asking ? 'answer' : 'say'
@@ -128,8 +136,8 @@ export class WorkDock {
       this.text(this.foot, city.live === false ? 'Sending this starts its session.' : '')
       return
     }
-    if (this.heardAt) {
-      this.text(this.foot, city.thinking && city.thinking.at !== this.heardAt ? 'It answered: its words are above.' : 'Sent. Its answer comes here.')
+    if (this.lightAt) {
+      this.text(this.foot, !city.thinking ? 'Sent.' : city.thinking.at > this.lightAt ? 'It has spoken since: its words are above.' : 'Sent. Its answer comes here.')
       return
     }
     const next = this.hooks.next(key)
@@ -148,6 +156,7 @@ export class WorkDock {
   private async send(city: PlacedCity, text: string, messageId: string): Promise<string | void> {
     const host = hostOf(city)
     const light = city.state === 'ask' ? undefined : city.thinking
+    const sentAt = Date.now()
     const answer = await postDaemonJson<{ duplicate?: boolean; disposition?: string; held?: boolean; message?: string } | undefined>(
       this.hooks.base,
       '/api/v1/dispatch',
@@ -166,7 +175,7 @@ export class WorkDock {
     if (doubt) return doubt
     if (answer?.held && answer.message) showToast(answer.message, 'warning', 8000)
     this.sentTo = threadKey(city)
-    this.heardAt = light?.at ?? 0
+    this.lightAt = light ? sentAt : 0
     this.hooks.answered(city)
   }
 }

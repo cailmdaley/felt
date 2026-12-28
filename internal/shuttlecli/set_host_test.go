@@ -243,6 +243,10 @@ func TestSetHostTakeoverKeepsTheNewerCopy(t *testing.T) {
 
 			carried := mustRead(t, storage, "task")
 			carried.Body, carried.Outcome = tc.carried+"\n", "where the previous host left it"
+			// What a worker says it is thinking is no edit.
+			if err := shuttle.SetNodeField(carried, "thinking", map[string]any{"text": "Why?"}); err != nil {
+				t.Fatal(err)
+			}
 			data, err := carried.Marshal()
 			if err != nil {
 				t.Fatal(err)

@@ -662,6 +662,7 @@ func comparableFrontmatter(f *felt.Felt, ignoredBlockKeys []string) (map[string]
 	if block, ok := fields[shuttle.FacetKey].(map[string]any); ok {
 		delete(block, shuttle.RuntimeKey)
 		delete(block, "ask")
+		delete(block, "thinking")
 		for _, key := range ignoredBlockKeys {
 			delete(block, key)
 		}

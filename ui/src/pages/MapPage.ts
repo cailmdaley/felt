@@ -1332,10 +1332,12 @@ export class MapPage {
     this.pointAt(i)
     const bounds = this.visibleRect()
     if (!bounds || !this.wayMarks.count) return
-    const { name, where } = this.ways[i]
+    const { name, where, target } = this.ways[i]
+    const city = target.kind === 'thread' ? this.cityFor(target.id) : null
+    const told = city ? this.words(city) : { name, places: where, about: '' }
     const label = this.placedLabels.find(({ item }) => this.wayTo(item) === i)
     const rect = label ? rectOf(label.rect) : this.wayMarks.spot(i, this.view, this.vp(), bounds)
-    if (rect) this.card.over(rect, bounds, { name, places: where, about: '' }, label?.item.el ?? this.wayMarks.signOf(i), finger)
+    if (rect) this.card.over(rect, bounds, told, label?.item.el ?? this.wayMarks.signOf(i), finger)
   }
 
   /** Nothing on the map is pointed at. */
@@ -1657,7 +1659,11 @@ export class MapPage {
     }
 
     this.crumbTargets = targets
-    this.hud.setCrumbs(names)
+    // Names keep clear of the path, which takes as many lines as it needs.
+    if (this.hud.setCrumbs(names)) {
+      this.labelsKey = ''
+      this.invalidate()
+    }
   }
 
   /** The camera came to rest: name the place, and remember the view for coming back. Before a world there is neither. */
@@ -2191,7 +2197,7 @@ export class MapPage {
     const root = this.el.getBoundingClientRect()
     const pad = 10
     const occupied: Rect[] = []
-    for (const el of [this.compass.el, this.searchOpen ? this.searchModal : null, this.hud.menuOpen ? this.hud.menu : null]) {
+    for (const el of [this.compass.el, this.hud.crumbs, this.searchOpen ? this.searchModal : null, this.hud.menuOpen ? this.hud.menu : null]) {
       const r = el?.getBoundingClientRect()
       if (r && r.width > 0)
         occupied.push({ x0: r.left - root.left, y0: r.top - root.top, x1: r.right - root.left, y1: r.bottom - root.top })
@@ -3296,6 +3302,7 @@ export class MapPage {
         this.pinned?.isContinent ||
         city.state === 'ask' ||
         city.thinking ||
+        this.workDock.holds(threadKey(city)) ||
         this.workDock.sent(threadKey(city)))
     )
       this.workDock.thread(city)

@@ -39,6 +39,15 @@ func RuntimeTime(f *felt.Felt, key string) time.Time {
 	return RuntimeTimestamp(stamp.Value)
 }
 
+// RuntimeString reads a text field of shuttle.runtime, or "".
+func RuntimeString(f *felt.Felt, key string) string {
+	value := felt.MappingValueNode(felt.MappingValueNode(f.ExtraFields[FacetKey], RuntimeKey), key)
+	if value == nil {
+		return ""
+	}
+	return value.Value
+}
+
 func facetNode(f *felt.Felt) (*yaml.Node, bool) {
 	node, ok := f.ExtraFields[FacetKey]
 	if !ok || node == nil || node.Kind != yaml.MappingNode {

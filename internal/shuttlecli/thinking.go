@@ -15,6 +15,8 @@ type thinking struct {
 	Text   string `yaml:"text"`
 	Unsure string `yaml:"unsure,omitempty"`
 	At     string `yaml:"at"`
+	// Session is whose words they are: they go out when another takes the fiber.
+	Session string `yaml:"session,omitempty"`
 }
 
 func (a *app) thinkingCmd() *cobra.Command {
@@ -52,6 +54,7 @@ nothing of the human and changes no status; 'shuttle ask' does that.`,
 			if err := a.ensureOwnedHere(f, own[0]); err != nil {
 				return err
 			}
+			words.Session = shuttle.RuntimeString(f, "session_uuid")
 			if err := shuttle.SetNodeField(f, "thinking", words); err != nil {
 				return err
 			}

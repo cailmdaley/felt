@@ -766,10 +766,22 @@ describe('MapPage', () => {
     await settle()
     expect((calls.find(c => c.path === '/api/v1/dispatch')!.body as { user_message: string }).user_message).toMatch(/^Is it the mask\?\n[^]*shuttle thinking/)
     expect(foot()).toContain('Its answer comes here')
-    say('Yes: with the same mask they agree.', 2)
+    say('Said before the question came.', 2)
+    ;(p.renderSelection as () => void).call(page)
+    expect(foot()).toContain('Its answer comes here')
+    say('Yes: with the same mask they agree.', Date.now() + 1000)
     ;(p.renderSelection as () => void).call(page)
     expect(quote()).toContain('Yes: with the same mask they agree.')
-    expect(foot()).toContain('It answered')
+    expect(foot()).toContain('It has spoken since')
+
+    // A worker that stops while words are being written to it leaves them their box.
+    const box = dock().querySelector('textarea')!
+    box.focus()
+    box.value = 'And the wide'
+    ;(p.patchCity as (c: object, patch: object) => void).call(page, city, { thinking: undefined, state: 'resting' })
+    ;(p.renderSelection as () => void).call(page)
+    expect(dock().hidden).toBe(false)
+    expect(dock().querySelector('textarea')).toBe(box)
   })
 
   it('keeps an answer its owner refused, and the thread still asking', async () => {

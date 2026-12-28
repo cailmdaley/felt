@@ -157,7 +157,7 @@ export function nowView(
       ...rowsOf(
         running,
         RUNNING_SHOWN,
-        c => ({ ...threadRow(c, ctx, meta(place(c), hostOf(c), c.phase === 'waiting' ? 'quiet' : '', since(c.phaseSince))), ...(c.thinking ? { quote: `“${c.thinking.text}”` } : {}) }),
+        c => ({ ...threadRow(c, ctx, meta(place(c), hostOf(c), c.phase === 'waiting' ? 'quiet' : '', since(c.phaseSince))), ...(c.thinking ? { quote: `“${c.thinking.text}” (${relativeAge(c.thinking.at, now)})` } : {}) }),
         'thread',
       ),
     })

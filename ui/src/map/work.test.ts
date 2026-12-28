@@ -37,6 +37,16 @@ describe('what needs the human', () => {
   })
 })
 
+it('reads a light\'s words from the feed while the session that said them works', () => {
+  const read = (state: string, session: string) =>
+    mergeCompositeSnapshot([city('a')], {
+      fibers: [{ uid: 'uid-a', column: state, turn: 'none', runtime: { state: 'running', session_uuid: session }, shuttle: { thinking: { text: 'Why?', unsure: 'the mask', at: '2026-01-02T00:00:00Z', session: 's1' } } }],
+    }).cities[0].thinking
+  expect(read('in_flight', 's1')).toStrictEqual({ text: 'Why?', unsure: 'the mask', at: Date.parse('2026-01-02T00:00:00Z') })
+  expect(read('in_flight', 's2')).toBeUndefined()
+  expect(read('awaiting_review', 's1')).toBeUndefined()
+})
+
 describe('what changed since the last look', () => {
   it('names what finished, started and closed, leaves out what asks, and says nothing without a last look', () => {
     const before = [

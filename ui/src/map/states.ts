@@ -108,8 +108,9 @@ function askOf(ask: unknown): { text: string; at?: number } | null {
   return { text: text.trim(), ...(Number.isFinite(ms) ? { at: ms } : {}) }
 }
 
-/** What a worker says it is working out. */
-function thinkingOf(raw: RawShuttle['thinking']): Thinking | undefined {
+/** What the worker of `session` says it is working out; another session's words are not its own. */
+function thinkingOf(raw: RawShuttle['thinking'], session?: string): Thinking | undefined {
+  if (raw?.session && raw.session !== session) return undefined
   const at = Date.parse(raw?.at ?? '')
   return raw?.text && Number.isFinite(at) ? { text: raw.text, ...(raw.unsure ? { unsure: raw.unsure } : {}), at } : undefined
 }
@@ -118,7 +119,7 @@ interface RawShuttle {
   kind?: string
   host?: string
   ask?: unknown
-  thinking?: { text?: string; unsure?: string; at?: string }
+  thinking?: { text?: string; unsure?: string; at?: string; session?: string }
   project_dir?: string
 }
 
@@ -140,7 +141,7 @@ interface RawSnapshotRecord {
   session?: string
   ask?: unknown
   shuttle?: RawShuttle
-  runtime?: { state?: string; rex_session?: string; phase?: string; phase_since?: number } | null
+  runtime?: { state?: string; rex_session?: string; phase?: string; phase_since?: number; session_uuid?: string } | null
   fiber?: {
     id?: string
     uid?: string
@@ -256,7 +257,7 @@ export function mergeCompositeSnapshot(
     const nextRexSession = r.rex_session || r.runtime?.rex_session || r.session || n.rexSession
     const ask = derived === 'ask' ? askOf(r.ask ?? shuttle.ask) : null
     // A worker's words go out with its light.
-    const thinking = derived === 'working' || derived === 'ask' ? thinkingOf(shuttle.thinking) : undefined
+    const thinking = derived === 'working' || derived === 'ask' ? thinkingOf(shuttle.thinking, r.runtime?.session_uuid) : undefined
     const nextPhase = r.runtime?.phase
     const nextPhaseSince = r.runtime?.phase_since
     const live = r.runtime?.state !== undefined

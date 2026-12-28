@@ -68,7 +68,7 @@ export class MapHud {
   readonly chips = document.createElement('ui-toolbar')
   /** The options popover content, for label avoidance measurement. */
   readonly menu = document.createElement('ui-popover-content')
-  private readonly crumbs = document.createElement('div')
+  readonly crumbs = document.createElement('div')
   private readonly nowBtn = document.createElement('button')
   private readonly nowDot = document.createElement('i')
   private readonly searchBtn = document.createElement('button')
@@ -192,10 +192,10 @@ export class MapHud {
     this.searchBtn.classList.toggle('selected', open)
   }
 
-  /** The places from the world down to the one at the centre of the map. */
-  setCrumbs(names: string[]): void {
+  /** The places from the world down to the one at the centre of the map; false where they stand already. */
+  setCrumbs(names: string[]): boolean {
     const key = names.join('\0')
-    if (key === this.crumbKey && this.crumbs.childElementCount) return
+    if (key === this.crumbKey && this.crumbs.childElementCount) return false
     this.crumbKey = key
     const path = document.createElement('div')
     path.className = 'map-path'
@@ -220,6 +220,7 @@ export class MapHud {
       b.onclick = () => this.hooks.onCrumb(depth)
       ;(depth === all.length - 1 ? this.crumbs : path).append(b)
     })
+    return true
   }
 
   setLighting(mode: LightingMode): void {
