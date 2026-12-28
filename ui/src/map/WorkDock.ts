@@ -1,5 +1,6 @@
 // The strip at the top of the Fleet Map's surface where the human speaks to a
-// worker: its question when it waits on one, and the box that reaches it. It
+// worker: its question when it waits on one, else what it says it is working
+// out, and the box that reaches it. It
 // stands apart from what the surface redraws, so a poll never takes the words
 // typed or the caret, and it keeps a draft for each thread while the page is
 // open. New work starts in the board's own form (forms/mountForms).
@@ -10,7 +11,7 @@ import { showToast } from '../board/utils.js'
 import { MessageBox } from './messageBox.js'
 import { hostOf, threadKey } from './selection.js'
 import type { PlacedCity } from './types.js'
-import { needWords } from './work.js'
+import { needWords, thinkingWords, toLight } from './work.js'
 
 export interface WorkDockHooks {
   base: string
@@ -38,6 +39,9 @@ export class WorkDock {
   private shown = ''
   /** The thread whose answer just went, until the surface leaves it. */
   private sentTo = ''
+  /** The thread shown, as last read, and when it had said what it was thinking as words went to it. */
+  private city: PlacedCity | null = null
+  private heardAt = 0
 
   constructor(hooks: WorkDockHooks) {
     this.hooks = hooks
@@ -66,15 +70,16 @@ export class WorkDock {
     this.el.hidden = true
   }
 
-  /** The dock over a thread: what it asks, and a box that reaches its worker. */
+  /** The dock over a thread: what it asks or is thinking, and a box that reaches its worker. */
   thread(city: PlacedCity): void {
     const key = threadKey(city)
+    this.city = city
     if (this.sentTo && this.sentTo !== key) this.sentTo = ''
     const asking = city.state === 'ask'
     if (asking) this.sentTo = ''
     // A prompt in the terminal takes keys, not a message.
     const atPrompt = asking && !city.askText && city.phase === 'attention'
-    this.text(this.quote, asking ? needWords(city) : '')
+    this.text(this.quote, asking ? needWords(city) : thinkingWords(city, Date.now()).join('\n'))
     const kind = asking ? 'answer' : 'say'
     this.show(
       atPrompt ? `prompt:${key}` : `${kind}:${key}`,
@@ -85,7 +90,7 @@ export class WorkDock {
               label: asking ? `Answer ${city.name}` : `Message ${city.name}`,
               placeholder: asking ? 'Your answer' : SAY[city.state] ?? 'Say something to pick this up again',
               button: asking ? 'Answer' : 'Send',
-              send: (text, id) => this.send(city, text, id),
+              send: (text, id) => this.send(this.city ?? city, text, id),
             }),
     )
     this.next(city)
@@ -113,11 +118,15 @@ export class WorkDock {
     this.slot.replaceChildren(box.el)
   }
 
-  /** Under the box: that sending starts a session where none is live; after an answer, that it went and the next thread waiting. */
+  /** Under the box: that sending starts a session where none is live; after an answer, that it went and the next thread waiting; after words to a light, whether it answered. */
   private next(city: PlacedCity): void {
     const key = threadKey(city)
     if (this.sentTo !== key) {
       this.text(this.foot, city.live === false ? 'Sending this starts its session.' : '')
+      return
+    }
+    if (this.heardAt) {
+      this.text(this.foot, city.thinking && city.thinking.at !== this.heardAt ? 'It answered: its words are above.' : 'Sent. Its answer comes here.')
       return
     }
     const next = this.hooks.next(key)
@@ -135,6 +144,7 @@ export class WorkDock {
 
   private async send(city: PlacedCity, text: string, messageId: string): Promise<string | void> {
     const host = hostOf(city)
+    const light = city.state === 'ask' ? undefined : city.thinking
     const answer = await postDaemonJson<{ duplicate?: boolean; disposition?: string; held?: boolean; message?: string } | undefined>(
       this.hooks.base,
       '/api/v1/dispatch',
@@ -144,7 +154,7 @@ export class WorkDock {
         force: true,
         ad_hoc: true,
         resume_mode: 'continue',
-        user_message: text,
+        user_message: light ? toLight(text) : text,
         message_id: messageId,
       },
       'Not sent',
@@ -153,6 +163,7 @@ export class WorkDock {
     if (doubt) return doubt
     if (answer?.held && answer.message) showToast(answer.message, 'warning', 8000)
     this.sentTo = threadKey(city)
+    this.heardAt = light?.at ?? 0
     this.hooks.answered(city)
   }
 }

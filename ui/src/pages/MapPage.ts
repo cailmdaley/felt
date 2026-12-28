@@ -105,7 +105,7 @@ import { sign } from '../map/signs.js'
 import { notesView, readTend, tidyWords, untendedSection, worthTidying, type Carried, type Tend } from '../map/tend.js'
 import { buildFiberTree, type TreeNode } from '../map/tree.js'
 import { WorkDock } from '../map/WorkDock.js'
-import { homeOf, needsYou, nextNeed, nowView, startPrompt, visitOf, type StartedWork, type StartPlace, type Visit } from '../map/work.js'
+import { homeOf, needsYou, nextNeed, nowView, startPrompt, thinkingWords, visitOf, type StartedWork, type StartPlace, type Visit } from '../map/work.js'
 import type { Current, Light, LightKind } from '../map/land/engine.js'
 import { dayOfYear } from '../map/land/climate.js'
 import { dwellers } from '../map/land/people.js'
@@ -3286,7 +3286,7 @@ export class MapPage {
   /** The dock for what the surface shows: the question and box of the thread `talk` names, or none. */
   private renderDock(talk?: string): void {
     const city = talk ? this.cityFor(talk) : null
-    // Beside the map a thread's own page has its message box: only an ask is answered above it.
+    // Beside the map a thread's own page has its message box: only an ask, or what its worker is thinking, is answered above it.
     if (
       city &&
       city.state !== 'closed' &&
@@ -3294,6 +3294,7 @@ export class MapPage {
         this.pinned?.isTile ||
         this.pinned?.isContinent ||
         city.state === 'ask' ||
+        city.thinking ||
         this.workDock.sent(threadKey(city)))
     )
       this.workDock.thread(city)
@@ -3879,7 +3880,7 @@ export class MapPage {
     const about = item.isPlainFiber
       ? [item.isDirectory ? 'hall' : item.status, item.citers ? `${item.citers} cited` : '']
       : [stateWord(item), item.origin || item.host]
-    return { name: item.name, places: lies, about: about.filter(Boolean).join(' · ') }
+    return { name: item.name, places: lies, about: about.filter(Boolean).join(' · '), says: item.isPlainFiber ? [] : thinkingWords(item, Date.now()) }
   }
 
   /** The middle of the open map. */

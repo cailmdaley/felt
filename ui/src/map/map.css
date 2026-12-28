@@ -613,6 +613,18 @@ html.map-page body {
   color: var(--hud-gold);
 }
 
+.pg-map .map-tooltip .says {
+  margin-top: 6px;
+  font-size: var(--type-label);
+  line-height: var(--leading-ui);
+}
+
+.pg-map .map-tooltip .says:last-child:not(:first-child) {
+  margin-top: 3px;
+  font-size: var(--type-note);
+  color: var(--hud-muted);
+}
+
 @media (prefers-reduced-transparency: reduce) {
   .pg-map .map-tooltip {
     background: var(--slab);

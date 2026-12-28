@@ -1,5 +1,5 @@
 // The card of what is pointed at: the places it lies in as steps down to its
-// name, the name whole, and what it is. It stands in place of the name on the
+// name, the name whole, what it is, and what its worker is thinking. It stands in place of the name on the
 // map, with its own on the same spot.
 
 import type { Point, Rect } from './camera.js'
@@ -11,6 +11,8 @@ export interface Told {
   places: readonly string[]
   /** What it is, in a few words. */
   about: string
+  /** What its worker says it is working out, a paragraph each. */
+  says?: readonly string[]
 }
 
 /** Room kept to the edge of the map, px. */
@@ -59,11 +61,12 @@ export class NameCard {
     this.stand(null)
   }
 
-  private fill({ name, places, about }: Told, bounds: Rect, label: HTMLElement | null): [number, number] {
+  private fill({ name, places, about, says = [] }: Told, bounds: Rect, label: HTMLElement | null): [number, number] {
     this.name = Object.assign(document.createElement('strong'), { className: 'step', textContent: name })
     this.name.style.setProperty('--step', `${places.length}`)
     this.el.replaceChildren(...places.map((place, i) => line('step', place, i)), this.name)
     if (about) this.el.append(line('about', about, places.length))
+    this.el.append(...says.map(words => line('says', words, places.length)))
     this.stand(label)
     Object.assign(this.el.style, { display: 'block', left: '0', top: '0', maxWidth: `${Math.max(0, bounds.x1 - bounds.x0 - 2 * EDGE)}px` })
     return [this.el.offsetWidth, this.el.offsetHeight]

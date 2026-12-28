@@ -751,6 +751,27 @@ describe('MapPage', () => {
     expect(dock().querySelector('textarea')!.value).toBe('')
   })
 
+  it('says what a worker is thinking, takes words to it, and shows its answer where it was asked', async () => {
+    const { page, p, calls, pin, type, dock } = mountWorld()
+    const atlas = p.atlas as ReturnType<typeof layout>
+    const city = atlas.fibers.find(c => c.state === 'working')!
+    const say = (text: string, at: number) => (p.patchCity as (c: object, patch: object) => void).call(page, city, { thinking: { text, unsure: 'the narrow mask', at } })
+    say('Why the two fits differ.', 1)
+    pin(city.id)
+    const quote = () => dock().querySelector('.map-work-quote')!.textContent
+    const foot = () => dock().querySelector('.map-work-foot')!.textContent
+    expect(quote()).toContain('Why the two fits differ.')
+    expect(quote()).toContain('the narrow mask')
+    type('Is it the mask?')
+    await settle()
+    expect((calls.find(c => c.path === '/api/v1/dispatch')!.body as { user_message: string }).user_message).toMatch(/^Is it the mask\?\n[^]*shuttle thinking/)
+    expect(foot()).toContain('Its answer comes here')
+    say('Yes: with the same mask they agree.', 2)
+    ;(p.renderSelection as () => void).call(page)
+    expect(quote()).toContain('Yes: with the same mask they agree.')
+    expect(foot()).toContain('It answered')
+  })
+
   it('keeps an answer its owner refused, and the thread still asking', async () => {
     const { p, answers, pin, type, dock } = mountWorld()
     answers['/api/v1/dispatch'] = () => new Response(JSON.stringify({ message: 'basalt is not answering' }), { status: 502 })

@@ -72,6 +72,7 @@ export const LIVE_FIELDS = [
   'live',
   'askText',
   'askAt',
+  'thinking',
   'phase',
   'phaseSince',
   'projectDir',

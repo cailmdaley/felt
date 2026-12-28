@@ -1,3 +1,10 @@
+/** A worker's own words on its light: what it is trying to figure out, the choice it is least sure of, and when it said so (ms). */
+export interface Thinking {
+  text: string
+  unsure?: string
+  at: number
+}
+
 export type CityState = 'working' | 'ask' | 'review' | 'resting' | 'draft' | 'closed'
 export type LightingMode = 'auto' | 'day' | 'night'
 
@@ -101,6 +108,8 @@ export interface CityInput {
   /** The worker's open question, in its words, and when it asked (ms). */
   askText?: string
   askAt?: number
+  /** What the worker says it is working out, in its words. */
+  thinking?: Thinking
   /** What the live worker is doing (`working`, `waiting`, `attention`: at a permission prompt) and since when (ms). */
   phase?: string
   phaseSince?: number

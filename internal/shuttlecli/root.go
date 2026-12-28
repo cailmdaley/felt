@@ -220,6 +220,7 @@ func (a *app) rootCmd() *cobra.Command {
 		a.setCmd(),
 		a.closeCmd(),
 		a.askCmd(),
+		a.thinkingCmd(),
 		a.shuttleHandoffCmd(),
 		a.restCmd(),
 		a.shuttleMessageCmd(),

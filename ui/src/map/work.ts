@@ -67,6 +67,17 @@ export function needWords(city: Pick<PlacedCity, 'askText' | 'phase' | 'turn' | 
   return city.outcome || (city.turn === 'blocked' ? 'Blocked, and gave no reason.' : 'Waiting on you.')
 }
 
+/** What a thread's worker says it is working out, a sentence each, the last with how long ago it said so. */
+export function thinkingWords({ thinking }: Pick<PlacedCity, 'thinking'>, now: number): string[] {
+  if (!thinking) return []
+  const said = [`“${thinking.text}”`, ...(thinking.unsure ? [`Least sure of: “${thinking.unsure}”`] : [])]
+  return [...said, `Said ${relativeAge(thinking.at, now, { short: true })}`]
+}
+
+/** What goes to a worker with words written under its light, so that its answer comes back there. */
+export const toLight = (words: string): string =>
+  `${words}\n\n(Written under your light on the Fleet Map, in answer to what you are thinking. Answer there, in a sentence or two of plain words: \`shuttle thinking "<your answer>"\`. Then go on.)`
+
 export function visitOf(cities: readonly CityInput[], at: number): Visit {
   const states: Record<string, string> = {}
   for (const c of cities) if (c.state !== 'closed') states[c.uid || c.id] = String(c.state)
@@ -143,7 +154,12 @@ export function nowView(
   if (running.length) {
     sections.push({
       title: 'Running',
-      ...rowsOf(running, RUNNING_SHOWN, c => threadRow(c, ctx, meta(place(c), hostOf(c), c.phase === 'waiting' ? 'quiet' : '', since(c.phaseSince))), 'thread'),
+      ...rowsOf(
+        running,
+        RUNNING_SHOWN,
+        c => ({ ...threadRow(c, ctx, meta(place(c), hostOf(c), c.phase === 'waiting' ? 'quiet' : '', since(c.phaseSince))), ...(c.thinking ? { quote: `“${c.thinking.text}”` } : {}) }),
+        'thread',
+      ),
     })
   }
   sections.push(...found)

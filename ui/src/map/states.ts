@@ -1,6 +1,6 @@
 import { LIVE_FIELDS } from './labels.js'
 import { hash } from './layout.js'
-import type { AtlasLayout, CityInput, CityState, TerrainBundle } from './types.js'
+import type { AtlasLayout, CityInput, CityState, TerrainBundle, Thinking } from './types.js'
 
 /**
  * One map from the daemon's Desk column and turn to the atlas's six city
@@ -108,10 +108,17 @@ function askOf(ask: unknown): { text: string; at?: number } | null {
   return { text: text.trim(), ...(Number.isFinite(ms) ? { at: ms } : {}) }
 }
 
+/** What a worker says it is working out. */
+function thinkingOf(raw: RawShuttle['thinking']): Thinking | undefined {
+  const at = Date.parse(raw?.at ?? '')
+  return raw?.text && Number.isFinite(at) ? { text: raw.text, ...(raw.unsure ? { unsure: raw.unsure } : {}), at } : undefined
+}
+
 interface RawShuttle {
   kind?: string
   host?: string
   ask?: unknown
+  thinking?: { text?: string; unsure?: string; at?: string }
   project_dir?: string
 }
 
@@ -248,6 +255,8 @@ export function mergeCompositeSnapshot(
     const nextOutcome = r.fiber?.outcome || r.outcome || n.outcome
     const nextRexSession = r.rex_session || r.runtime?.rex_session || r.session || n.rexSession
     const ask = derived === 'ask' ? askOf(r.ask ?? shuttle.ask) : null
+    // A worker's words go out with its light.
+    const thinking = derived === 'working' || derived === 'ask' ? thinkingOf(shuttle.thinking) : undefined
     const nextPhase = r.runtime?.phase
     const nextPhaseSince = r.runtime?.phase_since
     const live = r.runtime?.state !== undefined
@@ -255,6 +264,7 @@ export function mergeCompositeSnapshot(
     if (
       ask?.text !== n.askText ||
       ask?.at !== n.askAt ||
+      thinking?.at !== n.thinking?.at ||
       nextPhase !== n.phase ||
       nextPhaseSince !== n.phaseSince ||
       live !== n.live ||
@@ -291,6 +301,7 @@ export function mergeCompositeSnapshot(
       live,
       askText: ask?.text,
       askAt: ask?.at,
+      thinking,
       phase: nextPhase,
       phaseSince: nextPhaseSince,
       projectDir: nextProjectDir,
