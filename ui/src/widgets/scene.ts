@@ -161,6 +161,15 @@ export class Sheet {
   }
   /** The sign, its point at (x, y), that a tap leads on to more. */
   onward(x: number, y: number, color: string): this { return this.put(['line', `M${n(x - 5)} ${n(y - 5.5)}l5.5 5.5l-5.5 5.5`, color, 1.8]) }
+  /** The sign that a tap returns, as far to the left of its finger's place. */
+  homeward(x: number, y: number, color: string): this { return this.put(['line', `M${n(x)} ${n(y - 5.5)}l-5.5 5.5l5.5 5.5`, color, 1.8]) }
+  /** Two fingers' places at the right of a foot `high` high: to the page after this one, and to the one before. */
+  pager({ w, h }: Frame, high: number, color: string, after?: string, before?: string): this {
+    const y = h - high, tall = high - EDGE
+    if (after !== undefined) this.onward(w - 21, h - 20.5, color).tap(w - EDGE - PAGER, y, PAGER, tall, 'on', after)
+    if (before !== undefined) this.homeward(w - EDGE - 1.5 * PAGER + 3, h - 20.5, color).tap(w - EDGE - 2 * PAGER, y, PAGER, tall, 'back', before)
+    return this
+  }
   caps(x: number, y: number, w: number, face: Face, size: number, color: string, words: string, align: Align = 0, halo?: string): this {
     return this.put(['caps', n(x), n(y), n(w), face, size, color, words, align, halo])
   }
@@ -194,6 +203,8 @@ export interface Box { x: number; y: number; w: number; h: number }
 /** What iOS keeps of a frame at each edge, and the least a finger can hit. */
 export const EDGE = 8
 const LEAST = 32
+/** How wide each of a pager's two places is. */
+export const PAGER = 44
 
 export const plate = (x: number, y: number, w: number, h: number, r: number): string =>
   `M${n(x + r)} ${n(y)}h${n(w - 2 * r)}a${r} ${r} 0 0 1 ${r} ${r}v${n(h - 2 * r)}a${r} ${r} 0 0 1 ${-r} ${r}h${n(2 * r - w)}a${r} ${r} 0 0 1 ${-r} ${-r}v${n(2 * r - h)}a${r} ${r} 0 0 1 ${r} ${-r}z`

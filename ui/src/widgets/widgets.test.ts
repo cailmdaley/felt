@@ -100,6 +100,47 @@ describe('Posts', () => {
   })
 })
 
+describe('pages', () => {
+  const turn = (view: View, does: 'on' | 'back'): string | undefined => view.taps.find(tap => tap[0] === does && !tap[5].includes('>'))?.[5]
+  /** The pages from the one that opens at `first` round to it again, as a finger goes through them. */
+  async function round(view: 'desk' | 'posts', size: Size, first: string, read: Reader): Promise<View[]> {
+    const views: View[] = []
+    for (let place: string | undefined = first; place !== undefined && (!views.length || place !== first) && views.length < 30;) {
+      const s = await drawn({ view, size, at: place }, NOW, read), here = shown(s, size)
+      expect(s.sizes[size]!.first).toBe(place)
+      expect(bytes(s)).toBeLessThan(ROOM)
+      views.push(here)
+      place = here.taps.filter(tap => tap[0] === 'on' && !tap[5].includes('>')).pop()?.[5]
+    }
+    return views
+  }
+  it('goes through the posts, a page at a time and round again, and back', async () => {
+    for (const size of ['medium', 'large', 'extraLarge'] as const) {
+      const pages = await round('posts', size, '', daemon(NOW, 'wordy').read), told = pages.flatMap(threads)
+      expect(pages.length).toBeGreaterThan(2)
+      expect(told.length).toBeGreaterThan((pages.length - 1) * threads(pages[0]).length)
+      expect(pages.map(view => turn(view, 'back'))).toEqual(pages.map((_, i) => i ? i > 1 ? String(i - 1) : '' : undefined))
+    }
+  })
+  it('opens each folio of the Desk by itself, with every line of it', async () => {
+    const { read } = daemon(NOW), s = await drawn({ view: 'desk', size: 'extraLarge' }, NOW, read)
+    const review = shown(s, 'extraLarge').taps.find(tap => tap[5] === 'review')!
+    expect(review[0]).toBe('on')
+    // It is there before a finger asks for it.
+    expect(words(s, s.sizes.extraLarge!.views.review)).toContain('WAITING REVIEW')
+    for (const size of ['medium', 'large', 'extraLarge'] as const) {
+      const pages = await round('desk', size, 'review', read), first = await drawn({ view: 'desk', size, at: 'review' }, NOW, read)
+      const count = Number(words(first, shown(first, size)).find(text => /^\d+$/.test(text)))
+      expect(new Set(pages.flatMap(threads)).size).toBe(count)
+      expect(turn(pages[0], 'back')).toBe('')
+    }
+  })
+  it('stands on the last page where there are fewer than there were', async () => {
+    const { read } = daemon(NOW), s = await drawn({ view: 'desk', size: 'large', at: 'review:40' }, NOW, read)
+    expect(threads(shown(s, 'large')).length).toBeGreaterThan(0)
+  })
+})
+
 describe('the Fleet Map', () => {
   it('names the threads that wait on the human first, and then those that run', async () => {
     const s = await drawn({ view: 'map', size: 'extraLarge' }), cities = mapTerrainFixture().cities, state = (thread: string): string | undefined => cities.find(city => thread.startsWith(`${city.uid}@`))?.state
