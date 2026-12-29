@@ -46,5 +46,24 @@ defmodule Shuttle.Terminal.ComposerTest do
     for h <- ~w(antigravity claude), do: assert(read(h, "#{rule}\n!\n#{rule}\n") == :typed)
   end
 
+  test "truecolor mid-gray placeholder is empty, while black or white text is typed" do
+    rule = String.duplicate("─", 40)
+
+    assert read(
+             "claude",
+             "#{rule}\n❯ \e[0m\e[38;2;95;95;95myes, post it and update the description\e[0m\n#{rule}\n"
+           ) == :empty
+
+    assert read(
+             "claude",
+             "#{rule}\n❯ \e[0m\e[38;2;0;0;0mactual typed words\e[0m\n#{rule}\n"
+           ) == :typed
+
+    assert read(
+             "claude",
+             "#{rule}\n❯ \e[0m\e[38;2;255;255;255mactual typed words\e[0m\n#{rule}\n"
+           ) == :typed
+  end
+
   defp read(harness, screen), do: Shuttle.Harness.module(harness).composer(screen)
 end

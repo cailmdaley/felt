@@ -6,8 +6,8 @@ defmodule Shuttle.Terminal.Composer do
   not yet sent, or `:unreadable` when the screen shows no such box, as under a
   dialog.
 
-  An empty box may show placeholder text, which every harness draws dim or
-  bright black; what a human types is neither.
+  An empty box may show placeholder text, which every harness draws dim,
+  bright black, or neutral mid-gray; what a human types is none of those.
   """
 
   @type t :: :empty | :typed | :unreadable
@@ -108,8 +108,13 @@ defmodule Shuttle.Terminal.Composer do
   end
 
   defp style([], style), do: style
-  defp style(["38", "5", color | rest], style), do: style(rest, %{style | gray: color == "8"})
-  defp style(["38", "2", _, _, _ | rest], style), do: style(rest, %{style | gray: false})
+
+  defp style(["38", "5", color | rest], style),
+    do: style(rest, %{style | gray: gray_256?(color)})
+
+  defp style(["38", "2", r, g, b | rest], style),
+    do: style(rest, %{style | gray: gray_rgb?(r, g, b)})
+
   defp style(["48", "5", _ | rest], style), do: style(rest, style)
   defp style(["48", "2", _, _, _ | rest], style), do: style(rest, style)
 
@@ -125,6 +130,18 @@ defmodule Shuttle.Terminal.Composer do
       end
 
     style(rest, style)
+  end
+
+  defp gray_256?(color) do
+    n = number(color)
+    n == 8 or n in 238..250
+  end
+
+  defp gray_rgb?(r, g, b) do
+    r = number(r)
+    g = number(g)
+    b = number(b)
+    r == g and g == b and r in 64..192
   end
 
   defp number(digits) do
