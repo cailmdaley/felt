@@ -59,7 +59,9 @@ defmodule Shuttle.Voice.Target do
   end
 
   # Only the worker's own host publishes its runtime; other stores carry the
-  # same fiber without one, and a stale remote feed's runtime is not current.
+  # same fiber without one. A stale remote feed keeps its last-known runtime
+  # so a restart or wake does not misreport a live remote worker as idle, while
+  # `closed?/1` still ignores stale entries.
   defp entries do
     local =
       case Shuttle.Poller.cached_fiber_documents([]) do
@@ -70,11 +72,7 @@ defmodule Shuttle.Voice.Target do
     local ++
       Enum.flat_map(Shuttle.RemoteFiberRegistry.cached_feeds(), fn {_host, feed} ->
         if feed.stale,
-          do:
-            Enum.map(
-              feed.fibers,
-              &(&1 |> Map.drop([:runtime, "runtime"]) |> Map.put(:stale, true))
-            ),
+          do: Enum.map(feed.fibers, &Map.put(&1, :stale, true)),
           else: feed.fibers
       end)
   end

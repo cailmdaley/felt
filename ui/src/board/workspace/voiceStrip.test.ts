@@ -28,7 +28,7 @@ it('says when the followed card has no live session, so words are held rather th
   strip.paint(voiceLine(voiceStatus({ enabled: true, target, destination: { ...target, cold: true } }), slug))
   expect(strip.el.textContent).toBe('the-card')
   expect(strip.el.hasAttribute('data-held')).toBe(true)
-  expect(strip.el.title).toBe('the-card has no live session: words stay in the transcript. End with “send” to start one.')
+  expect(strip.el.title).toBe('the-card is idle — end with “send” to start it; otherwise words stay in the transcript.')
   strip.paint(voiceLine(voiceStatus({ enabled: true, target }), slug))
   expect(strip.el.hasAttribute('data-held')).toBe(false)
   expect(strip.el.title).toBe('Following you: words go to the-card')

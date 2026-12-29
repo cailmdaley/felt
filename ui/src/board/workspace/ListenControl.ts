@@ -5,7 +5,7 @@ import type { PhoneListening, PhoneListeningAttempt } from '../phoneListening.js
 import { coarsePointer } from '../mobile.js'
 import { TranscriptPanel } from '../voiceTranscript.js'
 import { anchorPopover, type Release } from './anchoredPopover.js'
-import { heldWords, listenMode, type FiberSlug } from './voiceStrip.js'
+import { listenMode, type FiberSlug } from './voiceStrip.js'
 
 export interface ListenOptions {
   /** The card a pin lands on: the band's own. */
@@ -240,7 +240,9 @@ export class ListenControl {
     switch (listenMode(state)) {
       case 'meeting': return `Meeting on ${name}`
       case 'pinned': return `Pinned to ${name}`
-      default: return target?.cold ? `Following you: ${heldWords(name)}` : `Following you: words go to ${name}`
+      default: return target?.cold
+        ? `Following ${name} (idle) — end with “send” to start it; otherwise words stay in the transcript.`
+        : `Following you: words go to ${name}`
     }
   }
 

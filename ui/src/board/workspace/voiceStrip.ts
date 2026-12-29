@@ -12,7 +12,7 @@ export interface VoiceLine {
 
 /** What reaches a card with no live session. */
 export const heldWords = (name: string): string =>
-  `${name} has no live session: words stay in the transcript. End with “send” to start one.`
+  `${name} is idle — end with “send” to start it; otherwise words stay in the transcript.`
 
 /** A meeting is Listen pinned to a card with the computer's audio transcribed too. */
 export const listenMode = (voice: VoiceStatus | null): ListenMode =>

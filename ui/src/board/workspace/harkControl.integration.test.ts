@@ -63,6 +63,7 @@ const there = { fiber_id: 'b', origin: 'owner', name: 'Beta' }
 it.each([
   ['off', {}, null, ['Start meeting on this card', "Today's transcript"]],
   ['following', { enabled: true }, 'Following you: words go to a', ['Pin to this card', 'Start meeting on this card', "Today's transcript", 'Stop listening']],
+  ['following idle card', { enabled: true, destination: { ...here, cold: true } }, 'Following a (idle) — end with “send” to start it; otherwise words stay in the transcript.', ['Pin to this card', 'Start meeting on this card', "Today's transcript", 'Stop listening']],
   ['pinned here', { enabled: true, follow: false }, 'Pinned to a', ['Follow me', 'Start meeting on this card', "Today's transcript", 'Stop listening']],
   ['pinned elsewhere', { enabled: true, follow: false, target: there }, 'Pinned to b', ['Follow me', 'Pin to this card', 'Start meeting on this card', "Today's transcript", 'Stop listening']],
   ['in a meeting', { enabled: true, follow: false, system_audio: true }, 'Meeting on a', ['End meeting', "Today's transcript", 'Stop listening']],

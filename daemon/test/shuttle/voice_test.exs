@@ -252,6 +252,22 @@ defmodule Shuttle.VoiceTest do
 
     Env.put_app_env(:voice_target_entries, fn -> [idle] end)
     refute Target.cold?(%{"fiber_id" => "idle", "origin" => "owner"})
+
+    # A stale remote feed retains last-known runtime so restarts don't falsely mark live workers cold.
+    stale_live = %{
+      fiber: %{"id" => "stale-live", "shuttle" => %{"host" => "owner"}},
+      runtime: %{phase: "waiting"},
+      stale: true
+    }
+
+    stale_dormant = %{
+      fiber: %{"id" => "stale-dormant", "shuttle" => %{"host" => "owner"}},
+      stale: true
+    }
+
+    Env.put_app_env(:voice_target_entries, fn -> [stale_live, stale_dormant] end)
+    refute Target.cold?(%{"fiber_id" => "stale-live", "origin" => "owner"})
+    assert Target.cold?(%{"fiber_id" => "stale-dormant", "origin" => "owner"})
   end
 
   test "a target is closed only when every entry for its fiber is, and no resumed session runs on it" do
