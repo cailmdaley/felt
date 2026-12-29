@@ -2,7 +2,8 @@
 //
 // Stale-while-revalidate for the shared pages.html shell (keyed by /desk so
 // warming one page warms all four), cache-first for content-hashed /assets/*
-// and /fonts/*, and full network passthrough for /api/* and everything else.
+// and /fonts/*, the browser's HTTP cache for files (/api/v1/file), and full
+// network passthrough for the rest of /api/* and everything else.
 // When the background shell refresh observes a new ETag (a freshly deployed
 // UI bundle), it clears the hashed-asset cache so stale chunks do not accumulate.
 const SHELL_CACHE = 'shuttle-pages-shell-v1'
@@ -69,6 +70,14 @@ self.addEventListener('fetch', event => {
         return live && live.ok ? live : (cached || fetch(request))
       }),
     )
+    return
+  }
+
+  // Safari and RexWeb keep no HTTP cache for a request that a controlled page
+  // sends past its worker, so an image would download again at every showing.
+  // Media asks for ranges and streams on its own.
+  if (url.pathname === '/api/v1/file' && request.mode !== 'navigate' && !request.headers.has('range')) {
+    event.respondWith(fetch(request))
     return
   }
 
