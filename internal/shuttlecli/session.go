@@ -32,14 +32,18 @@ type ambiguousAddressFiber struct {
 }
 
 // refused reports whether the lookup found anything a caller must not choose
-// from: a guess or an ambiguous slug.
+// from: an ambiguous slug, or guesses with no exact match.
 func (lookup addressFiberLookup) refused() bool {
-	return len(lookup.Guesses) > 0 || len(lookup.Ambiguous) > 0
+	return len(lookup.Ambiguous) > 0 || (len(lookup.Guesses) > 0 && len(lookup.Fibers) == 0)
 }
 
-// candidateCount counts every fiber the query could name.
+// candidateCount counts every fiber the query could name. Guesses only count
+// when no store produced an exact match.
 func (lookup addressFiberLookup) candidateCount() int {
-	n := len(lookup.Fibers) + len(lookup.Guesses)
+	n := len(lookup.Fibers)
+	if n == 0 {
+		n += len(lookup.Guesses)
+	}
 	for _, ambiguous := range lookup.Ambiguous {
 		n += len(ambiguous.Candidates)
 	}

@@ -642,6 +642,31 @@ func TestResolveMessageTargetRefusesGuessedFiberSlug(t *testing.T) {
 	}
 }
 
+func TestLookupShuttleAddressFibersExactMountBeatsSiblingGuess(t *testing.T) {
+	t.Parallel()
+	env := testEnv(t)
+	loom, _ := newStore(t)
+	pando, pandoStorage := newStore(t)
+	if err := pandoStorage.Write(&felt.Felt{ID: "cmbx", UID: "01TESTMOUNTEXACT0000000001", Name: "CMBX"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(pando, ".felt"), filepath.Join(loom, ".felt", "pando")); err != nil {
+		t.Fatal(err)
+	}
+	env.Set("SHUTTLE_STORES", loom+","+pando)
+
+	lookup, err := newApp(env).lookupShuttleAddressFibers("pando/cmbx")
+	if err != nil {
+		t.Fatalf("lookupShuttleAddressFibers(pando/cmbx): %v", err)
+	}
+	if lookup.refused() {
+		t.Fatalf("expected exact mount match to beat sibling store guess, got refused lookup: %+v", lookup)
+	}
+	if len(lookup.Fibers) != 1 || lookup.candidateCount() != 1 || lookup.Fibers[0].UID != "01TESTMOUNTEXACT0000000001" {
+		t.Fatalf("expected single exact fiber match, got %+v (count=%d)", lookup.Fibers, lookup.candidateCount())
+	}
+}
+
 // The newest dispatch, resume or claim row names a fiber's worker, whatever
 // its stale runtime field says.
 func TestNewestFiberWorkerPrefersNewestLedgerOverStaleRuntime(t *testing.T) {
