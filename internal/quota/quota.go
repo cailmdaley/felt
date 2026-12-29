@@ -56,7 +56,9 @@ const (
 	defaultCopilotURL = "https://api.github.com/copilot_internal/user"
 
 	httpTimeout = 8 * time.Second
-	agyTimeout  = 15 * time.Second
+	// agy signs in and starts before it answers: about 30 s on a loaded host after
+	// a quiet spell, 2 s right after. The daemon allows the whole reading 45 s.
+	agyTimeout = 40 * time.Second
 )
 
 // Collect probes every provider at once. A provider that is missing, logged
