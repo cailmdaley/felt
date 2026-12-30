@@ -2,6 +2,7 @@ package transcriptindex
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -19,6 +20,12 @@ type envelope struct {
 	Timestamp string          `json:"timestamp"`
 	Message   json.RawMessage `json:"message"`
 	Payload   json.RawMessage `json:"payload"`
+	// Attachment holds a message that reached Claude Code while the session worked.
+	Attachment struct {
+		Type   string          `json:"type"`
+		Mode   string          `json:"commandMode"`
+		Prompt json.RawMessage `json:"prompt"`
+	} `json:"attachment"`
 }
 type nativeMessage struct {
 	Type      string          `json:"type"`
@@ -51,7 +58,9 @@ func nativeLine(harness string, line []byte, meta *metadata) ([]message, error) 
 	raw := e.Message
 	switch harness {
 	case "claude":
-		if e.Type != "user" && e.Type != "assistant" {
+		if q := e.Attachment; e.Type == "attachment" && q.Type == "queued_command" && q.Mode == "prompt" && len(q.Prompt) > 0 {
+			raw = slices.Concat([]byte(`{"role":"user","content":`), q.Prompt, []byte("}"))
+		} else if e.Type != "user" && e.Type != "assistant" {
 			return nil, nil
 		}
 		if e.Session != "" {

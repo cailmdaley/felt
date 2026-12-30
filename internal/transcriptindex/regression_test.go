@@ -24,6 +24,29 @@ func TestPathQueryKeepsFragmentsAdjacent(t *testing.T) {
 	}
 }
 
+func TestMessageSentWhileClaudeWorksIsAUserTurn(t *testing.T) {
+	i := testIndex(t)
+	path := filepath.Join(t.TempDir(), "queued.jsonl")
+	line := func(mode, prompt string) string {
+		return `{"type":"attachment","sessionId":"11111111-1111-4111-8111-111111111111","cwd":"/work/sky","timestamp":"2026-12-29T13:38:00Z","attachment":{"type":"queued_command","commandMode":"` + mode + `","origin":{"kind":"human"},"prompt":` + prompt + "}}\n"
+	}
+	text := line("prompt", `"those scale cuts were an admission of defeat"`) +
+		line("prompt", `[{"type":"text","text":"understood through and through"}]`) +
+		line("task-notification", `"<task-notification>defeat</task-notification>"`)
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := i.IndexFile(ctx, path, "claude"); err != nil {
+		t.Fatal(err)
+	}
+	for line, words := range map[int64]string{1: "defeat", 2: "understood"} {
+		hits := search(t, i, words, Options{})
+		if len(hits) != 1 || hits[0].Line != line || hits[0].Role != "user" {
+			t.Fatalf("%q: %+v", words, hits)
+		}
+	}
+}
+
 func TestExplicitRootScanInitializesEmptyAndHookOnlyIndexes(t *testing.T) {
 	i := testIndex(t)
 	if ready, err := i.Ready(ctx); err != nil || ready {
