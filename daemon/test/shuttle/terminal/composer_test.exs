@@ -65,5 +65,27 @@ defmodule Shuttle.Terminal.ComposerTest do
            ) == :typed
   end
 
+  test "antigravity input box is readable above a background task or timer panel" do
+    rule = String.duplicate("─", 80)
+    footer = "\e[38;5;8m? for shortcuts\e[0m            \e[38;5;2maccept-edits\e[0m\e[2m · Gemini Neon · xhigh · 1 task(s) · /tasks\e[0m"
+
+    bare_with_job =
+      "#{rule}\n\e[38;5;12m>\e[0m\n#{rule}\n  ● [01:16:29] JOBS=\"1102792,... running\n#{rule}\n#{footer}\n"
+
+    placeholder_with_timer =
+      "#{rule}\n\e[38;5;12m>\e[0m \e[38;5;8mAccept-edits mode: file edits auto-approved (shift+tab to cycle)\e[0m\n#{rule}\n  ● [01:16:36] 25m timer running\n#{rule}\n#{footer}\n"
+
+    typed_with_job =
+      "#{rule}\n\e[38;5;12m>\e[0m hold on\n#{rule}\n  ● [01:16:29] JOBS=\"1102792,... running\n#{rule}\n#{footer}\n"
+
+    pasted_full_rule =
+      "#{rule}\n\e[38;5;12m>\e[0m\n#{rule}\npasted text after a full-width rule\n#{rule}\n#{footer}\n"
+
+    assert read("antigravity", bare_with_job) == :empty
+    assert read("antigravity", placeholder_with_timer) == :empty
+    assert read("antigravity", typed_with_job) == :typed
+    assert read("antigravity", pasted_full_rule) == :unreadable
+  end
+
   defp read(harness, screen), do: Shuttle.Harness.module(harness).composer(screen)
 end

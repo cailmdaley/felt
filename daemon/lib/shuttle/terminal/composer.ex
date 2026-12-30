@@ -19,10 +19,15 @@ defmodule Shuttle.Terminal.Composer do
   The box between the screen's last horizontal rule and the one of the same
   width above it, its first line opening with `prompt`. A rule of another width
   is text someone pasted into the box.
+
+  When `:below_box?` is given and returns true for the lines between the last
+  two rules of that width and the footer below them (such as Antigravity's
+  background-task panel), the box is the rule pair directly above that panel.
   """
-  @spec ruled(String.t(), String.t()) :: t()
-  def ruled(screen, prompt) do
+  @spec ruled(String.t(), String.t(), keyword()) :: t()
+  def ruled(screen, prompt, opts \\ []) do
     lines = lines(screen)
+    below_box? = Keyword.get(opts, :below_box?)
 
     rules =
       for {{text, _}, at} <- Enum.with_index(lines),
@@ -30,12 +35,30 @@ defmodule Shuttle.Terminal.Composer do
           do: {String.length(text), at}
 
     with {width, bottom} <- List.last(rules),
-         {_, top} when bottom > top + 1 <-
-           rules |> Enum.drop(-1) |> Enum.reverse() |> List.keyfind(width, 0) do
-      [first | rest] = Enum.slice(lines, (top + 1)..(bottom - 1))
+         same_width = for({^width, at} <- rules, do: at),
+         {:ok, top, box_bottom} <- box_bounds(lines, same_width, bottom, below_box?) do
+      [first | rest] = Enum.slice(lines, (top + 1)..(box_bottom - 1))
       read(first, prompt, &blank?([&1 | Enum.map(rest, fn {_, typed} -> typed end)]))
     else
       _ -> :unreadable
+    end
+  end
+
+  defp box_bounds(lines, same_width, bottom, below_box?) do
+    case Enum.reverse(same_width) do
+      [^bottom, mid | rest] when bottom > mid + 1 ->
+        with [top | _] <- rest,
+             true <- is_function(below_box?, 2) and mid > top + 1,
+             panel = Enum.slice(lines, (mid + 1)..(bottom - 1)),
+             footer = Enum.slice(lines, (bottom + 1)..-1//1),
+             true <- below_box?.(panel, footer) do
+          {:ok, top, mid}
+        else
+          _ -> {:ok, mid, bottom}
+        end
+
+      _ ->
+        :error
     end
   end
 
