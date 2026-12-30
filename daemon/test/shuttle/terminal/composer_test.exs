@@ -87,5 +87,38 @@ defmodule Shuttle.Terminal.ComposerTest do
     assert read("antigravity", pasted_full_rule) == :unreadable
   end
 
+  test "antigravity input box is readable above subagent and stacked status panels" do
+    rule = String.duplicate("─", 90)
+
+    subagent_footer =
+      "\e[0m\e[38;5;8m? for shortcuts\e[17C\e[0m \e[0m\e[38;5;2maccept-edits\e[0m\e[2m · Gemini Neon · high · 2 subagents · /agents\e[0m"
+
+    subagents_panel =
+      "  \e[0m\e[38;5;220m●\e[0m Agent(self: Tailscale Doorway Builder)\e[0m\e[38;5;8m · Gemini Neon\e[0m  \e[0m\e[38;5;7mWorking\e[0m\e[38;5;8m · 2m12s\e[0m\n" <>
+        "  \e[0m\e[38;5;220m●\e[0m Agent(self: CI Release Blocker Fixer)\e[0m\e[38;5;8m · Gemini Neon\e[0m  \e[0m\e[38;5;7mWorking\e[0m\e[38;5;8m · 10m46s\e[0m"
+
+    bare_with_subagents =
+      "#{rule}\n\e[0m\e[38;5;12m>\e[0m\n#{rule}\n#{subagents_panel}\n#{rule}\n#{subagent_footer}\n"
+
+    placeholder_with_subagents =
+      "#{rule}\n\e[38;5;12m>\e[0m \e[38;5;8mAccept-edits mode: file edits auto-approved (shift+tab to cycle)\e[0m\n#{rule}\n#{subagents_panel}\n#{rule}\n#{subagent_footer}\n"
+
+    typed_with_subagents =
+      "#{rule}\n\e[38;5;12m>\e[0m wait a sec\n#{rule}\n#{subagents_panel}\n#{rule}\n#{subagent_footer}\n"
+
+    stacked_panels =
+      "#{rule}\n\e[38;5;12m>\e[0m\n#{rule}\n  ● [09:07:01] make test running\n#{rule}\n#{subagents_panel}\n#{rule}\n" <>
+        "? for shortcuts  accept-edits · Gemini Neon · high · 1 task(s) · /tasks · 2 subagents · /agents\n"
+
+    pasted_full_rule_with_subagent_footer =
+      "#{rule}\n\e[38;5;12m>\e[0m\n#{rule}\npasted text after a full-width rule\n#{rule}\n#{subagent_footer}\n"
+
+    assert read("antigravity", bare_with_subagents) == :empty
+    assert read("antigravity", placeholder_with_subagents) == :empty
+    assert read("antigravity", typed_with_subagents) == :typed
+    assert read("antigravity", stacked_panels) == :empty
+    assert read("antigravity", pasted_full_rule_with_subagent_footer) == :unreadable
+  end
+
   defp read(harness, screen), do: Shuttle.Harness.module(harness).composer(screen)
 end

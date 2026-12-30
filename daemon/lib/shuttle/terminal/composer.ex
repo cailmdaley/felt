@@ -46,21 +46,28 @@ defmodule Shuttle.Terminal.Composer do
 
   defp box_bounds(lines, same_width, bottom, below_box?) do
     case Enum.reverse(same_width) do
-      [^bottom, mid | rest] when bottom > mid + 1 ->
-        with [top | _] <- rest,
-             true <- is_function(below_box?, 2) and mid > top + 1,
-             panel = Enum.slice(lines, (mid + 1)..(bottom - 1)),
-             footer = Enum.slice(lines, (bottom + 1)..-1//1),
-             true <- below_box?.(panel, footer) do
-          {:ok, top, mid}
-        else
-          _ -> {:ok, mid, bottom}
-        end
+      [^bottom, _ | _] = descending ->
+        footer = Enum.slice(lines, (bottom + 1)..-1//1)
+        step_above_panels(lines, descending, footer, below_box?)
 
       _ ->
         :error
     end
   end
+
+  defp step_above_panels(lines, [bottom, mid | rest], footer, below_box?)
+       when bottom > mid + 1 do
+    with [top | _] <- rest,
+         true <- is_function(below_box?, 2) and mid > top + 1,
+         panel = Enum.slice(lines, (mid + 1)..(bottom - 1)),
+         true <- below_box?.(panel, footer) do
+      step_above_panels(lines, [mid | rest], footer, below_box?)
+    else
+      _ -> {:ok, mid, bottom}
+    end
+  end
+
+  defp step_above_panels(_lines, _descending, _footer, _below_box?), do: :error
 
   @doc """
   The box whose first line is the screen's last to open with `prompt`, for a

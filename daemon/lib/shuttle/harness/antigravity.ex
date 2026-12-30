@@ -40,17 +40,20 @@ defmodule Shuttle.Harness.Antigravity do
   @impl true
   def submits_at_once?, do: true
   @impl true
-  def composer(screen), do: Shuttle.Terminal.Composer.ruled(screen, ">", below_box?: &task_panel?/2)
+  def composer(screen), do: Shuttle.Terminal.Composer.ruled(screen, ">", below_box?: &status_panel?/2)
 
-  # When a background command or timer is running, agy renders a ruled panel
-  # between the input box and the footer (`● [HH:MM:SS] ... running`) and adds
-  # `N task(s) · /tasks` to the footer.
-  defp task_panel?(panel, footer) do
+  # When background commands, timers, or subagents are running, agy renders a
+  # ruled panel between the input box and the footer (`● [HH:MM:SS] ... running`
+  # or `● Agent(...) · ...`) and adds `N task(s) · /tasks` or
+  # `N subagent(s) · /agents` to the footer.
+  defp status_panel?(panel, footer) do
     case Enum.find(panel, fn {text, _} -> String.trim(text) != "" end) do
       {first, _} ->
-        first =~ ~r/^\s*●\s+\[\d{2}:\d{2}:\d{2}\]\s/u or
-          (first =~ ~r/^\s*●\s/u and
-             Enum.any?(footer, fn {text, _} -> text =~ ~r/\btask\(s\)|\/tasks\b/ end))
+        first =~ ~r/^\s*●\s+(?:\[\d{2}:\d{2}:\d{2}\]\s|Agent\()/u or
+          (first =~ ~r/^\s*[●○✓✗]\s/u and
+             Enum.any?(footer, fn {text, _} ->
+               text =~ ~r/\btask\(s\)|\/tasks\b|\bsubagents?\b|\/agents\b/
+             end))
 
       nil ->
         false
