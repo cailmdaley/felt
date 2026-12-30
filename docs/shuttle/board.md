@@ -89,6 +89,20 @@ Every constitution opens one consistent single-column view:
 
 With **Follow me** on, voice goes to the fiber last in view in Rex; nothing on the board changes that but the Listen menu's own pin or meeting. Cold targets require a closing standalone `"send"` (or `"sent"`) clause; pinned targets deliver every batch and start cold workers. All utterances stay in the recorder's day transcript (`shuttle listen`).
 
+## The Fleet Map (`/map`)
+
+The Fleet Map renders your stores as a landscape of continents, towns (folders), and buildings (notes and threads): kilns smoke while a thread runs, lighthouses ask you something, windows light up on recent edits, and footpaths trace where agents move between notes.
+
+- **Now (`w`):** lists threads waiting on you, what is running, and what finished since you last looked; `j` flies to the next waiting thread and `r` walks through running work.
+- **Notes (`t`):** shows each place's size and untended loose ends (`felt ls --untended`), cold threads, duplicate titles, crowded folders, and **Tidy this up** / **Move** actions.
+- **Start here (`s`):** opens the New Thread form pre-filled with the selected place's host, project, and parent path.
+- **Acting from the map & talking lights:** click a lighthouse or running kiln to read what its worker is working out and least sure of (`shuttle thinking`), answer it in place, or choose **Open in Rex**.
+- **Moving the map:** drag to pan, pinch or scroll to zoom, twist two fingers (or right-drag / `Shift`-scroll / `Shift`-arrows) to turn, slide two fingers up or down to tilt, and tap the compass to face north again.
+
+## Phone widgets
+
+Shuttle serves still-picture phone widgets for Home Screen and Lock Screen views of the **Desk**, newest **Posts**, **Tapestries**, and the **Fleet Map**, with paging and deep links straight back into the thread or map. See [Phone widgets](../dev/widgets.md) for the widget routes and rendering model.
+
 ## The board bundle
 
 Prebuilt daemon releases ship `ui/dist` inside `priv/`. In a source checkout, build it with `make ui` (`make build` and `make restart` include it; `SKIP_UI=1` skips it; `SHUTTLE_UI_DIST` overrides the directory). Without a built bundle, `/` returns 404 while `/api/v1` remains usable.

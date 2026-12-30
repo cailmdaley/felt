@@ -558,7 +558,7 @@ A fiber with no worker settles only the first three rows and hook claims, and le
 
 ## Rollback
 
-The current build is CLI contract 48 and HTTP API level 3.
+The current build is CLI contract 63 and HTTP API level 3.
 `bin/shuttle-deploy --ref` rolls a host back to an earlier build, and the deploy keeps the previous live release for it; the notes below cover the recent levels such a rollback reaches, newest first.
 A rollback leaves inbox entries and records on disk, and rolling forward again resumes from them.
 The daemon and its CLI deploy together: either one rolled back alone is a contract skew that holds fresh dispatch.

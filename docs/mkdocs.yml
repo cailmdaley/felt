@@ -88,6 +88,7 @@ nav:
       - The board's elements: dev/elements.md
       - Navigation: dev/navigation.md
       - UI SDK in the board: dev/ui-sdk.md
+      - Phone widgets: dev/widgets.md
       - Event stream and ledgers: dev/event-stream.md
       - Transcript search: dev/transcript-search.md
       - The inbox: dev/inbox.md
