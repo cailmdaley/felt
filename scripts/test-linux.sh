@@ -24,6 +24,10 @@ if command -v container >/dev/null 2>&1; then
   runtime=container
   container system status >/dev/null 2>&1 || container system start >/dev/null
 elif command -v docker >/dev/null 2>&1; then
+  if [ -z "${FELT_SG_DOCKER:-}" ] && ! docker info >/dev/null 2>&1 && command -v sg >/dev/null 2>&1 && id -nG "$(id -un)" | tr ' ' '\n' | grep -qx docker; then
+    printf -v cmd '%q ' "$0" "$@"
+    exec env FELT_SG_DOCKER=1 sg docker -c "$cmd"
+  fi
   runtime=docker
 else
   echo "test-linux: needs Apple's container CLI (brew install container) or docker" >&2
