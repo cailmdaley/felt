@@ -18,7 +18,9 @@ func (a *app) checkCmd() *cobra.Command {
   - store:path links that name no fiber in a named store this machine holds;
     links into any other store are counted in one info line per store
   - absent neighbors declared in the root fiber's neighbors: [store, ...]
-    field: one info summary per unmounted neighbor, not broken-link errors
+    field: one info summary per unmounted neighbor, not broken-link errors;
+    when neighbors: is declared, links resolving into an enclosing store outside
+    those neighbors (or into a neighbor that also exists locally) are errors
   - a link whose path names no fiber but whose last segment does (a warning:
     it resolves only by that guess, which rm, nest, and unnest refuse)
   - legacy title and MyST anchor forms (felt migrate converts them)

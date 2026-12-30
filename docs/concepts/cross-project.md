@@ -213,7 +213,10 @@ A store you share is better named.
   fiber (`.felt/shared.md`) declares top-level names its links use that some
   readers won't have. One found neither in this store nor in the one mounting it
   gets a single line from `felt check` instead of an error per link, and such a
-  link is never taken for a local fiber that shares its last segment.
+  link is never taken for a local fiber that shares its last segment. When a store
+  declares `neighbors:`, `felt check` also reports links that resolve in an
+  enclosing store outside those declared neighbors (or under a name that also
+  exists locally), so mounted checkouts catch links that would fail standalone.
 - **`felt sync`** in the outer store also syncs each mounted repository, once each.
   `git add .felt` there stops at the link: mounted fibers are committed in their own
   repository, and sync says when one holds uncommitted fiber changes.

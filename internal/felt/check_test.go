@@ -17,7 +17,7 @@ func mustExtra(t *testing.T, f *Felt, key string, value any) {
 // checkFelts runs the checks that need no store over felts held in memory.
 func checkFelts(felts []*Felt, external *ExternalRefs, strays ...StrayFiber) []CheckIssue {
 	issues := checkNativeMetadata(felts)
-	issues = append(issues, checkRelationshipIntegrity(felts, external, strays, nil, "", nil, nil)...)
+	issues = append(issues, checkRelationshipIntegrity(felts, external, strays, neighborInfo{}, nil, nil)...)
 	sortIssues(issues)
 	return issues
 }

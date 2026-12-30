@@ -27,17 +27,38 @@ func (e *absentNeighbor) Error() string {
 
 func (e *absentNeighbor) Unwrap() error { return &NoFiberMatchError{Query: e.query} }
 
+type neighborInfo struct {
+	rootID   string
+	declared map[string]struct{}
+	local    map[string]struct{}
+	absent   map[string]int
+}
+
 // AbsentNeighbors returns the root fiber's declared neighbors that are neither
 // mounted inside this store nor reachable through an enclosing store. Each count starts at zero for check.
 func (s *Storage) AbsentNeighbors() (map[string]int, error) {
-	_, absent, err := s.neighborState()
-	return absent, err
+	info, err := s.neighborState()
+	return info.absent, err
 }
 
-func (s *Storage) neighborState() (string, map[string]int, error) {
+func existsInStore(store, neighbor string) bool {
+	for _, p := range []string{neighbor, neighbor + FileExt} {
+		if _, err := os.Stat(filepath.Join(store, p)); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Storage) neighborState() (neighborInfo, error) {
+	info := neighborInfo{
+		declared: map[string]struct{}{},
+		local:    map[string]struct{}{},
+		absent:   map[string]int{},
+	}
 	entries, err := os.ReadDir(s.root)
 	if err != nil {
-		return "", nil, err
+		return info, err
 	}
 	var roots []string
 	for _, entry := range entries {
@@ -45,15 +66,14 @@ func (s *Storage) neighborState() (string, map[string]int, error) {
 			roots = append(roots, strings.TrimSuffix(entry.Name(), FileExt))
 		}
 	}
-	absent := map[string]int{}
 	if len(roots) != 1 {
-		return "", absent, nil
+		return info, nil
 	}
-	rootID := roots[0]
-	f, err := s.readPathWithMode(filepath.Join(s.root, rootID+FileExt), rootID, ParseMetadataOnly)
+	info.rootID = roots[0]
+	f, err := s.readPathWithMode(filepath.Join(s.root, info.rootID+FileExt), info.rootID, ParseMetadataOnly)
 	if err != nil {
 		// CheckFiles reports an unreadable root; it cannot declare neighbors.
-		return rootID, absent, nil
+		return info, nil
 	}
 	var neighbors []string
 	if node := f.ExtraFields["neighbors"]; node != nil {
@@ -67,25 +87,20 @@ func (s *Storage) neighborState() (string, map[string]int, error) {
 			err = node.Decode(&neighbors)
 		}
 		if err != nil {
-			return rootID, nil, fmt.Errorf("%s neighbors: %w", rootID, err)
+			return info, fmt.Errorf("%s neighbors: %w", info.rootID, err)
 		}
 	}
-	stores := []string{s.root}
-	if outer, _, mounted := s.EnclosingStore(); mounted {
-		stores = append(stores, outer)
-	}
+	outer, _, mounted := s.EnclosingStore()
 	for _, neighbor := range neighbors {
-		reachable := false
-		for _, store := range stores {
-			for _, p := range []string{neighbor, neighbor + FileExt} {
-				if _, err := os.Stat(filepath.Join(store, p)); err == nil {
-					reachable = true
-				}
-			}
+		info.declared[neighbor] = struct{}{}
+		inSelf := existsInStore(s.root, neighbor)
+		if inSelf {
+			info.local[neighbor] = struct{}{}
 		}
+		reachable := inSelf || (mounted && existsInStore(outer, neighbor))
 		if !reachable {
-			absent[neighbor] = 0
+			info.absent[neighbor] = 0
 		}
 	}
-	return rootID, absent, nil
+	return info, nil
 }

@@ -130,19 +130,22 @@ func CheckStructure(s *Storage) ([]CheckIssue, error) {
 // Check checks what this store's fibers say: their felt-owned fields, their
 // references to one another, and the root fiber's neighbors.
 //
-// A link into the enclosing store is healthy, just outside this view, and is
-// not reported. A reference that names one of strays is broken — the file is
-// not a fiber yet — rather than rescued into a same-named fiber elsewhere.
+// A link into the enclosing store is healthy when this store declares no
+// neighbors, or when its leading segment names a declared neighbor that does
+// not also exist locally. Otherwise check reports it so mounted checkouts catch
+// links that would break on standalone checkouts. A reference that names one of
+// strays is broken — the file is not a fiber yet — rather than rescued into a
+// same-named fiber elsewhere.
 func (s *Storage) Check(felts []*Felt, strays ...StrayFiber) ([]CheckIssue, error) {
-	rootID, absent, err := s.neighborState()
-	if err != nil && rootID == "" {
+	neighbors, err := s.neighborState()
+	if err != nil && neighbors.rootID == "" {
 		return nil, err
 	}
 	issues := checkNativeMetadata(felts)
 	if err != nil {
-		issues = append(issues, CheckIssue{Level: CheckLevelError, FiberID: rootID, Path: "frontmatter.neighbors", Message: err.Error()})
+		issues = append(issues, CheckIssue{Level: CheckLevelError, FiberID: neighbors.rootID, Path: "frontmatter.neighbors", Message: err.Error()})
 	}
-	issues = append(issues, checkRelationshipIntegrity(felts, s.ExternalRefs(), strays, absent, rootID, s.isCompanionLink, s.resolveStoreLink)...)
+	issues = append(issues, checkRelationshipIntegrity(felts, s.ExternalRefs(), strays, neighbors, s.isCompanionLink, s.resolveStoreLink)...)
 	sortIssues(issues)
 	return issues, nil
 }
@@ -177,7 +180,7 @@ func (s *Storage) isCompanionLink(source *Felt, site bodyRefSite) bool {
 	return isNonFiberDiskPath(target)
 }
 
-func checkRelationshipIntegrity(felts []*Felt, external *ExternalRefs, strays []StrayFiber, absent map[string]int, neighborRoot string, skip func(*Felt, bodyRefSite) bool, resolveStoreLink func(store, id string) (string, resolution, error)) []CheckIssue {
+func checkRelationshipIntegrity(felts []*Felt, external *ExternalRefs, strays []StrayFiber, neighbors neighborInfo, skip func(*Felt, bodyRefSite) bool, resolveStoreLink func(store, id string) (string, resolution, error)) []CheckIssue {
 	ids := make([]string, 0, len(felts))
 	byID := make(map[string]*Felt, len(felts))
 	for _, f := range felts {
@@ -187,7 +190,7 @@ func checkRelationshipIntegrity(felts []*Felt, external *ExternalRefs, strays []
 	sort.Strings(ids)
 
 	var issues []CheckIssue
-	resolver := newScopedIDResolverIn(ids, external, absent)
+	resolver := newScopedIDResolverIn(ids, external, neighbors.absent)
 	if len(strays) > 0 {
 		byID := make(map[string]string, len(strays))
 		for _, sf := range strays {
@@ -207,15 +210,44 @@ func checkRelationshipIntegrity(felts []*Felt, external *ExternalRefs, strays []
 			return nil
 		}
 		// A reference that resolves to a fiber in the enclosing store is not
-		// broken — this store simply cannot see it. Silence, not an issue,
-		// EXCEPT where an INFERRED external hit shadowed a local basename
-		// rescue: the reader loses the local repair that would otherwise apply, and that loss
-		// should be visible rather than silent. A link written out in full
-		// from the enclosing store's root is not that case — it is someone
-		// naming the fiber they meant, and it gets the same silence a healthy
-		// local link gets, local twin or no.
+		// broken when this store has no standalone-neighbor contract. When the
+		// root fiber declares neighbors:, however, standalone checkouts excuse
+		// only links under those declared neighbors (and only when the same
+		// top-level name does not also exist locally); catching undeclared or
+		// split-namespace links here keeps mounted checkouts from silently
+		// committing links that break everywhere else.
+		//
+		// Otherwise silence, EXCEPT where an INFERRED external hit shadowed a
+		// local basename rescue: the reader loses the local repair that would
+		// otherwise apply, and that loss should be visible rather than silent.
 		if errors.Is(r.ResolveErr, ErrExternalReference) {
-			if ref, ok := AsExternalReference(r.ResolveErr); ok && ref.Inferred {
+			ref, hasRef := AsExternalReference(r.ResolveErr)
+			if len(neighbors.declared) > 0 && hasRef {
+				top := strings.SplitN(cleanLookupID(r.RawTarget), "/", 2)[0]
+				level := CheckLevelError
+				if r.Kind == refKindReference {
+					level, _ = proseRefSeverity(r)
+				}
+				if _, ok := neighbors.declared[top]; !ok {
+					issues = append(issues, CheckIssue{
+						Level:   level,
+						FiberID: r.Source.ID,
+						Path:    r.Path,
+						Message: fmt.Sprintf("reference %q resolves to %s in the enclosing store, outside %s's declared neighbors", r.Label, ref.ID, neighbors.rootID),
+					})
+					return nil
+				}
+				if _, collides := neighbors.local[top]; collides {
+					issues = append(issues, CheckIssue{
+						Level:   level,
+						FiberID: r.Source.ID,
+						Path:    r.Path,
+						Message: fmt.Sprintf("reference %q resolves to %s in the enclosing store, but %q also exists in this store so standalone checkouts will treat it as broken", r.Label, ref.ID, top),
+					})
+					return nil
+				}
+			}
+			if hasRef && ref.Inferred {
 				if local := resolver.byBase[path.Base(cleanLookupID(r.RawTarget))]; len(local) == 1 {
 					issues = append(issues, CheckIssue{
 						Level:   CheckLevelInfo,
@@ -229,8 +261,8 @@ func checkRelationshipIntegrity(felts []*Felt, external *ExternalRefs, strays []
 		}
 		if r.ResolveErr != nil {
 			neighbor := strings.SplitN(cleanLookupID(r.RawTarget), "/", 2)[0]
-			if _, ok := absent[neighbor]; ok {
-				absent[neighbor]++
+			if _, ok := neighbors.absent[neighbor]; ok {
+				neighbors.absent[neighbor]++
 				return nil
 			}
 		}
@@ -288,11 +320,11 @@ func checkRelationshipIntegrity(felts []*Felt, external *ExternalRefs, strays []
 		return nil
 	})
 	for store, count := range unmounted {
-		issues = append(issues, CheckIssue{Level: CheckLevelInfo, FiberID: neighborRoot, Message: fmt.Sprintf("%s: not mounted, %d %s", store, count, Pluralize(count, "link", "links"))})
+		issues = append(issues, CheckIssue{Level: CheckLevelInfo, FiberID: neighbors.rootID, Message: fmt.Sprintf("%s: not mounted, %d %s", store, count, Pluralize(count, "link", "links"))})
 	}
-	for neighbor, count := range absent {
+	for neighbor, count := range neighbors.absent {
 		if count > 0 {
-			issues = append(issues, CheckIssue{Level: CheckLevelInfo, FiberID: neighborRoot, Message: fmt.Sprintf("%s: not mounted, %d %s", neighbor, count, Pluralize(count, "link", "links"))})
+			issues = append(issues, CheckIssue{Level: CheckLevelInfo, FiberID: neighbors.rootID, Message: fmt.Sprintf("%s: not mounted, %d %s", neighbor, count, Pluralize(count, "link", "links"))})
 		}
 	}
 	return issues
