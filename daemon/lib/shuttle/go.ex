@@ -30,6 +30,7 @@ defmodule Shuttle.Go do
     FiberDocuments,
     OpenTrace,
     OriginRouter,
+    PersonPosts,
     Poller,
     Remote,
     RexEndpoint,
@@ -252,8 +253,18 @@ defmodule Shuttle.Go do
   defp fiber(fiber_id) do
     case FiberDocuments.get(fiber_id) do
       {:ok, %{fibers: [%{fiber: fiber} | _]}} -> {:ok, fiber}
-      {:ok, %{fibers: []}} -> {:error, :not_found}
+      {:ok, %{fibers: []}} -> person_fiber(fiber_id)
       {:error, reason} -> {:error, "could not read #{fiber_id}: #{inspect(reason)}"}
+    end
+  end
+
+  defp person_fiber(fiber_id) do
+    PersonPosts.received()
+    |> PersonPosts.rows(MapSet.new())
+    |> Enum.find(fn row -> row.fiber["uid"] == fiber_id or row.path == fiber_id end)
+    |> case do
+      nil -> {:error, :not_found}
+      row -> {:ok, Map.put(row.fiber, "slug", row.path)}
     end
   end
 

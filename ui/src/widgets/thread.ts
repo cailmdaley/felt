@@ -44,10 +44,20 @@ export function withThreads(shown: Subject, cards: readonly KanbanCard[], record
       sheet.text(left, y, wide - 40, 'sign 400', 13, quiet, `${word} on ${card.originId}`)
       y += 14
     }
-    const uid = card.uid ?? card.id, wrote = records.filter(each => each.fiber === uid && (each.by?.fiber ?? uid) === uid && each.kind in SAID && plain(each.text ?? '')).sort((a, b) => b.timestamp - a.timestamp)
+    const uid = card.uid ?? card.id
+    const wrote = records
+      .filter(each => each.fiber === uid && plain(each.text ?? '') && (
+        (each.kind in SAID && (Boolean(each.by?.person) || (each.by?.fiber ?? uid) === uid))
+        || (each.kind === 'human' && Boolean(each.to?.person))
+      ))
+      .sort((a, b) => b.timestamp - a.timestamp)
     const said = [
       ...(card.ask && !wrote.some(each => each.kind === 'asked' && each.text === card.ask?.text) ? [{ by: SAID.asked, at: Date.parse(card.ask.at) || 0, words: plain(card.ask.text) }] : []),
-      ...wrote.map(each => ({ by: SAID[each.kind], at: each.timestamp, words: plain(each.text!) })),
+      ...wrote.map(each => ({
+        by: each.kind === 'human' ? 'you wrote' : each.by?.person ? (each.by.label || each.by.person) : SAID[each.kind],
+        at: each.timestamp,
+        words: plain(each.text!),
+      })),
       ...(card.outcome ? [{ by: 'So far', at: 0, words: plain(card.outcome) }] : []),
     ]
     const letters = tight ? 16 : 15, lead = tight ? 19 : 20, face = tight ? 'book 600' : 'book 400', foot = h - (tight ? 12 : 14)

@@ -332,3 +332,89 @@ it('a coast is one closed line round what stands above the sea', () => {
 it("a worker's Markdown reads as plain words", () => {
   expect(plain('## Done\n\n- **0.3%** after `cuts`; see [the plot](https://example.test/a) and [[pando/unions|UNIONS]].')).toBe('Done 0.3% after cuts; see the plot and UNIONS.')
 })
+
+describe('cross-person posts on a plain fiber', () => {
+  it('shows every post from a remote host in Posts and inside the tapped thread view', async () => {
+    const uid = '01KTS0000000000000000PLAIN'
+    const remote = 'remote-hub'
+    const bugAt = NOW - 45 * 60_000
+    const followAt = NOW - 5 * 60_000
+    const composite = {
+      host: WORKSPACE_HOST,
+      origins: {
+        [WORKSPACE_HOST]: { kind: 'local', stale: false, fiber_count: 0 },
+        [remote]: { kind: 'remote', stale: false, fiber_count: 1 },
+      },
+      fibers: [
+        {
+          felt_store: 'person:robin',
+          path: 'household/welcome',
+          origin: remote,
+          from: 'robin',
+          column: 'resting',
+          turn: 'none',
+          fiber: {
+            id: uid,
+            uid,
+            name: 'Welcome',
+            status: 'open',
+            horizon: 'stashed',
+            outcome: 'Could you send the helper script?',
+            created_at: new Date(bugAt).toISOString(),
+            modified_at: new Date(followAt).toISOString(),
+            shuttle: { kind: 'oneshot', channel: 'Robin' },
+          },
+        },
+      ],
+    }
+    const records = [
+      {
+        id: 'brd-1',
+        kind: 'post',
+        fiber: uid,
+        timestamp: bugAt,
+        received_at: bugAt + 1_000,
+        text: 'Bug report from a plain fiber.',
+        by: { person: 'robin', label: 'Robin’s agent', fiber: uid, id: 'household/welcome', name: 'Welcome' },
+        to: { label: 'Sam' },
+        originName: remote,
+      },
+      {
+        id: 'brd-2',
+        kind: 'post',
+        fiber: uid,
+        timestamp: followAt,
+        received_at: followAt + 1_000,
+        text: 'Could you send the helper script?',
+        by: { person: 'robin', label: 'Robin’s agent', fiber: uid, id: 'household/welcome', name: 'Welcome' },
+        to: { label: 'Sam' },
+        originName: remote,
+      },
+    ]
+    const read: Reader = async path => {
+      if (path.startsWith('/api/v1/fibers/composite')) return composite
+      if (path.startsWith('/api/v1/board/family')) return { records, waiting: { [uid]: { id: 'brd-2', at: followAt } }, reach_ms: 14 * 86_400_000 }
+      if (path.startsWith('/api/v1/channels/dismissed')) return { dismissed: [], pinned: {}, order: null }
+      throw new Error(`No answer to ${path}`)
+    }
+
+    const postsScene = await drawn({ view: 'posts', size: 'extraLarge' }, NOW, read)
+    const postsView = shown(postsScene, 'extraLarge')
+    const drawnWords = words(postsScene, postsView)
+    expect(drawnWords.some(line => line.includes('Bug report from a plain fiber.'))).toBe(true)
+    expect(drawnWords.some(line => line.includes('Could you send the helper script?'))).toBe(true)
+    expect(drawnWords).toContain('#robin')
+
+    // Tapping the cross-person post opens the thread view showing both posts.
+    const tapped = await drawn({ view: 'posts', size: 'large', at: `>${uid}@${remote}` }, NOW, read)
+    const threadWords = words(tapped, shown(tapped, 'large'))
+    expect(threadWords.some(line => line.includes('Could you send the helper script?'))).toBe(true)
+    expect(threadWords.some(line => line.includes('Bug report from a plain fiber.'))).toBe(true)
+    expect(threadWords).toContain('Robin’s agent')
+
+    // Desk widget also surfaces the waiting cross-person post.
+    const deskScene = await drawn({ view: 'desk', size: 'large' }, NOW, read)
+    expect(deskScene.lock.count).toBe(1)
+    expect(threads(shown(deskScene, 'large'))).toContain(`${uid}@${remote}`)
+  })
+})

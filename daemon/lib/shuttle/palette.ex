@@ -12,7 +12,7 @@ defmodule Shuttle.Palette do
   among the recent ones: a store holds hundreds, which would bury the rest.
   """
 
-  alias Shuttle.{FeltStores, Host, Lifecycle, Poller, RemoteFiberRegistry}
+  alias Shuttle.{FeltStores, Host, Lifecycle, PersonPosts, Poller, RemoteFiberRegistry}
   alias Shuttle.Terminal.RexBindings
 
   @max_items 2000
@@ -127,8 +127,21 @@ defmodule Shuttle.Palette do
         |> Lifecycle.stamp()
       end)
 
-    Shuttle.FiberDocuments.without_copies(local ++ remotes)
+    entries = Shuttle.FiberDocuments.without_copies(local ++ remotes)
+
+    live_known =
+      for entry <- entries,
+          entry_column(entry) not in ["tempered", "discarded"],
+          uid = get_in(field(entry, :fiber) || %{}, ["uid"]),
+          is_binary(uid) and uid != "",
+          into: MapSet.new(),
+          do: uid
+
+    entries ++ PersonPosts.rows(PersonPosts.received(), live_known)
   end
+
+  defp entry_column(entry),
+    do: field(entry, :column) || Lifecycle.column(field(entry, :fiber) || %{}, field(entry, :runtime) != nil)
 
   defp local_entries do
     case Poller.cached_fiber_documents(
@@ -186,8 +199,13 @@ defmodule Shuttle.Palette do
         )
 
     origin = field(entry, :origin) || get_in(fiber, ["shuttle", "host"])
+    from = non_empty(field(entry, :from))
     uid = non_empty(fiber["uid"])
-    slug = non_empty(fiber["slug"]) || non_empty(fiber["id"]) || uid || ""
+
+    slug =
+      if(from, do: non_empty(field(entry, :path))) ||
+        non_empty(fiber["slug"]) || non_empty(fiber["id"]) || uid || ""
+
     fiber_id = uid || slug
     title = non_empty(fiber["name"]) || slug
 
@@ -198,6 +216,7 @@ defmodule Shuttle.Palette do
       fiber_id: fiber_id,
       title: title,
       origin: origin,
+      from: from,
       column: column,
       turn: turn,
       runtime: runtime,
@@ -411,6 +430,7 @@ defmodule Shuttle.Palette do
   end
 
   defp focused_actions(nil), do: []
+  defp focused_actions(%{from: from}) when is_binary(from), do: []
 
   defp focused_actions(%{column: col} = entry) when col in ["tempered", "discarded"] do
     standing? = get_in(entry.fiber, ["shuttle", "kind"]) == "standing"
@@ -488,8 +508,13 @@ defmodule Shuttle.Palette do
     kind = if ch?, do: "channel", else: "thread"
     tier = attention_tier(entry, ch?)
 
+    id =
+      if entry.from,
+        do: "person:#{entry.from}:#{entry.origin || "local"}:#{entry.fiber_id}",
+        else: "#{kind}:#{entry.origin || "local"}:#{entry.fiber_id}"
+
     %{
-      id: "#{kind}:#{entry.origin || "local"}:#{entry.fiber_id}",
+      id: id,
       kind: kind,
       title: entry.title,
       subtitle: entry_subtitle(entry),
@@ -517,6 +542,8 @@ defmodule Shuttle.Palette do
     end
   end
 
+  defp channel?(%{from: from}, _chosen_roots) when is_binary(from), do: false
+
   defp channel?(entry, chosen_roots) do
     shuttle = entry.fiber["shuttle"] || %{}
     declared = non_empty(shuttle["channel"])
@@ -537,6 +564,9 @@ defmodule Shuttle.Palette do
 
   defp entry_detail(_entry, 1, _ch?), do: "live"
   defp entry_detail(_entry, 2, true), do: "channel"
+
+  defp entry_detail(%{from: from}, _tier, _ch?) when is_binary(from),
+    do: "from #{PersonPosts.display(from)}"
 
   defp entry_detail(entry, _tier, _ch?) do
     case entry.column do

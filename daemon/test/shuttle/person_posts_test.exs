@@ -266,4 +266,116 @@ defmodule Shuttle.PersonPostsTest do
 
     assert [_] = Regex.scan(~r{/pando: no route to host}, log)
   end
+
+  defmodule RemoteBoardClient do
+    @behaviour Shuttle.RemoteRegistry.Client
+
+    def get(url, _timeout) do
+      records =
+        if String.contains?(url, "/api/v1/board"),
+          do: Shuttle.Env.app(:remote_person_board_records, []),
+          else: []
+
+      {:ok, Jason.encode!(%{"records" => records})}
+    end
+  end
+
+  test "a cross-person post on a plain fiber from a remote host appears in /api/v1/now, /api/v1/palette, and /api/v1/board/family" do
+    now = System.system_time(:millisecond)
+    plain_uid = "01KTS0000000000000000PLAIN"
+
+    bug_report = %{
+      "type" => "board",
+      "id" => "brd-remote-1",
+      "timestamp" => now - 120_000,
+      "received_at" => now - 119_000,
+      "kind" => "post",
+      "fiber" => plain_uid,
+      "text" => "Bug report from a plain fiber with no shuttle block.",
+      "by" => %{
+        "person" => "robin",
+        "label" => "Robin’s agent",
+        "fiber" => plain_uid,
+        "id" => "household/welcome",
+        "name" => "Welcome"
+      },
+      "to" => %{"label" => "Sam"}
+    }
+
+    follow_up = %{
+      "type" => "board",
+      "id" => "brd-remote-2",
+      "timestamp" => now - 60_000,
+      "received_at" => now - 59_000,
+      "kind" => "post",
+      "fiber" => plain_uid,
+      "text" => "Second post on the same plain fiber.",
+      "by" => %{
+        "person" => "robin",
+        "label" => "Robin’s agent",
+        "fiber" => plain_uid,
+        "id" => "household/welcome",
+        "name" => "Welcome"
+      },
+      "to" => %{"label" => "Sam"}
+    }
+
+    board([entry(@ours, "test-host", "pando/ours")], [])
+    Env.put_app_env(:remote_person_board_records, [bug_report, follow_up])
+
+    cache_dir = Path.join(System.tmp_dir!(), "person-posts-remote-#{System.unique_integer([:positive])}")
+    on_exit(fn -> File.rm_rf(cache_dir) end)
+
+    registry =
+      start_supervised!(
+        {Shuttle.RemoteTemporalRegistry,
+         name: nil,
+         remotes: [%Shuttle.Remote{name: "remote-hub", url: "http://remote-hub"}],
+         client: RemoteBoardClient,
+         store_dir: cache_dir}
+      )
+
+    Env.put_server(Shuttle.RemoteTemporalRegistry, registry)
+    assert %{items: [_, _]} = Shuttle.RemoteTemporalRegistry.entries(registry, :board)["remote-hub"]
+
+    # /api/v1/now includes the remote plain-fiber post with origin routed to the holding host.
+    now_body = api_conn() |> get("/api/v1/now") |> json_response(200)
+
+    assert %{
+             "kind" => "said",
+             "name" => "Welcome",
+             "slug" => "household/welcome",
+             "origin" => "remote-hub",
+             "fiber_id" => ^plain_uid,
+             "answerable" => true,
+             "text" => "Robin’s agent: Second post on the same plain fiber.",
+             "clear" => clear
+           } = Enum.find(now_body["items"], &(&1["fiber_id"] == plain_uid))
+
+    assert clear == "clear:#{plain_uid}:#{follow_up["timestamp"]}"
+
+    # /api/v1/palette also includes it as a searchable thread (not a channel), with no lifecycle actions.
+    palette_body = api_conn() |> get("/api/v1/palette?fiber_id=#{plain_uid}") |> json_response(200)
+
+    assert %{
+             "kind" => "thread",
+             "title" => "Welcome",
+             "subtitle" => "household/welcome · remote-hub",
+             "detail" => "from Robin",
+             "origin" => "remote-hub",
+             "fiber_id" => ^plain_uid
+           } = Enum.find(palette_body["items"], &(&1["fiber_id"] == plain_uid))
+
+    refute Enum.any?(palette_body["items"], &(&1["kind"] == "action"))
+
+    # Opening the fiber's family board returns BOTH posts (the earlier bug report is preserved).
+    family =
+      api_conn()
+      |> get("/api/v1/board/family?fiber=#{plain_uid}&since_ms=0")
+      |> json_response(200)
+
+    assert family["family"]["root_uid"] == plain_uid
+    assert Enum.map(family["records"], & &1["id"]) == ["brd-remote-1", "brd-remote-2"]
+    assert family["waiting"][plain_uid]["id"] == "brd-remote-2"
+  end
 end

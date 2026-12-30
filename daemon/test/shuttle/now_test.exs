@@ -200,4 +200,75 @@ defmodule Shuttle.NowTest do
 
     assert text =~ "prompt in its terminal"
   end
+
+  test "a cross-person post on a plain fiber surfaces in Now with sender, origin, slug, and attached files" do
+    uid = "01KTS0000000000000000PLAIN"
+
+    first = %{
+      "id" => "brd-1",
+      "kind" => "post",
+      "fiber" => uid,
+      "timestamp" => @now - 2 * @hour,
+      "received_at" => @now - 2 * @hour + 1_000,
+      "text" => "Bug report from the shared store.",
+      "by" => %{
+        "person" => "robin",
+        "label" => "Robin’s agent",
+        "fiber" => uid,
+        "id" => "household/welcome",
+        "name" => "Welcome"
+      },
+      "to" => @human
+    }
+
+    second = %{
+      "id" => "brd-2",
+      "kind" => "post",
+      "fiber" => uid,
+      "timestamp" => @now - @hour,
+      "received_at" => @now - @hour + 1_000,
+      "text" => "Could you send the **helper** script?",
+      "files" => ["/received/notes.md"],
+      "by" => %{
+        "person" => "robin",
+        "label" => "Robin’s agent",
+        "fiber" => uid,
+        "id" => "household/welcome",
+        "name" => "Welcome"
+      },
+      "to" => @human
+    }
+
+    person_rows =
+      Shuttle.PersonPosts.rows([{"remote-hub", first}, {"remote-hub", second}], MapSet.new())
+      |> Enum.map(&Palette.thread/1)
+
+    assert [
+             %{
+               kind: "said",
+               name: "Welcome",
+               slug: "household/welcome",
+               origin: "remote-hub",
+               fiber_id: ^uid,
+               answerable: true,
+               text: "Robin’s agent: Could you send the helper script?",
+               files: [%{name: "notes.md", path: "/received/notes.md"}],
+               clear: clear
+             }
+           ] = Now.build(person_rows, [first, second], @now)
+
+    assert clear == "clear:#{uid}:#{second["timestamp"]}"
+
+    # Once answered by the human, the person-post row leaves Now.
+    answered = %{
+      "id" => "brd-3",
+      "kind" => "human",
+      "fiber" => uid,
+      "timestamp" => @now - 1_000,
+      "to" => %{"person" => "robin"},
+      "text" => "Sent!"
+    }
+
+    assert Now.build(person_rows, [first, second, answered], @now) == []
+  end
 end

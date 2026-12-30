@@ -700,6 +700,41 @@ defmodule ShuttleWeb.GoControllerTest do
     assert_received {:met, :worker, true}
   end
 
+  test "go opens a view-only place for a cross-person post whose fiber is absent from local stores", %{
+    tmp_dir: dir
+  } do
+    host = Path.join(dir, "host.json")
+    File.write!(host, ~s({"pages":{"enabled":true,"base":"http://hub.test:4000","desk":true}}))
+    Env.put_env("SHUTTLE_HOST_CONFIG_FILE", host)
+    plain_uid = "01KTS0000000000000000PLAIN"
+    now = System.system_time(:millisecond)
+
+    post = %{
+      "type" => "board",
+      "id" => "brd-go-1",
+      "timestamp" => now - 5_000,
+      "received_at" => now - 4_000,
+      "kind" => "post",
+      "fiber" => plain_uid,
+      "text" => "Hello from a shared store fiber.",
+      "by" => %{
+        "person" => "robin",
+        "label" => "Robin’s agent",
+        "fiber" => plain_uid,
+        "id" => "household/welcome",
+        "name" => "Welcome"
+      },
+      "to" => %{"label" => "Sam"}
+    }
+
+    events_file = Path.join(dir, "go-person-events.jsonl")
+    File.write!(events_file, Jason.encode!(post) <> "\n")
+    Shuttle.Test.EventFiles.scope!(events_file)
+
+    assert %{"went" => true, "place" => "view"} =
+             go(%{fiber_id: plain_uid, client_id: "client:phone"}) |> json_response(200)
+  end
+
   defp app(id, platform),
     do: %{"client_id" => id, "info" => %{"kind" => "app", "platform" => platform}}
 end

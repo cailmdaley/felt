@@ -211,6 +211,7 @@ export class ThreadPage {
           this.stream.following = true
           this.stream.toFoot()
         }
+        this.feed.refresh()
       },
       onError: message => this.say(message),
     })
@@ -970,7 +971,16 @@ export class ThreadPage {
       shuttleBase: this.opts.base,
       marks: () => undefined,
       reach: () => feed.board.reachMs,
-      files: card => feed.sends.sends(card).map(send => ({ key: send.key, name: send.basename, at: send.timestamp, unread: unseenSince(send.key, send.timestamp), caption: send.caption, ...send.show ? { show: true } : {} })),
+      files: card => {
+        const files = new Map(feed.sends.sends(card).map((send): [string, MapFile] => [send.key, { key: send.key, name: send.basename, at: send.timestamp, unread: unseenSince(send.key, send.timestamp), caption: send.caption, ...send.show ? { show: true } : {} }]))
+        for (const record of card.from ? feed.board.records([card.uid ?? card.id]) : []) {
+          for (const path of record.by?.person && record.files || []) {
+            const key = docKey(record.originName ?? card.originId, path, card.originId)
+            files.set(key, { key, name: basename(path), at: record.timestamp, unread: unseenSince(key, record.timestamp), caption: record.text })
+          }
+        }
+        return [...files.values()].sort((a, b) => b.at - a.at)
+      },
       lead: card => this.leads.of(card),
       refresh: () => { void feed.sends.refresh() },
       said: card => { const root = feed.index.rootOf(card); return lastSaid(card, feed.index, feed.board.records([root.uid ?? root.id])) },

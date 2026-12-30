@@ -180,7 +180,7 @@ defmodule ShuttleWeb.BoardController do
                 RemoteTemporalRegistry.entries_nowait(:board)
                 |> Map.values()
                 |> Enum.flat_map(& &1.items)
-                |> Enum.filter(&(is_integer(&1["received_at"]) and &1["received_at"] >= reach))
+                |> Enum.filter(&(Board.arrived(&1) >= reach))
 
               local = Board.all_since(reach)
               all_records = local ++ remote

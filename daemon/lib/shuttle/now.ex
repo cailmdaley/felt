@@ -30,6 +30,7 @@ defmodule Shuttle.Now do
     BoardFamily,
     Lifecycle,
     Palette,
+    PersonPosts,
     Poller,
     RemoteTemporalRegistry,
     SentFiles
@@ -52,10 +53,7 @@ defmodule Shuttle.Now do
 
     records =
       Board.all_since(reach) ++
-        Enum.filter(
-          remote_items(:board),
-          &(is_integer(&1["received_at"]) and &1["received_at"] >= reach)
-        )
+        Enum.filter(remote_items(:board), &(Board.arrived(&1) >= reach))
 
     sent_since = now - @files_ms
 
@@ -96,10 +94,12 @@ defmodule Shuttle.Now do
       threads
       |> Enum.map(fn thread ->
         line = with %{"id" => id} <- waiting[thread.uid], do: by_id[id]
-        item(thread, line, newest[thread.uid], now)
+
+        with %{} = built <- item(thread, line, newest[thread.uid], now) do
+          Map.put(built, :files, merge_files(line_files(line), Map.get(files, built.fiber_id, [])))
+        end
       end)
       |> Enum.reject(&is_nil/1)
-      |> Enum.map(&Map.put(&1, :files, Map.get(files, &1.fiber_id, [])))
       |> Enum.group_by(& &1.kind)
 
     sorted = fn kinds ->
@@ -151,7 +151,7 @@ defmodule Shuttle.Now do
 
       line != nil ->
         thread
-        |> row("said", text(line) || last, line["timestamp"])
+        |> row("said", said_text(line) || last, line["timestamp"])
         |> Map.put(:clear, "clear:#{thread.uid}:#{line["timestamp"]}")
 
       thread.turn in @running ->
@@ -212,6 +212,34 @@ defmodule Shuttle.Now do
 
   defp text(%{"text" => text}), do: plain(text)
   defp text(_record), do: nil
+
+  defp said_text(line) do
+    body = text(line)
+
+    if Board.from_person?(line) do
+      from =
+        case get_in(line, ["by", "label"]) do
+          label when is_binary(label) and label != "" -> label
+          _ -> PersonPosts.display(get_in(line, ["by", "person"]))
+        end
+
+      if body, do: "#{from}: #{body}", else: from
+    else
+      body
+    end
+  end
+
+  defp line_files(%{"files" => files}) when is_list(files) do
+    for path <- files, is_binary(path) and path != "", do: %{name: Path.basename(path), path: path}
+  end
+
+  defp line_files(_line), do: []
+
+  defp merge_files(attached, sent) do
+    (attached ++ sent)
+    |> Enum.uniq_by(& &1.path)
+    |> Enum.take(@files_max)
+  end
 
   # Rex shows a row as it is, so the marks of Markdown would only be in the way.
   defp plain(text) when is_binary(text) do

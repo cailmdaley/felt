@@ -4,6 +4,7 @@ import { addThreadFixtures } from '../../harness/thread-fixtures.js'
 import { WORKSPACE_HOST, WORKSPACE_UID, workspaceExample } from '../../harness/workspace-fixtures.js'
 import { saveConversationOpening } from '../board/conversationOpening.js'
 import { servedFeed, settle } from '../board/testFixtures.js'
+import { ChannelsPage } from './ChannelsPage.js'
 import { DeskPage } from './DeskPage.js'
 import { LIVE_FEED_CACHE_KEY, LIVE_FEED_ETAG_KEY, PageFeed, POLL_MS, SENDS_POLL_MS } from './feed.js'
 import { mountPage } from './mount.js'
@@ -2425,5 +2426,149 @@ describe('the map page', () => {
     expect(host.className).toBe('pg-missing')
     expect(host.textContent).toBe('Could not load map: map init exploded')
     expect(host.querySelector('.pg-map')).toBeNull()
+  })
+})
+
+describe('cross-person posts on Desk, ThreadPage Posts, and Channels', () => {
+  afterEach(() => {
+    document.body.replaceChildren()
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('shows a remote cross-person plain-fiber post on Desk, displays all posts in ThreadPage Posts, and routes replies to its holding host', async () => {
+    const uid = '01KTS0000000000000000PLAIN'
+    const remote = 'remote-hub'
+    const now = Date.now()
+    const bugAt = now - 40 * 60_000
+    const followAt = now - 5 * 60_000
+
+    const personRow = {
+      felt_store: 'person:robin',
+      path: 'household/welcome',
+      origin: remote,
+      from: 'robin',
+      column: 'resting',
+      turn: 'none',
+      fiber: {
+        id: uid,
+        uid,
+        name: 'Welcome',
+        status: 'open',
+        horizon: 'stashed',
+        outcome: 'Could you send the helper script?',
+        created_at: new Date(bugAt).toISOString(),
+        modified_at: new Date(followAt).toISOString(),
+        shuttle: { kind: 'oneshot', channel: 'Robin' },
+      },
+    }
+    const personRecords = [
+      {
+        id: 'brd-1',
+        kind: 'post',
+        fiber: uid,
+        timestamp: bugAt,
+        received_at: bugAt + 1_000,
+        text: 'Bug report from a plain fiber.',
+        by: { person: 'robin', label: 'Robin’s agent', fiber: uid, id: 'household/welcome', name: 'Welcome' },
+        to: { label: 'Sam' },
+        originName: remote,
+      },
+      {
+        id: 'brd-2',
+        kind: 'post',
+        fiber: uid,
+        timestamp: followAt,
+        received_at: followAt + 1_000,
+        text: 'Could you send the helper script?',
+        by: { person: 'robin', label: 'Robin’s agent', fiber: uid, id: 'household/welcome', name: 'Welcome' },
+        to: { label: 'Sam' },
+        originName: remote,
+      },
+    ]
+
+    const dispatched: Array<Record<string, unknown>> = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit = {}) => {
+      const json = (body: unknown): Response => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      if (url.startsWith('/api/v1/fibers/composite')) {
+        return json({
+          host: WORKSPACE_HOST,
+          origins: {
+            [WORKSPACE_HOST]: { kind: 'local', stale: false, fiber_count: 0 },
+            [remote]: { kind: 'remote', stale: false, fiber_count: 1 },
+          },
+          fibers: url.includes('archived=only') ? [] : [personRow],
+        })
+      }
+      if (url.startsWith('/api/v1/board/family')) {
+        return json({
+          family: { root_uid: uid, root_id: uid, name: 'Welcome', label: uid },
+          records: personRecords,
+          waiting: { [uid]: { id: 'brd-2', at: followAt } },
+          reach_ms: 14 * 86_400_000,
+        })
+      }
+      if (url.startsWith('/api/v1/channels/dismissed')) return json({ dismissed: [], pinned: {}, order: null, reach_ms: 14 * 86_400_000 })
+      if (url.startsWith('/api/v1/sent-files/all/composite')) return json({ files: [], origins: {} })
+      if (url.split('?')[0] === '/api/v1/voice') return json({ enabled: false, muted: false, state: 'off', available: true })
+      if (url === '/api/v1/dispatch' && (init.method ?? 'GET') === 'POST') {
+        dispatched.push(JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>)
+        return json({ dispatched: false, posted: true, fiber_id: uid, to: 'robin' })
+      }
+      return new Response('{}', { status: 404 })
+    }))
+
+    // 1. Desk lists the remote cross-person post in Waiting on you, and clicking opens ThreadPage Posts with BOTH posts.
+    const deskFeed = new PageFeed('')
+    const desk = new DeskPage(deskFeed, {
+      base: '',
+      route: parsePageRoute({ protocol: 'http:', pathname: '/desk', search: '' }),
+      navigate: vi.fn(),
+    })
+    onTestFinished(() => { desk.dispose(); deskFeed.stop() })
+    document.body.append(desk.el)
+    deskFeed.start()
+    for (let i = 0; i < 6; i++) await settle()
+
+    const waitingRow = desk.el.querySelector<HTMLElement>(`.kbn-col-waiting .kbn-family[data-card-uid="${uid}"]`)
+    expect(waitingRow).not.toBeNull()
+    expect(waitingRow!.textContent).toContain('Robin’s agent: Could you send the helper script?')
+
+    waitingRow!.click()
+    for (let i = 0; i < 8; i++) await settle()
+
+    const postTexts = [...desk.el.querySelectorAll<HTMLElement>('.pg-posts .kbn-ch-item-text')].map(el => el.textContent?.trim())
+    expect(postTexts).toEqual(['Bug report from a plain fiber.', 'Could you send the helper script?'])
+
+    // Sending a reply from the thread dock posts to /api/v1/dispatch with origin = remote-hub.
+    const composer = desk.el.querySelector<HTMLElement>('.pg-desk-thread .ws-worker-message')!
+    composer.textContent = 'Sending it right over.'
+    composer.dispatchEvent(new Event('input', { bubbles: true }))
+    desk.el.querySelector<HTMLButtonElement>('.pg-desk-thread .ws-worker-primary')!.click()
+    for (let i = 0; i < 6; i++) await settle()
+
+    expect(dispatched).toHaveLength(1)
+    expect(dispatched[0]).toMatchObject({ fiber_id: uid, origin: remote, user_message: 'Sending it right over.' })
+
+    // 2. Channels lists #robin with both posts visible in the stream.
+    const chFeed = new PageFeed('', undefined, { sends: true, archive: true })
+    const channels = new ChannelsPage(chFeed, {
+      base: '',
+      route: parsePageRoute({ protocol: 'http:', pathname: '/channels', search: '' }),
+      navigate: vi.fn(),
+    })
+    onTestFinished(() => { channels.dispose(); chFeed.stop() })
+    document.body.append(channels.el)
+    chFeed.start()
+    for (let i = 0; i < 8; i++) await settle()
+
+    const robinBtn = channels.el.querySelector<HTMLButtonElement>('.kbn-ch-pick[data-channel="channel:robin"]')
+    expect(robinBtn).not.toBeNull()
+    expect(robinBtn!.hasAttribute('data-waiting')).toBe(true)
+    robinBtn!.click()
+    for (let i = 0; i < 6; i++) await settle()
+
+    const channelTexts = [...channels.el.querySelectorAll<HTMLElement>('.kbn-ch-item-text')].map(el => el.textContent?.trim())
+    expect(channelTexts).toEqual(['Bug report from a plain fiber.', 'Could you send the helper script?'])
   })
 })
