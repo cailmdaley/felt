@@ -6,7 +6,7 @@
 // and from the notes each session opened.
 
 import { relativeAge } from '../sdk/civilDay.js'
-import { plural, regionChain, threadKey, type Section, type Target } from './selection.js'
+import { hostOf, plural, regionChain, threadKey, type Section, type SelectionContext, type Target } from './selection.js'
 import type { AtlasLayout, PlacedCity, PlacedPlainFiber, PlacedRegion } from './types.js'
 
 /** A question that notes leave open and nobody has answered. */
@@ -73,6 +73,12 @@ export class Homes {
     if (city) return { kind: 'thread', id: threadKey(city) }
     return { kind: 'fiber', id: note, name: this.name(note), status: this.notes.get(note)?.status, district: this.region(note)?.id ?? note }
   }
+  /** A thread note's page URL, when it has a live address. */
+  href(note: string, link?: SelectionContext['href']): string | undefined {
+    const city = this.cities.get(note)
+    const host = city && hostOf(city)
+    return city?.uid && host && link ? link({ uid: city.uid, host }) : undefined
+  }
   /** The places a region lies in, down to it. */
   path(region: PlacedRegion | undefined): string[] {
     return regionChain(this.atlas, region?.id, this.regions).map(r => r.name)
@@ -85,7 +91,7 @@ const within = (note: string, place: string): boolean => note === place || note.
 // ── Questions ──
 
 /** What the notes of a place ask and nobody has answered; a row opens the note that asks. */
-export function openSection(questions: readonly Question[], place: string, homes: Homes): Section[] {
+export function openSection(questions: readonly Question[], place: string, homes: Homes, href?: SelectionContext['href']): Section[] {
   const here = questions.flatMap(({ text, asks }) => {
     const note = asks.find(n => within(n, place))
     return note === undefined ? [] : [{ text, note }]
@@ -95,7 +101,10 @@ export function openSection(questions: readonly Question[], place: string, homes
   return [
     {
       title: 'Still open here',
-      rows: here.slice(0, QUESTIONS_SHOWN).map(({ text, note }) => ({ key: `open:${text}`, name: text, meta: homes.name(note), target: homes.target(note) })),
+      rows: here.slice(0, QUESTIONS_SHOWN).map(({ text, note }) => {
+        const link = homes.href(note, href)
+        return { key: `open:${text}`, name: text, meta: homes.name(note), target: homes.target(note), ...(link ? { href: link } : {}) }
+      }),
       ...(rest > 0 ? { more: `and ${rest} more` } : {}),
     },
   ]
@@ -153,14 +162,23 @@ export function waysOut(steps: readonly Step[], place: string, homes: Homes): Wa
 /** The panel's row of a way. */
 export const wayKey = (w: Way): string => `way:${w.note}`
 
-export function waysSection(ways: readonly Way[], now: number): Section[] {
+export function waysSection(ways: readonly Way[], now: number, homes?: Homes, href?: SelectionContext['href']): Section[] {
   if (!ways.length) return []
   const thisWeek = Math.floor(now / WEEK_MS)
   const last = (week: number): string => (week >= thisWeek ? 'this week' : week === thisWeek - 1 ? 'last week' : `${thisWeek - week} weeks ago`)
   return [
     {
       title: 'Where agents go from here',
-      rows: ways.map(w => ({ key: wayKey(w), name: w.name, meta: [w.where.join(' › '), `${plural(w.sessions, 'step')}, ${last(w.week)}`].filter(Boolean).join(' · '), target: w.target })),
+      rows: ways.map(w => {
+        const link = w.target.kind === 'thread' ? homes?.href(w.note, href) : undefined
+        return {
+          key: wayKey(w),
+          name: w.name,
+          meta: [w.where.join(' › '), `${plural(w.sessions, 'step')}, ${last(w.week)}`].filter(Boolean).join(' · '),
+          target: w.target,
+          ...(link ? { href: link } : {}),
+        }
+      }),
     },
   ]
 }
@@ -171,19 +189,23 @@ export function foundSince(found: readonly Found[], since: number | undefined): 
   return since === undefined ? [] : found.filter(f => f.at > since)
 }
 
-export function foundSection(found: readonly Found[], homes: Homes, now: number): Section[] {
+export function foundSection(found: readonly Found[], homes: Homes, now: number, href?: SelectionContext['href']): Section[] {
   if (!found.length) return []
   const rest = found.length - FOUND_SHOWN
   return [
     {
       title: 'Found since you looked',
-      rows: found.slice(0, FOUND_SHOWN).map(f => ({
-        key: `found:${f.note}`,
-        name: homes.name(f.note),
-        quote: f.says,
-        meta: [homes.region(f.note)?.name, relativeAge(f.at, now, { short: true })].filter(Boolean).join(' · '),
-        target: homes.target(f.note),
-      })),
+      rows: found.slice(0, FOUND_SHOWN).map(f => {
+        const link = homes.href(f.note, href)
+        return {
+          key: `found:${f.note}`,
+          name: homes.name(f.note),
+          quote: f.says,
+          meta: [homes.region(f.note)?.name, relativeAge(f.at, now, { short: true })].filter(Boolean).join(' · '),
+          target: homes.target(f.note),
+          ...(link ? { href: link } : {}),
+        }
+      }),
       ...(rest > 0 ? { more: `and ${plural(rest, 'more finding')}, each a star on the map` } : {}),
     },
   ]

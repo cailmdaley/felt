@@ -56,3 +56,26 @@ describe('what was found', () => {
     expect(foundSection(foundSince(found, 150), homes, 300)[0].rows.map(r => [r.name, r.quote])).toStrictEqual([['p 1', 'Round.']])
   })
 })
+
+describe('thread rows from findings', () => {
+  it('carry a thread page href whenever a question, way, or finding points at a thread', () => {
+    const withThread = new Homes(
+      layout({
+        continents: ['shear'].map(id => ({ id, name: 'Shear', kind: 'project', total: 31, cities: 1 })),
+        areas: [{ id: 'shear/psf', name: 'PSF', continent: 'shear', mass: 31, cities: 1 }],
+        cities: [{ id: 'shear/psf/p-1', uid: '01THREAD000000000000000001', name: 'PSF fit', continent: 'shear', area: 'shear/psf', state: 'working', host: 'umber' }],
+        areaLinks: [],
+        domainLinks: [],
+        tree,
+      } as TerrainBundle),
+    )
+    const link = (f: { uid: string; host: string }) => `?page=thread&f=${encodeURIComponent(`${f.uid}@${f.host}`)}&from=map`
+    const expected = '?page=thread&f=01THREAD000000000000000001%40umber&from=map'
+    const [open] = openSection([{ text: 'Why?', asks: ['shear/psf/p-1'] }], 'shear/psf', withThread, link)
+    expect(open.rows[0].href).toBe(expected)
+    const ways = waysOut([['shear/psf/p-1', 3, 3, 3, 2973]], 'shear/psf/p-2', withThread)
+    expect(waysSection(ways, 2973 * 604_800_000, withThread, link)[0].rows[0].href).toBe(expected)
+    const [found] = foundSection([{ note: 'shear/psf/p-1', at: 200, says: 'Done.' }], withThread, 300, link)
+    expect(found.rows[0].href).toBe(expected)
+  })
+})

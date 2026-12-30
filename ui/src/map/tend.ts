@@ -3,7 +3,7 @@
 // for a while, threads that went cold, titles used twice, and the notes the
 // rest lean on. Read from the terrain's tree alone, so it costs no request.
 
-import { formatCount, plural, stateWord, threadRow, type Row, type Section, type SelectionContext, type SelectionView, type Target } from './selection.js'
+import { formatCount, hostOf, plural, stateWord, threadRow, type Row, type Section, type SelectionContext, type SelectionView, type Target } from './selection.js'
 import { ancestorsOf, isInside, TREE_FLAG_UNTENDED, type FiberTree, type TreeNode } from './tree.js'
 import type { AtlasLayout, PlacedCity } from './types.js'
 
@@ -208,15 +208,22 @@ export function notesView(
   ctx: SelectionContext,
   day: string,
 ): SelectionView {
+  const citiesById = new Map(atlas.fibers.map(c => [c.id, c]))
   const cities = new Map(atlas.fibers.map(c => [c.id, c.uid || c.id]))
   const regions = new Set(atlas.regions.map(r => r.id))
   for (const c of atlas.continents) for (const a of c.areas) regions.add(a.id)
-  const row = (key: string, n: TreeNode, meta: string, asPlace: boolean): Row => ({
-    key: `${key}:${n.id}`,
-    name: n.name,
-    meta,
-    target: nodeTarget(tend, n, cities, id => regions.has(id), asPlace),
-  })
+  const row = (key: string, n: TreeNode, meta: string, asPlace: boolean): Row => {
+    const target = nodeTarget(tend, n, cities, id => regions.has(id), asPlace)
+    const city = target.kind === 'thread' ? citiesById.get(n.id) : undefined
+    const host = city && hostOf(city)
+    return {
+      key: `${key}:${n.id}`,
+      name: n.name,
+      meta,
+      target,
+      ...(city?.uid && host ? { href: ctx.href({ uid: city.uid, host }) } : {}),
+    }
+  }
   const noteRow = (key: string, n: TreeNode, meta: string): Row => row(key, n, meta, false)
   const placeRow = (key: string, n: TreeNode, meta: string): Row => row(key, n, meta, true)
 

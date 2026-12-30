@@ -87,7 +87,11 @@ try {
   })
   const cdp = await phone.newCDPSession(p)
   const touches = (type, points, timestamp) => cdp.send('Input.dispatchTouchEvent', { type, timestamp, touchPoints: points.map(([x, y], id) => ({ x, y, id: id + 1, radiusX: 4, radiusY: 4, force: 1 })) })
-  const tap = async (x, y) => { await touches('touchStart', [[x, y]]); await touches('touchEnd', []) }
+  const tap = async (x, y) => {
+    const t = Date.now() / 1000
+    await touches('touchStart', [[x, y]], t)
+    await touches('touchEnd', [], t + 0.05)
+  }
   const drag = async (from, to, steps = 10) => {
     await touches('touchStart', [[from.x, from.y]])
     for (let i = 1; i <= steps; i++) await touches('touchMove', [[from.x + ((to.x - from.x) * i) / steps, from.y + ((to.y - from.y) * i) / steps]])

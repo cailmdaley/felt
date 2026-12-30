@@ -522,6 +522,21 @@ describe('MapPage', () => {
     call('dispatch', { type: 'up', id: 1, p: { x: 100, y: 300 }, t: t + 700 })
     expect(tip.style.display).toBe('none')
     expect(p.pinned).toBeNull()
+
+    // Holding a finger on a continent label tells what is there above the finger; hovering a mouse over it does not.
+    const continent = p.atlas!.continents[0]
+    const labelEl = document.createElement('div')
+    const label = { kind: 'continent' as const, continent, el: labelEl, p: { x: 0, y: 0, z: 0 } }
+    p.placedLabels = [{ item: label, rect: { x: 60, y: 280, w: 80, h: 24 } }]
+    p.pickTarget = () => ({ label })
+    call('onHover', { x: 100, y: 292 })
+    expect(tip.style.display).toBe('none')
+    call('onHold', { x: 100, y: 292 })
+    expect(tip.style.display).toBe('block')
+    expect(tip.textContent).toContain(continent.name)
+    expect(parseFloat(tip.style.top)).toBeLessThan(292)
+    call('untell')
+    expect(tip.style.display).toBe('none')
   })
 
   it('finds under a click the deepest region at least 44 px across, by mouse and touch, however near', () => {

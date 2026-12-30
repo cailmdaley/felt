@@ -3442,8 +3442,9 @@ export class MapPage {
     this.syncNext()
     if (!this.atlas || !this.homes || (!this.pinned && !this.nowOpen)) return
     this.wantFindings()
+    const fiberHref = (f: { uid: string; host: string }) => this.fiberLink(f)
     const selCtx = {
-      href: (f: { uid: string; host: string }) => this.fiberLink(f),
+      href: fiberHref,
       inRex: this.opts.route.inRex,
       origins: this.bundle?.origins,
       pending: this.pendingVerdicts,
@@ -3451,8 +3452,8 @@ export class MapPage {
       untended: this.untendedAt,
       device: this.device,
       uidOf: this.uidOf,
-      questions: (id: string) => openSection(this.findings?.questions ?? [], id, this.homes!),
-      ways: waysSection(this.ways, Date.now()),
+      questions: (id: string) => openSection(this.findings?.questions ?? [], id, this.homes!, fiberHref),
+      ways: waysSection(this.ways, Date.now(), this.homes, fiberHref),
       ...(this.carried ? { carrying: { name: this.carried.name, fits: (id: string) => this.fits(id) } } : {}),
     }
     if (!this.pinned) {
@@ -3465,7 +3466,7 @@ export class MapPage {
       const view: SelectionView = {
         ...(notes
           ? notesView(this.atlas, notes, selCtx, isoDayLocal(now))
-          : nowView(this.atlas, selCtx, { visit: this.live ? this.visit : null, started: this.startedOpen(now), now, found: foundSection(found, this.homes, now) })),
+          : nowView(this.atlas, selCtx, { visit: this.live ? this.visit : null, started: this.startedOpen(now), now, found: foundSection(found, this.homes, now, fiberHref) })),
         tabs: [
           { id: 'now', label: 'Now', active: !notes },
           { id: 'notes', label: 'Notes', active: Boolean(notes) },
@@ -3867,8 +3868,8 @@ export class MapPage {
     }
     const land = item.isContinent || item.isTile
     const placed = 'label' in target ? this.placedLabels.find(l => l.item === target.label) : land ? undefined : this.placedLabels.find(l => (l.item.plain ?? l.item.node)?.id === item.id)
-    // A country's name that stands whole says enough.
-    if ('label' in target && land) {
+    // A country's name that stands whole says enough under a mouse; a finger covers it.
+    if ('label' in target && land && !finger) {
       this.card.hide()
       return
     }
