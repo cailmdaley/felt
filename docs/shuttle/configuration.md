@@ -103,24 +103,31 @@ The daemon HTTP API has no built-in password/token auth: the **listener** is the
 
 ## Who may call the daemon
 
-Add `~/.config/shuttle/people.json` (`$SHUTTLE_PEOPLE_FILE`) to distinguish the owner from trusted co-tenants on a shared host:
+Add `~/.config/shuttle/people.json` (`$SHUTTLE_PEOPLE_FILE`) to distinguish the owner from trusted collaborators (on a shared host or across a tailnet):
 
 ```json
 {
   "owner": ["alex@example.com"],
   "trusted": [
-    {"name": "sam", "uids": [1001], "doorway": "http://127.0.0.1:4020"}
+    {"name": "sam", "uids": [1001], "doorway": "http://127.0.0.1:4020"},
+    {"name": "mira", "logins": ["mira@example.org"], "doorway": "https://mira-mac.tail.ts.net"}
   ]
 }
 ```
 
 - **`owner`:** your Tailscale logins (as reported by `tailscale serve`). Has access to every route.
-- **`trusted`:** co-tenant Unix accounts (`uids`, never root) on the same `shared-multi-user` host, named by their `felt.person` value in shared stores. May call only `GET /api/v1/whoami` and `POST /api/v1/crossing/arrive`. Optional `doorway` (`http://127.0.0.1:<port>`) enables sub-second cross-daemon posts and messages ([posts and messages between people](../dev/family-board.md#posts-and-messages-between-people)); before each hand-over the daemon verifies in `/proc/net/tcp` that every socket on that port belongs to the person's UIDs.
+- **`trusted`:** collaborators named by their `felt.person` value in shared stores, authenticated by Unix `uids` (never root) on a `shared-multi-user` host, by Tailscale `logins`, or both. May call only `GET /api/v1/whoami` and `POST /api/v1/crossing/arrive`. Optional `doorway` enables direct cross-daemon posts and messages ([posts and messages between people](../dev/family-board.md#posts-and-messages-between-people)) and takes either:
+  - a loopback port on the same host (`http://127.0.0.1:<port>`, requires `uids`; before each hand-over the daemon verifies in `/proc/net/tcp` that every socket on that port belongs to the person's UIDs), or
+  - a Tailscale Serve HTTPS URL (`https://<host>.ts.net` or `https://<host>.ts.net:<port>`, requires `logins`, no local UID needed). On hosts using userspace `tailscaled`, `Shuttle.TailnetDial` opens a private LocalAPI bridge for each Tailscale doorway automatically.
 - **Resolution:** loopback connections from another Unix UID map to that trusted person; direct requests without proxy headers are the owner; proxied requests use `Tailscale-User-Login` (absent/unknown → `401 caller_unknown`; trusted person on owner route → `403 owner_only`). Once loaded, `people.json` stays enforced until daemon restart (a deleted/invalid file fails closed for proxied callers). Check status in `shuttle doctor` and `GET /api/v1/version` (`identity`).
 
 ### Two people on one machine
 
 Each collaborator on the shared host runs their daemon as `shared-multi-user` with a distinct loopback TCP `listen` port, mounts the shared store with `git config felt.person <name>`, and lists the other's `uids` and `doorway` in `people.json`. Every host in each fleet learns of the doorway automatically from that remote's `/api/v1/state` (requires daemon contract level 60+).
+
+### Two people over Tailscale
+
+Collaborators on a shared tailnet do not need a shared Unix host. Each exposes one doorway daemon with `tailscale serve --bg 4000` (plus `tailscale serve --bg --http=4000 http://127.0.0.1:4000` on a TCP daemon behind userspace `tailscaled`), mounts the shared store with `git config felt.person <name>`, and lists the other's Tailscale `logins` and `https://<peer>.ts.net` `doorway` in `people.json`. If a collaborator's doorway is offline (for example, a sleeping laptop), `shuttle post --to` falls back to Git while `shuttle message` queues the crossing durably under `~/.shuttle/crossing-outbox/` and delivers it automatically once their doorway comes back online.
 
 ### Serve must hold the daemon's own port
 

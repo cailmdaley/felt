@@ -170,11 +170,18 @@ func (a *app) messageAcross(person string, store *sharedStore, f *felt.Felt, req
 	a.recordBoardMessageAs("brd-"+id.String(), f.UID, request)
 	receipt := &fiberReceipt{MessageID: request.MessageID, Fiber: f.ID, Status: string(messaging.StatusQueued)}
 	switch status, _ := answer["status"].(string); status {
-	case statusStarting, "woken", "followed_up", "delivered", "held":
+	case statusStarting, "woken", "followed_up", "delivered", "held", "queued_for_peer":
 		receipt.Status = status
 	}
+	if receipt.Status != "queued_for_peer" && answer["queued_for_peer"] == true {
+		receipt.Status = "queued_for_peer"
+	}
 	if receipt.Detail, _ = answer["detail"].(string); receipt.Detail == "" {
-		receipt.Detail = fmt.Sprintf("not delivered; queued in %s's inbox", f.ID)
+		if receipt.Status == "queued_for_peer" {
+			receipt.Detail = fmt.Sprintf("queued for %s (their doorway is offline; will deliver when it comes online)", person)
+		} else {
+			receipt.Detail = fmt.Sprintf("not delivered; queued in %s's inbox", f.ID)
+		}
 	}
 	return a.printFiberReceipt(receipt, request.Wake)
 }

@@ -994,6 +994,89 @@ defmodule Shuttle.TailnetDialTest do
     assert_private_socket_directory(data_dir)
   end
 
+  test "people.json Tailscale doorways get LocalAPI bridges and dial via post_once", %{
+    base: base,
+    tls_port: tls_port
+  } do
+    previous_cacerts = Application.get_env(:shuttle, :tailnet_dial_test_cacerts)
+    previous_socket = Application.get_env(:shuttle, :tailscale_socket)
+    previous_proxy = Application.get_env(:shuttle, :https_proxy)
+    previous_remotes = Application.get_env(:shuttle, :remotes)
+    previous_people = System.get_env("SHUTTLE_PEOPLE_FILE")
+
+    people_file = Path.join(base, "people.json")
+
+    File.write!(
+      people_file,
+      Jason.encode!(%{
+        "owner" => ["alex@example.org"],
+        "trusted" => [
+          %{
+            "name" => "mira",
+            "logins" => ["mira@example.org"],
+            "doorway" => "https://#{@host}:#{tls_port}"
+          }
+        ]
+      })
+    )
+
+    localapi = start_localapi(base, mode: :relay, tls_port: tls_port, parent: self())
+    Application.put_env(:shuttle, :tailnet_dial_test_cacerts, test_cacerts())
+    Application.put_env(:shuttle, :tailscale_socket, localapi)
+    Application.put_env(:shuttle, :https_proxy, false)
+    Application.put_env(:shuttle, :remotes, [])
+    System.put_env("SHUTTLE_PEOPLE_FILE", people_file)
+
+    on_exit(fn ->
+      restore_cacerts(previous_cacerts)
+      restore_app_env(:tailscale_socket, previous_socket)
+      restore_app_env(:https_proxy, previous_proxy)
+      restore_app_env(:remotes, previous_remotes)
+      restore_env("SHUTTLE_PEOPLE_FILE", previous_people)
+    end)
+
+    {:ok, manager} =
+      TailnetDial.start_link(
+        data_dir: Path.join(base, "data"),
+        refresh?: false
+      )
+
+    Process.unlink(manager)
+    on_exit(fn -> if Process.alive?(manager), do: Supervisor.stop(manager, :normal) end)
+
+    assert is_binary(TailnetDial.socket_for(@host, tls_port))
+
+    assert {:ok, 200, "tailnet-response"} =
+             Shuttle.RemoteRegistry.Client.Default.post_once(
+               "https://#{@host}:#{tls_port}/api/v1/crossing/arrive",
+               ~s({"id":"01KTCA2CWXBSNHETE66MXKPVE7","post":{"text":"hi"}}),
+               "application/json",
+               @http_timeout_ms
+             )
+
+    assert_receive {:dial_request, dial_req}
+    assert dial_req =~ "Dial-Host: #{@host}\r\n"
+    assert dial_req =~ "Dial-Port: #{tls_port}\r\n"
+    assert_receive {:https_request, [host_header]}
+    assert host_header == "#{@host}:#{tls_port}"
+
+    # Redirects from the doorway are returned verbatim, never followed.
+    assert {:ok, 302, "redirect"} =
+             Shuttle.RemoteRegistry.Client.Default.post_once(
+               "https://#{@host}:#{tls_port}/redirect",
+               "{}",
+               "application/json",
+               @http_timeout_ms
+             )
+
+    refute_received :redirect_followed
+
+    # Removing the doorway tears down the bridge on refresh.
+    File.write!(people_file, Jason.encode!(%{"owner" => ["alex@example.org"], "trusted" => []}))
+    assert :ok = TailnetDial.refresh_now()
+    assert TailnetDial.socket_for(@host, tls_port) == nil
+  end
+
   defp start_bridge(base, localapi, host, port, opts \\ []) do
     remote = remote(host, port, opts)
     data_dir = Keyword.get(opts, :data_dir, Path.join(base, "data"))

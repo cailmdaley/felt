@@ -32,6 +32,17 @@ defmodule Shuttle.TailnetDial do
   end
 
   @doc false
+  def refresh_now do
+    if Process.whereis(Shuttle.TailnetDial.Reconciler) do
+      GenServer.call(Shuttle.TailnetDial.Reconciler, :refresh_now, 5_000)
+    else
+      :ok
+    end
+  catch
+    :exit, _ -> :ok
+  end
+
+  @doc false
   def status do
     GenServer.call(Shuttle.TailnetDial.Reconciler, :status, 1_000)
   catch

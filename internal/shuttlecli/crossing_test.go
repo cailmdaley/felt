@@ -52,6 +52,16 @@ func (d *doorway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case 502:
 		reply(502, map[string]any{"error": "doorway_unreachable", "message": body.Person + "'s daemon was not reached: nothing listens on port 4020"})
 		return
+	case 202:
+		reply(202, map[string]any{
+			"crossed":         true,
+			"queued":          true,
+			"queued_for_peer": true,
+			"status":          "queued_for_peer",
+			"person":          body.Person,
+			"detail":          "queued for " + body.Person + " (their doorway is offline; will deliver when it comes online)",
+		})
+		return
 	}
 	out, stderr, err := d.to.run(d.t, d.at, string(body.Envelope), "board", "receive", "--from", d.from)
 	if err != nil {
@@ -254,6 +264,46 @@ func TestMessageToAnotherPersonsFiberCrosses(t *testing.T) {
 	_, _, _ = sam.run(t, time.Time{}, "", "message", "work/lens", "to myself")
 	if door.calls != calls {
 		t.Fatal("a message to this fleet's own fiber went to the doorway")
+	}
+}
+
+func TestMessageQueuedWhenPeersDoorwayIsOffline(t *testing.T) {
+	sam, kim, _ := twoPeople(t)
+	door := between(t, "sam", sam, kim)
+	door.answer = 202
+
+	out, stderr, err := sam.run(t, time.Time{}, "", "message", "work/mask", "ping when awake", "--message-id", "msg-offline-1")
+	if err != nil {
+		t.Fatalf("queued offline message failed: %v %q %s", err, out, stderr)
+	}
+	wantLine := "queued for kim (their doorway is offline; will deliver when it comes online) (work/mask; msg-offline-1)"
+	if !strings.Contains(out, wantLine) {
+		t.Fatalf("output = %q, want %q", out, wantLine)
+	}
+	if refs := postRefs(t, sam); refs != "" {
+		t.Fatalf("queued message unexpectedly wrote git refs: %s", refs)
+	}
+	if own := sam.records(t); len(own) != 1 || own[0].Kind != "message" {
+		t.Fatalf("sender board records = %+v", own)
+	}
+
+	// Context-only still reports queued_for_peer honestly rather than "queued as context".
+	out, _, err = sam.run(t, time.Time{}, "", "message", "work/mask", "fyi when awake", "--context-only", "--message-id", "msg-offline-2")
+	if err != nil || !strings.Contains(out, "queued for kim (their doorway is offline; will deliver when it comes online) (work/mask; msg-offline-2)") {
+		t.Fatalf("context-only queued output = %q err = %v", out, err)
+	}
+
+	// --json emits status: queued_for_peer.
+	out, _, err = sam.run(t, time.Time{}, "", "message", "work/mask", "json check", "--message-id", "msg-offline-3", "--json")
+	if err != nil {
+		t.Fatalf("json queued message failed: %v", err)
+	}
+	var receipt fiberReceipt
+	if err := json.Unmarshal([]byte(out), &receipt); err != nil {
+		t.Fatalf("unmarshal receipt %q: %v", out, err)
+	}
+	if receipt.Status != "queued_for_peer" || receipt.MessageID != "msg-offline-3" || !strings.Contains(receipt.Detail, "queued for kim") {
+		t.Fatalf("receipt = %+v", receipt)
 	}
 }
 

@@ -9,7 +9,9 @@ defmodule Shuttle.People do
       {"owner": ["alex@example.com"],
        "trusted": [
          {"name": "sam", "logins": ["sam@example.org"], "uids": [1001],
-          "doorway": "http://127.0.0.1:4020"}
+          "doorway": "http://127.0.0.1:4020"},
+         {"name": "mira", "logins": ["mira@example.org"],
+          "doorway": "https://mira-mac.tail.ts.net"}
        ]}
 
   `owner` lists the owner's own Tailscale logins. A trusted person is named by
@@ -21,10 +23,15 @@ defmodule Shuttle.People do
   system `tailscaled` runs as, cannot be named.
 
   `name` is the person's name in the stores the two share (their
-  `felt.person`). `doorway` is where that person's own daemon listens on this
-  host, a loopback port, and makes this daemon the one that hands them posts
-  and messages (`Shuttle.Crossing`). It needs a uid: the port is theirs only
-  while one of their accounts holds it.
+  `felt.person`). `doorway` is where that person's own daemon listens, and
+  makes this daemon the one that hands them posts and messages
+  (`Shuttle.Crossing`). It may be either:
+
+    * a loopback port on this host (`http://127.0.0.1:<port>`), which needs a
+      uid: the port is theirs only while one of their accounts holds it; or
+    * a Tailscale Serve HTTPS URL (`https://<host>.ts.net` or
+      `https://<host>.ts.net:<port>`), which needs a Tailscale login and no
+      local uid.
 
   The owner reaches every route the daemon serves, a trusted person the routes
   `ShuttleWeb.TrustPlug` opens to them, and anyone else nothing.
@@ -102,6 +109,34 @@ defmodule Shuttle.People do
     end
   end
 
+  @doc """
+  Whether `url` is a valid `:loopback` (`http://127.0.0.1:<port>`) or
+  `:tailscale` (`https://<host>.ts.net[:<port>]`) doorway, or `nil`.
+  """
+  @spec doorway_kind(term()) :: :loopback | :tailscale | nil
+  def doorway_kind(url) when is_binary(url) do
+    cond do
+      loopback_doorway?(url) -> :loopback
+      tailscale_doorway?(url) -> :tailscale
+      true -> nil
+    end
+  end
+
+  def doorway_kind(_), do: nil
+
+  @doc false
+  # Cheap change token for `people.json` so `Shuttle.TailnetDial.Reconciler`
+  # reconciles Tailscale doorway bridges without a daemon restart.
+  @spec config_token() :: {String.t(), binary() | nil}
+  def config_token do
+    path = config_path()
+
+    case Shuttle.FS.read(path) do
+      {:ok, content} -> {path, :crypto.hash(:sha256, content)}
+      _ -> {path, nil}
+    end
+  end
+
   defp read(path) do
     # An absent file is settled by a stat: most hosts have none, and the file
     # routes keep whole-file reads off their request path.
@@ -138,7 +173,8 @@ defmodule Shuttle.People do
             {:halt,
              {:invalid,
               "each trusted person needs a name and a list of logins, of uids above 0, or both; " <>
-                "a doorway is http://127.0.0.1:<port> and needs a uid"}}
+                "a loopback doorway (http://127.0.0.1:<port>) needs a uid and " <>
+                "a Tailscale doorway (https://<host>.ts.net) needs a login"}}
         end
       )
     else
@@ -153,17 +189,53 @@ defmodule Shuttle.People do
          doorway = Map.get(entry, "doorway"),
          true <- logins?(logins),
          true <- Enum.all?(uids, &(is_integer(&1) and &1 > 0)),
-         true <- doorway == nil or (doorway?(doorway) and uids != []) do
+         true <- valid_doorway?(doorway, logins, uids) do
       {%{as: :trusted, name: name, uids: uids, doorway: doorway}, logins, uids}
     else
       _ -> :invalid
     end
   end
 
-  defp doorway?(url),
+  defp valid_doorway?(nil, _logins, _uids), do: true
+
+  defp valid_doorway?(doorway, logins, uids) do
+    case doorway_kind(doorway) do
+      :loopback -> uids != []
+      :tailscale -> logins != []
+      nil -> false
+    end
+  end
+
+  defp loopback_doorway?(url),
     do:
       is_binary(url) and url =~ ~r|\Ahttp://127\.0\.0\.1:[1-9]\d{0,4}\z| and
         URI.parse(url).port <= 65_535
+
+  defp tailscale_doorway?(url) when is_binary(url) do
+    if url =~
+         ~r|\Ahttps://(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[Tt][Ss]\.[Nn][Ee][Tt](?::[1-9]\d{0,4})?\z| do
+      case URI.parse(url) do
+        %URI{
+          scheme: "https",
+          host: host,
+          port: port,
+          userinfo: nil,
+          path: nil,
+          query: nil,
+          fragment: nil
+        }
+        when is_binary(host) and is_integer(port) and port in 1..65_535 ->
+          true
+
+        _ ->
+          false
+      end
+    else
+      false
+    end
+  end
+
+  defp tailscale_doorway?(_), do: false
 
   defp logins?(logins), do: Enum.all?(logins, &(is_binary(&1) and &1 != ""))
 

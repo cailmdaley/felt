@@ -24,8 +24,8 @@ defmodule Shuttle.TailnetDial.Reconciler do
     ])
 
     data_dir = Keyword.get(opts, :data_dir, Shuttle.TailnetDial.socket_root())
-    {remotes, socket} = configured_inputs(opts)
-    desired = bridge_specs(remotes, socket, data_dir)
+    {remotes, doorways, socket} = configured_inputs(opts)
+    desired = bridge_specs(remotes, doorways, socket, data_dir)
     bridges = reconcile(desired, %{})
 
     state = %{
@@ -34,7 +34,7 @@ defmodule Shuttle.TailnetDial.Reconciler do
       desired: desired,
       bridges: bridges,
       tailscale_socket: socket,
-      token: Shuttle.Remotes.config_token(),
+      token: current_token(opts),
       refresh?: Keyword.get(opts, :refresh?, true)
     }
 
@@ -43,6 +43,10 @@ defmodule Shuttle.TailnetDial.Reconciler do
   end
 
   @impl true
+  def handle_call(:refresh_now, _from, state) do
+    {:reply, :ok, do_refresh(state)}
+  end
+
   def handle_call(:status, _from, state) do
     bridges =
       Enum.map(state.desired, fn {name, spec} ->
@@ -86,68 +90,123 @@ defmodule Shuttle.TailnetDial.Reconciler do
 
   @impl true
   def handle_info(:refresh, state) do
-    token = Shuttle.Remotes.config_token()
+    state = do_refresh(state)
+    Process.send_after(self(), :refresh, @refresh_interval_ms)
+    {:noreply, state}
+  end
+
+  defp do_refresh(state) do
+    token = current_token(state.options)
 
     {desired, socket, token} =
       if token == state.token do
         {state.desired, state.tailscale_socket, token}
       else
-        {remotes, socket} = configured_inputs(state.options)
-        {bridge_specs(remotes, socket, state.data_dir), socket, token}
+        {remotes, doorways, socket} = configured_inputs(state.options)
+        {bridge_specs(remotes, doorways, socket, state.data_dir), socket, token}
       end
 
     bridges = reconcile(desired, state.bridges)
-    Process.send_after(self(), :refresh, @refresh_interval_ms)
+    %{state | desired: desired, bridges: bridges, tailscale_socket: socket, token: token}
+  end
 
-    {:noreply,
-     %{state | desired: desired, bridges: bridges, tailscale_socket: socket, token: token}}
+  defp current_token(opts) do
+    people_token =
+      if Keyword.has_key?(opts, :remotes) and not Keyword.has_key?(opts, :doorways),
+        do: nil,
+        else: Shuttle.People.config_token()
+
+    {Shuttle.Remotes.config_token(), people_token}
   end
 
   defp configured_inputs(opts) do
     remotes = Keyword.get(opts, :remotes, Shuttle.Remotes.configured())
+
+    doorways =
+      Keyword.get_lazy(opts, :doorways, fn ->
+        if Keyword.has_key?(opts, :remotes), do: %{}, else: Shuttle.People.doorways()
+      end)
+
     socket = Keyword.get(opts, :tailscale_socket, Shuttle.Remotes.tailscale_socket())
-    {remotes, socket}
+    {remotes, doorways, socket}
   end
 
-  defp bridge_specs(remotes, socket, data_dir) when is_binary(socket) and socket != "" do
-    remotes
-    |> Enum.filter(& &1.enabled)
-    |> Enum.flat_map(fn %Remote{} = remote ->
-      if Remote.valid_url?(remote.url) do
-        case URI.parse(remote.url) do
-          %URI{scheme: scheme, host: host} = uri
-          when is_binary(scheme) and is_binary(host) and host != "" ->
-            if String.downcase(scheme) == "https" and Remote.valid_url_host?(host) do
-              host = String.downcase(host)
-              port = uri.port || 443
-              path = Shuttle.TailnetDial.socket_path(remote.name, data_dir)
+  defp bridge_specs(remotes, doorways, socket, data_dir)
+       when is_binary(socket) and socket != "" do
+    remote_specs =
+      remotes
+      |> Enum.filter(& &1.enabled)
+      |> Enum.flat_map(&remote_bridge_spec(&1, socket, data_dir))
+      |> Map.new()
 
-              [
-                {remote.name,
-                 %{
-                   host: host,
-                   port: port,
-                   url: remote.url,
-                   localapi_socket: socket,
-                   request_timeout_ms: remote.request_timeout_ms,
-                   path: path
-                 }}
-              ]
-            else
-              []
-            end
+    covered =
+      remote_specs
+      |> Map.values()
+      |> MapSet.new(&{&1.host, &1.port})
 
-          _ ->
-            []
-        end
-      else
-        []
-      end
-    end)
-    |> Map.new()
+    doorway_specs = doorway_bridge_specs(doorways, covered, socket, data_dir)
+    Map.merge(remote_specs, doorway_specs)
   end
 
-  defp bridge_specs(_remotes, _socket, _data_dir), do: %{}
+  defp bridge_specs(_remotes, _doorways, _socket, _data_dir), do: %{}
+
+  defp remote_bridge_spec(%Remote{} = remote, socket, data_dir) do
+    with true <- Remote.valid_url?(remote.url),
+         %URI{scheme: scheme, host: host} = uri
+         when is_binary(scheme) and is_binary(host) and host != "" <- URI.parse(remote.url),
+         true <- String.downcase(scheme) == "https" and Remote.valid_url_host?(host) do
+      host = String.downcase(host)
+      port = uri.port || 443
+      path = Shuttle.TailnetDial.socket_path(remote.name, data_dir)
+
+      [
+        {remote.name,
+         %{
+           host: host,
+           port: port,
+           url: remote.url,
+           localapi_socket: socket,
+           request_timeout_ms: remote.request_timeout_ms,
+           path: path
+         }}
+      ]
+    else
+      _ -> []
+    end
+  end
+
+  defp doorway_bridge_specs(doorways, covered, socket, data_dir) do
+    {specs, _seen} =
+      doorways
+      |> Enum.sort_by(fn {person, _} -> person end)
+      |> Enum.reduce({%{}, covered}, &add_doorway_spec(&1, &2, socket, data_dir))
+
+    specs
+  end
+
+  defp add_doorway_spec({person, %{url: url}}, {acc, seen}, socket, data_dir) do
+    with :tailscale <- Shuttle.People.doorway_kind(url),
+         %URI{host: host, port: port} <- URI.parse(url),
+         authority = {String.downcase(host), port || 443},
+         false <- MapSet.member?(seen, authority) do
+      {host, port} = authority
+      name = "doorway:" <> person
+      path = Shuttle.TailnetDial.socket_path(name, data_dir)
+
+      spec = %{
+        host: host,
+        port: port,
+        url: url,
+        localapi_socket: socket,
+        request_timeout_ms: 45_000,
+        path: path
+      }
+
+      {Map.put(acc, name, spec), MapSet.put(seen, authority)}
+    else
+      _ -> {acc, seen}
+    end
+  end
 
   defp reconcile(desired, current) do
     current = live_bridges(current)

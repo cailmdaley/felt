@@ -168,6 +168,181 @@ defmodule ShuttleWeb.CrossingControllerTest do
     end
   end
 
+  describe "POST /api/v1/crossing to a Tailscale HTTPS doorway" do
+    setup %{people_file: file, dir: dir} do
+      # Remove /proc/net to verify Tailscale doorways never consult /proc/net/tcp.
+      File.rm_rf!(Path.join(dir, "proc"))
+
+      people!(file, [
+        %{
+          "name" => "mira",
+          "logins" => ["mira@example.org"],
+          "doorway" => "https://mira-mac.tail1234.ts.net"
+        }
+      ])
+
+      stub_forward("box", "http://localhost:4002", {:ok, 200, "{}"}, StubPostClient)
+      :ok
+    end
+
+    test "sends once over HTTPS without checking /proc/net/tcp and relays answers" do
+      StubPostClient.set_response(
+        {:ok, 202, Jason.encode!(%{"crossed" => true, "queued" => true, "status" => "queued"})}
+      )
+
+      assert %{"crossed" => true, "queued" => true} =
+               cross(%{"person" => "mira", "envelope" => @envelope}) |> json_response(202)
+
+      assert [
+               %{
+                 url: "https://mira-mac.tail1234.ts.net/api/v1/crossing/arrive",
+                 body: body,
+                 once: true
+               }
+             ] = StubPostClient.posts()
+
+      assert Jason.decode!(body) == @envelope
+    end
+
+    test "relays 422 refusal and rejects redirects without following them" do
+      StubPostClient.set_response(
+        {:ok, 422, Jason.encode!(%{"error" => "refused", "message" => "not shared"})}
+      )
+
+      assert %{"error" => "refused", "message" => "not shared"} =
+               cross(%{"person" => "mira", "envelope" => @envelope}) |> json_response(422)
+
+      StubPostClient.set_response({:ok, 302, ""})
+
+      assert %{"error" => "doorway_unreachable", "message" => message} =
+               cross(%{"person" => "mira", "envelope" => @envelope}) |> json_response(502)
+
+      assert message =~ "redirect (302)"
+    end
+  end
+
+  describe "a trusted person calling arrive over Tailscale Serve (single-user host)" do
+    setup %{people_file: file} do
+      people!(file, [
+        %{
+          "name" => "mira",
+          "logins" => ["Mira@Example.org"],
+          "doorway" => "https://mira-mac.tail1234.ts.net"
+        }
+      ])
+
+      port = unused_port()
+      Env.put_app_env(:listen, "tcp://127.0.0.1:#{port}")
+      Env.put_app_env(:host_class, :single_user)
+
+      {:ok, server} =
+        Bandit.start_link(
+          plug: ShuttleWeb.Endpoint,
+          ip: @loopback,
+          port: port,
+          startup_log: false
+        )
+
+      on_exit(fn -> Process.exit(server, :normal) end)
+      {:ok, port: port}
+    end
+
+    defp ts_served(login),
+      do: [
+        {"tailscale-user-login", login},
+        {"x-forwarded-for", "100.64.0.9"},
+        {"x-forwarded-host", "peer.tail1234.ts.net"},
+        {"x-forwarded-proto", "https"}
+      ]
+
+    test "trusted Tailscale login reaches whoami and arrive, and is refused owner routes", %{
+      port: port
+    } do
+      Env.put_app_env(:crossing_receive_answer, {~s({"id":"p-ts-1"}), 0})
+
+      assert {200, %{"as" => "trusted", "person" => "mira", "via" => "proxy"}} =
+               request(port, "GET", "/api/v1/whoami", nil, ts_served("mira@example.org"))
+
+      assert {200, %{"crossed" => true, "delivery" => "board", "id" => "p-ts-1"}} =
+               request(
+                 port,
+                 "POST",
+                 "/api/v1/crossing/arrive",
+                 @envelope,
+                 ts_served("mira@example.org")
+               )
+
+      assert_received {:receive, "mira", @envelope}
+
+      capture_log(fn ->
+        assert {403, %{"error" => "owner_only"}} =
+                 request(port, "POST", "/api/v1/crossing", %{}, ts_served("mira@example.org"))
+
+        assert {401, %{"error" => "caller_unknown"}} =
+                 request(
+                   port,
+                   "POST",
+                   "/api/v1/crossing/arrive",
+                   @envelope,
+                   ts_served("stranger@example.org")
+                 )
+      end)
+    end
+  end
+
+  describe "a trusted person calling arrive over Tailscale Serve (shared-multi-user host)" do
+    @describetag :linux
+
+    setup %{people_file: file} do
+      {uid_text, 0} = System.cmd("id", ["-u"])
+      uid = String.to_integer(String.trim(uid_text))
+
+      people!(file, [
+        %{
+          "name" => "mira",
+          "logins" => ["mira@example.org"],
+          "doorway" => "https://mira-mac.tail1234.ts.net"
+        }
+      ])
+
+      port = unused_port()
+      Env.put_app_env(:listen, "tcp://127.0.0.1:#{port}")
+      Env.put_app_env(:host_class, :shared_multi_user)
+      # tailscaled runs as the daemon's own uid and proxies tailscale serve.
+      Env.put_app_env(:peer_gate_expected_uid, uid)
+      Env.delete_app_env(:proc_net_root)
+
+      {:ok, server} =
+        Bandit.start_link(
+          plug: ShuttleWeb.Endpoint,
+          ip: @loopback,
+          port: port,
+          startup_log: false
+        )
+
+      on_exit(fn -> Process.exit(server, :normal) end)
+      {:ok, port: port}
+    end
+
+    test "trusted Tailscale login reaches arrive through the owner's tailscale serve", %{
+      port: port
+    } do
+      Env.put_app_env(:crossing_receive_answer, {~s({"id":"p-ts-2"}), 0})
+
+      headers = [
+        {"tailscale-user-login", "mira@example.org"},
+        {"x-forwarded-for", "100.64.0.11"},
+        {"x-forwarded-host", "shared.tail1234.ts.net"},
+        {"x-forwarded-proto", "https"}
+      ]
+
+      assert {200, %{"crossed" => true, "delivery" => "board", "id" => "p-ts-2"}} =
+               request(port, "POST", "/api/v1/crossing/arrive", @envelope, headers)
+
+      assert_received {:receive, "mira", @envelope}
+    end
+  end
+
   describe "POST /api/v1/crossing on a host without the doorway" do
     setup %{people_file: file} do
       people!(file, [%{"name" => "sam", "uids" => [1001]}])

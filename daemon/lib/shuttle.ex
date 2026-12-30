@@ -118,6 +118,7 @@ defmodule Shuttle.Application do
     {Shuttle.Fleet, :start_tailnet_dial, Shuttle.TailnetDial},
     {Shuttle.Fleet, :start_remote_registry, Shuttle.RemoteRegistry},
     {Shuttle.Fleet, :start_forward_hold, Shuttle.ForwardHold},
+    {Shuttle.Fleet, :start_crossing_outbox, Shuttle.CrossingOutbox},
     {Shuttle.Fleet, :start_remote_fiber_registry, Shuttle.RemoteFiberRegistry},
     {Shuttle.Fleet, :start_remote_temporal_registry, Shuttle.RemoteTemporalRegistry},
     {Shuttle.Local, :start_event_stream, Shuttle.EventStream},

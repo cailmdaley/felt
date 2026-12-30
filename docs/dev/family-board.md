@@ -22,12 +22,13 @@ fleet runs. Both are the same `post.json` (`personPost` in
 both boards and dates it, and the files it carries; a message also names the
 fiber it is for. The two transports carry these differently.
 
-- **Handed over directly**, a *crossing*. When the two people each have a
-  daemon on one machine, under their own Unix accounts, and each daemon's
-  people file lists the other person as trusted with a `doorway`
-  ([Who may call the daemon](../shuttle/configuration.md#who-may-call-the-daemon)),
-  the sender's daemon hands it to the other person's over loopback,
-  and it arrives in under a second. Posts and messages both cross.
+- **Handed over directly**, a *crossing*. When each person's doorway daemon
+  lists the other as trusted with a `doorway` in `people.json`
+  ([Who may call the daemon](../shuttle/configuration.md#who-may-call-the-daemon)) —
+  either a loopback port on a shared machine (`http://127.0.0.1:<port>`) or a
+  Tailscale Serve HTTPS URL (`https://<host>.ts.net`) — the sender's daemon
+  hands it to the other person's directly, and it arrives in under a second.
+  Posts and messages both cross.
 - **Through Git.** The store's Git remote, the one channel any two fleets of a
   store share, carries posts and arrives within minutes. It is the fallback
   when a post cannot cross, and the only path between people who are not each
@@ -59,8 +60,8 @@ up. `shuttle board pull` removes directories older than 14 days.
 ### Handed over directly
 
 Each person has one *doorway*: the daemon whose people file gives the other
-person a `doorway`, the loopback URL of that person's daemon on the same
-machine (`Shuttle.Crossing`).
+person a `doorway`, either the loopback URL of that person's daemon on the same
+machine or their Tailscale Serve HTTPS URL (`Shuttle.Crossing`).
 
 - **The envelope** is `{id, post, files?, to?, turn?, message_id?}`: `post`
   is exactly a Git post's `post.json`, and beside it sit what the ref name and
@@ -73,15 +74,18 @@ machine (`Shuttle.Crossing`).
   in its `/api/v1/state`, which every host already caches for its remotes, so
   no host but the doorway is configured for the crossing. A forwarded request
   is handed over or refused, never passed on again.
-- **Across.** Before each hand-over the doorway reads `/proc/net/tcp` and
-  checks that every socket listening on the doorway's port belongs to one of
-  the person's uids: with their daemon down, anyone on the machine could
-  listen there. It then posts the envelope to `POST /api/v1/crossing/arrive`
-  on the other daemon, once, on one connection, and takes a redirect as a
-  failure: a request the doorway makes is the owner's wherever it lands, so
-  whoever answers on the port must not be able to point it elsewhere. The
-  other daemon names the sender from the Unix account that opened the
-  connection (`ShuttleWeb.CallerPlug`), never from the body.
+- **Across.** For a loopback doorway, before each hand-over the doorway reads
+  `/proc/net/tcp` and checks that every socket listening on the port belongs to
+  one of the person's uids: with their daemon down, anyone on the machine could
+  listen there. For a Tailscale doorway (`https://<host>.ts.net`), it dials
+  over verified HTTPS (through `Shuttle.TailnetDial` when the host runs
+  userspace `tailscaled`) without checking `/proc/net/tcp`. Either way it posts
+  the envelope to `POST /api/v1/crossing/arrive` on the other daemon, once, on
+  one connection, and takes a redirect as a failure: a request the doorway
+  makes is the owner's wherever it lands, so whoever answers must not be able
+  to point it elsewhere. The other daemon names the sender from the Unix
+  account or `Tailscale-User-Login` (`ShuttleWeb.CallerPlug`), never from the
+  body.
 - **In.** The receiving daemon pipes the envelope to the hidden
   `shuttle board receive --from <person>`. A post is recorded as one through
   Git is, in the shared store that holds the fiber it names. A message is
@@ -99,13 +103,19 @@ machine (`Shuttle.Crossing`).
   failure it pushes the post through Git, with a warning on stderr unless no
   host of the fleet has a doorway to that person. `shuttle message <fiber>`
   crosses when the fiber's role names another person of the shared store that
-  holds it and its `shuttle.host` is none of this fleet's hosts. A message
-  that cannot cross fails, and the error names `shuttle post --to <person>`
-  as the way to leave a line instead. The sender's fiber goes along as the
-  reply address when it is in the same store. A hand-over that gets no answer
-  within 45 seconds answers 504 `crossing_unconfirmed`, since it may have
-  arrived; a post then goes through Git as well and is recorded once, and a
-  message sent again under the same `--message-id` is queued once.
+  holds it and its `shuttle.host` is none of this fleet's hosts. When the
+  recipient's doorway is offline or unreachable (for example, a sleeping
+  laptop), the sender's doorway daemon persists the message in
+  `~/.shuttle/crossing-outbox/` (`Shuttle.CrossingOutbox`), answers 202
+  `queued_for_peer`, and retries with bounded backoff until the peer comes
+  online (or expires after 7 days); active refusals (`403`, `422`) and
+  redirects are never queued and fail immediately. A message that cannot cross
+  fails, and the error names `shuttle post --to <person>` as the way to leave
+  a line instead. The sender's fiber goes along as the reply address when it
+  is in the same store. A post hand-over that gets no answer within 45 seconds
+  answers 504 `crossing_unconfirmed`, since it may have arrived; a post then
+  goes through Git as well and is recorded once, and a message sent again under
+  the same `--message-id` is queued once.
 
 ### On the board and answering
 

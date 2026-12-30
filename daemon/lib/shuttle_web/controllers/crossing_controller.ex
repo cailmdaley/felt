@@ -4,8 +4,10 @@ defmodule ShuttleWeb.CrossingController do
 
   * `POST /api/v1/crossing` — the owner's: `{person, envelope}`, what an
     agent of this fleet addressed to another person. Answers as that person's
-    daemon did, 404 `no_doorway` when no host of this fleet reaches them, 502
-    `doorway_unreachable`, or 504 `crossing_unconfirmed`.
+    daemon did, 202 `queued_for_peer` when an agent message is held in
+    `Shuttle.CrossingOutbox` for an offline doorway, 404 `no_doorway` when no
+    host of this fleet reaches them, 502 `doorway_unreachable`, or 504
+    `crossing_unconfirmed`.
 
   * `POST /api/v1/crossing/arrive` — a trusted person's, and the one route
     besides `/whoami` they may use: the envelope their daemon hands over. The

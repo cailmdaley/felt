@@ -118,6 +118,10 @@ defmodule Shuttle.RemoteRegistry.Client.Default do
                                        false
                                      )
 
+  # The private dial's own limit (`Shuttle.TailnetDial.Bridge`). A long timeout
+  # is for an answer worth waiting for, not for a host that is switched off.
+  @connect_timeout_ms 5_000
+
   # Loopback never goes through the proxy: ssh-tunnelled remotes are
   # `http://127.0.0.1:<port>` and the daemon's own endpoints are local. httpc
   # only consults `https_proxy` for https URLs, so this is belt-and-braces —
@@ -313,11 +317,12 @@ defmodule Shuttle.RemoteRegistry.Client.Default do
   defp connect_once(url, _request_url, false, timeout_ms) do
     uri = URI.parse(url)
     scheme = if https?(url), do: :https, else: :http
+    connect_timeout = min(timeout_ms, @connect_timeout_ms)
 
     transport_opts =
       if scheme == :https,
-        do: Keyword.merge(tls_opts(), timeout: timeout_ms, send_timeout: timeout_ms),
-        else: [timeout: timeout_ms, send_timeout: timeout_ms]
+        do: Keyword.merge(tls_opts(), timeout: connect_timeout, send_timeout: timeout_ms),
+        else: [timeout: connect_timeout, send_timeout: timeout_ms]
 
     opts = [
       hostname: uri.host,
@@ -332,7 +337,7 @@ defmodule Shuttle.RemoteRegistry.Client.Default do
           Keyword.put(
             opts,
             :proxy,
-            {:http, proxy_host, proxy_port, [timeout: timeout_ms]}
+            {:http, proxy_host, proxy_port, [timeout: connect_timeout]}
           )
 
         _ ->
@@ -723,10 +728,6 @@ defmodule Shuttle.RemoteRegistry.Client.Default do
         end
     end
   end
-
-  # The private dial's own limit (`Shuttle.TailnetDial.Bridge`). A long timeout
-  # is for an answer worth waiting for, not for a host that is switched off.
-  @connect_timeout_ms 5_000
 
   # Timeouts always; explicit TLS verification for https. httpc fills in SNI and
   # the hostname from the URL, but the verification policy is ours to state.

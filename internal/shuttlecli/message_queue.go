@@ -206,6 +206,8 @@ func (a *app) printFiberReceipt(receipt *fiberReceipt, wake bool) error {
 		_, err = fmt.Fprintf(a.env.Stdout, "followed up in a turn on %s (%s)\n", receipt.Fiber, receipt.MessageID)
 	case receipt.Status == "held_for_host":
 		_, err = fmt.Fprintf(a.env.Stdout, "%s (%s; %s)\n", receipt.Detail, receipt.Fiber, receipt.MessageID)
+	case receipt.Status == "queued_for_peer":
+		_, err = fmt.Fprintf(a.env.Stdout, "%s (%s; %s)\n", receipt.Detail, receipt.Fiber, receipt.MessageID)
 	case receipt.Status == "held":
 		_, err = fmt.Fprintf(a.env.Stdout, "held as context for cost on %s; if still unread after an hour, Shuttle escalates it (fresh session, or wakes the worker) (%s)\n", receipt.Fiber, receipt.MessageID)
 	case receipt.Status == statusStarting:
