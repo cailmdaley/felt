@@ -2,6 +2,7 @@ import { attentionOf, lastActive, quietWord, wantOf, type Waits } from '../atten
 import { officeOf } from '../channels.js'
 import { instantMs } from '../../sdk/civilDay.js'
 import { hasLiveWorker, type KanbanCard } from '../KanbanTypes.js'
+import { mathAsSource } from '../mathDollars.js'
 import { stateDot, stateMark } from '../stateDot.js'
 import { TURN_WORD, turnOf } from '../turn.js'
 import { slug } from '../threadOutline.js'
@@ -31,10 +32,10 @@ export interface ThreadRowOptions {
   hue?: string
 }
 
-/** Markdown as one line of plain text. */
-const plain = (markdown: string): string => {
+/** Markdown as one line of plain text, a formula as its source. */
+export const plain = (markdown: string): string => {
   const box = document.createElement('div')
-  box.innerHTML = renderMarkdown(markdown)
+  box.innerHTML = mathAsSource(() => renderMarkdown(markdown))
   return box.textContent?.replace(/\s+/g, ' ').trim() ?? ''
 }
 

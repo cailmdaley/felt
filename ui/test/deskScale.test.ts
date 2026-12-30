@@ -23,7 +23,7 @@ const px = (value: string): number => {
 describe('the Desk reads at the board label size', () => {
   it('sets a family as dense mono lines: the slug at the meta size, on a row of 22px, cut by an ellipsis', () => {
     expect(rule(desk, '.kbn-family').font).toMatch(/var\(--type-meta\).*var\(--font-mono\)/)
-    const name = rule(desk, '.kbn-family-name')
+    const name = rule(desk, ':is(.kbn-family-line, .kbn-family-head) > .thread-row-slug')
     expect([name['white-space'], name['text-overflow']]).toEqual(['nowrap', 'ellipsis'])
     expect(rule(desk, '.kbn-family-head')['min-height']).toBe('var(--kbn-desk-row)')
     expect(/--kbn-desk-row:\s*22px/.test(desk)).toBe(true)
@@ -46,8 +46,8 @@ describe('pigment on the Desk is state', () => {
 
 describe('quiet families recede behind the live ones', () => {
   it('sets a quiet family\'s name in regular weight and softer ink', () => {
-    const quiet = rule(desk, ".kbn-family[data-attention='quiet'] .kbn-family-name")
-    expect(Number(quiet['font-weight'])).toBeLessThan(Number(rule(desk, '.kbn-family-name')['font-weight']))
+    const quiet = rule(desk, ".kbn-family[data-attention='quiet'] .thread-row-slug")
+    expect(Number(quiet['font-weight'])).toBeLessThan(Number(rule(desk, '.kbn-family-head > .thread-row-slug')['font-weight']))
     expect(quiet.color).toBe('var(--kbn-ink-soft)')
   })
 })

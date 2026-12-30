@@ -42,8 +42,8 @@ const constitutionBindings: KeyBinding[] = [
 /** The acts the Desk's selected card or line answers to: the verdicts, Rest and conversation its view's head carries. */
 export const DESK_ACTS: readonly KeyIntent[] = ['conversation', 'temper', 'discard', 'toReview', 'rest']
 
-/** Desk regions follow reading order: its six sections, the three columns
- * left to right then the shelf's three, each its family cards and their lines
+/** Desk regions follow reading order: its six sections, the live ones
+ * top to bottom then the shelf's three, each its family cards and their lines
  * in drawn order. Up and down walk every row in that order; left and right
  * step a region at a time, to the row last selected there, else its first.
  * Empty regions are skipped; movement stops at the ends, never wraps. */

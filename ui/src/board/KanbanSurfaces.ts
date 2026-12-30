@@ -7,9 +7,7 @@ import { activeFolioIndex, folioScrollTarget } from './deskMobile.js'
 import type { KanbanCard, KanbanOriginStaleness } from './KanbanTypes.js'
 import { isMobileViewport } from './mobile.js'
 import { stateDot } from './stateDot.js'
-import { threadRow } from './elements/threadRow.js'
-import { rowLabel } from './threadOutline.js'
-import type { ThreadIndex } from './threads.js'
+import { plain, threadRow } from './elements/threadRow.js'
 import './desk.css'
 
 const EMPTY: Readonly<Record<DeskSection, string>> = {
@@ -34,6 +32,8 @@ export interface DeskRendererOptions {
   clear: (card: KanbanCard) => void
   /** A row's acts, which stand in for its age while the pointer is over it or a key has it; none drawn when absent. */
   acts?: (card: KanbanCard) => HTMLElement | null
+  /** What a constitution last said, and when, where the host holds the board's records ({@link lastSaid}). */
+  said?: (card: KanbanCard) => { text: string; at: number } | undefined
   /** Stash a new draft: the Desk head's `+`. */
   onStashClick?: () => void
   /** Capture an idea: the Desk head's `✶`. */
@@ -41,13 +41,16 @@ export interface DeskRendererOptions {
 }
 
 /**
- * The Desk: three columns, Waiting on you, Working and Awaiting review, and
- * under them a shelf of three, Drafts, Resting and Roles & standing; each a
- * list of family cards, every family once, in its section (`deskOrder`). The
+ * The Desk in two parts: what is live (Waiting on you, Working and Awaiting
+ * review) and the shelf (Drafts, Resting and Roles & standing); each section a
+ * list of family cards as tall as what it holds, every family once, in its
+ * section (`deskOrder`). Side by side each part scrolls whole; one above the
+ * other the page does. An empty section is its head and one line. The
  * two ways to make something new stand in column heads: `+` in Waiting on
  * you's, `✶` in Working's. On a phone the columns are leaves of a pager under
- * a folio of three tabs, which carries both, and the shelf stands below it. Nothing on it is dragged, and it has no context menu: a
- * card or a line opens a constitution's view, and a waiting post's ✓ clears it.
+ * a folio of three tabs, which carries both, and the shelf stands below it. A
+ * card or a line opens a constitution's view, and a waiting post's ✓ clears it;
+ * a host that lets a row be dragged attaches that itself (`DeskDrag`).
  */
 export class KanbanSurfaceRenderer {
   /** Which leaf of the phone's pager is showing, held across redraws. */
@@ -58,18 +61,19 @@ export class KanbanSurfaceRenderer {
     this.o = options
   }
 
-  renderDesk(order: DeskOrder, index: ThreadIndex, staleness?: Record<string, KanbanOriginStaleness>): HTMLElement {
+  renderDesk(order: DeskOrder, staleness?: Record<string, KanbanOriginStaleness>): HTMLElement {
     const desk = document.createElement('div')
     desk.className = 'kbn-desk-sections'
     const health = this.unreadableHealth(staleness)
     if (health) desk.append(health)
     const section = document.createElement('section')
     section.className = 'kbn-section kbn-section-now'
+    section.dataset.scroll = 'live'
     section.setAttribute('role', 'region')
     section.setAttribute('aria-label', 'The desk')
     const board = document.createElement('div')
     board.className = 'kbn-now-board'
-    for (const column of DESK_COLUMNS) board.append(this.column(column, order.sections[column], index))
+    for (const column of DESK_COLUMNS) board.append(this.column(column, order.sections[column]))
     const head = document.createElement('div')
     head.className = 'kbn-desk-head'
     const folio = this.folio(board, DESK_COLUMNS.map(column => order.sections[column].length))
@@ -77,7 +81,8 @@ export class KanbanSurfaceRenderer {
     section.append(head, board)
     const shelf = document.createElement('div')
     shelf.className = 'kbn-desk-shelf'
-    for (const each of DESK_SECTIONS) if (!DESK_COLUMNS.includes(each)) shelf.append(this.column(each, order.sections[each], index))
+    shelf.dataset.scroll = 'shelf'
+    for (const each of DESK_SECTIONS) if (!DESK_COLUMNS.includes(each)) shelf.append(this.column(each, order.sections[each]))
     desk.append(section, shelf)
     this.pager(board, folio)
     return desk
@@ -137,7 +142,7 @@ export class KanbanSurfaceRenderer {
       : make('✶', 'idea', 'New idea — speak it into a card', this.o.onNewIdeaClick))
   }
 
-  private column(column: DeskSection, families: DeskFamily[], index: ThreadIndex): HTMLElement {
+  private column(column: DeskSection, families: DeskFamily[]): HTMLElement {
     const title = DESK_SECTION_TITLE[column]
     const col = document.createElement('section')
     col.className = `kbn-col kbn-col-${column}`
@@ -158,29 +163,32 @@ export class KanbanSurfaceRenderer {
     head.append(label, ...this.actions(column === 'waiting' ? ['draft'] : column === 'working' ? ['idea'] : []))
     const list = document.createElement('div')
     list.className = 'kbn-col-list'
+    list.dataset.scroll = column
     list.setAttribute('role', 'list')
     if (!families.length) {
+      col.dataset.empty = ''
       const empty = document.createElement('div')
       empty.className = 'kbn-empty'
       empty.setAttribute('role', 'listitem')
       empty.textContent = EMPTY[column]
       list.append(empty)
     }
-    for (const family of families) list.append(this.family(family, index))
+    for (const family of families) list.append(this.family(family))
     col.append(head, list)
     return col
   }
 
   /**
-   * One family, headed by its top-level: while the top-level waits, its own
-   * thread row (what it wants, how long ago, a post's ✓, its undo window);
-   * otherwise its dot and slug, and a quiet one's faint word. Under the head,
-   * every other member that moves, one thread row each: those that wait on the
-   * human, then those with a live worker. A line opens that member's view;
-   * anywhere else on the card opens the top-level's.
+   * One family, headed by its top-level's own thread row: what it wants or is
+   * doing, and how long ago (a post's ✓ and its undo window while it waits).
+   * On the shelf a head's last place holds when it comes back or runs next
+   * instead of its age, where it does. Under the head, every other member that
+   * moves, one thread row each: those that wait on the human, then those with
+   * a live worker. A line opens that member's view; anywhere else on the card
+   * opens the top-level's.
    */
-  private family(family: DeskFamily, index: ThreadIndex): HTMLElement {
-    const { root } = family, waits = this.o.waits()
+  private family(family: DeskFamily): HTMLElement {
+    const { root } = family
     const card = document.createElement('div')
     card.className = 'kbn-family'
     card.dataset.attention = family.attention
@@ -201,36 +209,7 @@ export class KanbanSurfaceRenderer {
       const member = line && members.find(each => fiber(each.card) === line.dataset.cardUid)
       this.o.openDetail(member ? member.card : root, event)
     })
-    if (own) {
-      const head = this.row(own)
-      head.classList.add('kbn-family-top')
-      card.append(head)
-    } else {
-      const head = document.createElement('div')
-      head.className = 'kbn-family-head'
-      const name = document.createElement('span')
-      name.className = 'kbn-family-name'
-      name.textContent = rowLabel(index, root)
-      const meta = document.createElement('span')
-      meta.className = 'kbn-family-meta'
-      const word = family.attention === 'quiet' ? quietWord(root) : ''
-      meta.textContent = word === SAID[family.section] ? '' : family.section === 'resting' ? word.replace(/^resting /, '') : word
-      if (word) meta.title = quietReason(root)
-      if (root.unreadable) {
-        const badge = document.createElement('span')
-        badge.className = 'kbn-unreadable-badge'
-        badge.textContent = 'unreadable'
-        badge.title = root.unreadable
-        head.append(stateDot(root, waits, this.o.openDetail), name, badge, meta)
-      } else {
-        head.append(stateDot(root, waits, this.o.openDetail), name, meta)
-      }
-      const acts = this.o.acts?.(root)
-      if (acts) head.append(acts)
-      // A verdict given from the keys waits out its undo window on the line it names.
-      markVerdictHost(head, root)
-      card.append(head)
-    }
+    card.append(this.head(own ?? { card: root }, family))
     if (members.length) {
       const lines = document.createElement('div')
       lines.className = 'kbn-family-lines'
@@ -238,6 +217,35 @@ export class KanbanSurfaceRenderer {
       card.append(lines)
     }
     return card
+  }
+
+  /** The top-level's own row, at the head of its family's card. */
+  private head(member: FamilyMember, { attention, section }: DeskFamily): HTMLElement {
+    const { card } = member, head = this.row(member)
+    head.classList.add('kbn-family-head')
+    // A head that asks nothing is reached by its dot, a button.
+    if (!member.want) head.querySelector('.constitution-state-dot')!.replaceWith(stateDot(card, this.o.waits(), this.o.openDetail))
+    const age = head.querySelector('.thread-row-age')!, text = head.querySelector('.thread-row-doing')!
+    if (card.unreadable) {
+      const badge = document.createElement('span')
+      badge.className = 'kbn-unreadable-badge'
+      badge.textContent = 'unreadable'
+      badge.title = card.unreadable
+      age.before(badge)
+    }
+    if (attention !== 'quiet') return head
+    const word = quietWord(card)
+    // With nothing said, the row would repeat its faint word, or the section's name.
+    if (!card.outcome?.trim() && !this.o.said?.(card)?.text.trim()) text.textContent = ''
+    const when = word === SAID[section] ? '' : section === 'resting' ? word.replace(/^resting /, '') : word
+    if (when) {
+      const meta = document.createElement('span')
+      meta.className = 'kbn-family-meta'
+      meta.textContent = when
+      meta.title = quietReason(card)
+      age.replaceWith(meta)
+    }
+    return head
   }
 
   /** A member that moves, as a line of its family's card that opens it. */
@@ -255,12 +263,14 @@ export class KanbanSurfaceRenderer {
    * acts; one that waits carries a post's ✓ too, at the row's end.
    */
   private row({ card, want }: FamilyMember): HTMLElement {
-    const line = threadRow(card, { waits: this.o.waits(), now: Date.now() })
+    const line = threadRow(card, { waits: this.o.waits(), now: Date.now(), said: this.o.said?.(card) })
     markVerdictHost(line, card)
     const acts = this.o.acts?.(card)
     if (acts) line.append(acts)
     if (!want) return line
     line.dataset.kind = want.kind
+    // A close with no note says what came of it: that it is for review is the section it stands in.
+    if (want.kind === 'review' && want.text === 'for review' && card.outcome?.trim()) line.querySelector('.thread-row-doing')!.textContent = plain(card.outcome)
     if (clearable(want)) {
       const clear = document.createElement('button')
       clear.type = 'button'

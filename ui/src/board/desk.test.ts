@@ -17,9 +17,9 @@ const node = (id: string, over: Partial<KanbanCard> = {}): KanbanCard =>
 const cards = [node('hub', { ask: { text: 'Ship it?', at: '2026-11-15T10:00:00Z' } }), node('hub/a'), node('hub/a/b'), node('hub/a/b/c')]
 function draw(waits: Map<string, Wait>, clear = vi.fn(), openDetail = vi.fn()) {
   const index = new ThreadIndex(cards)
-  const desk = new KanbanSurfaceRenderer({ waits: () => waits, openDetail, clear }).renderDesk(deskOrder(index, waits), index)
+  const desk = new KanbanSurfaceRenderer({ waits: () => waits, openDetail, clear }).renderDesk(deskOrder(index, waits))
   document.body.append(desk)
-  const lines = [...desk.querySelectorAll<HTMLElement>('.kbn-family-top, .kbn-family-line')]
+  const lines = [...desk.querySelectorAll<HTMLElement>('.kbn-family-head, .kbn-family-line')]
   return { desk, lines, clear, openDetail, said: lines.map(line => [line.querySelector('.thread-row-slug')?.textContent ?? null, line.querySelector('.thread-row-doing')!.textContent!.trim(), !!line.querySelector('.kbn-ch-clear')]) }
 }
 
@@ -39,36 +39,38 @@ it('offers no ✓ on a line whose kind the board has not read yet', () => {
   expect(said[1]).toStrictEqual(['c', 'waiting', false])
 })
 
-it('draws the three columns, then the shelf of three, each named, a shelf card without the word its section already says', () => {
+it('draws the live sections, then the shelf, each named, a shelf card without the word its section already says', () => {
   const quiet = [node('plan', { status: 'open' }), node('later', { status: 'open', effectiveHorizon: 'stashed' }), node('referee', { status: 'open', shuttleSeat: true, shuttleRole: 'referee' }), node('watch', { status: 'open', shuttleKind: 'standing', effectiveHorizon: 'stashed' }), node('chair', { status: 'open', shuttleKind: 'standing', shuttleSeat: true, shuttleRole: 'chair', effectiveHorizon: 'stashed' })]
   const index = new ThreadIndex(quiet)
-  const desk = new KanbanSurfaceRenderer({ waits: () => new Map(), openDetail: vi.fn(), clear: vi.fn() }).renderDesk(deskOrder(index, new Map()), index)
+  const desk = new KanbanSurfaceRenderer({ waits: () => new Map(), openDetail: vi.fn(), clear: vi.fn() }).renderDesk(deskOrder(index, new Map()))
   const titles = (scope: string) => [...desk.querySelectorAll(`${scope} > .kbn-col`)].map(col => col.querySelector('.kbn-col-title')!.textContent)
   expect(titles('.kbn-now-board')).toStrictEqual(['Waiting on you', 'Working', 'Awaiting review'])
   expect(titles('.kbn-desk-shelf')).toStrictEqual(['Drafts', 'Resting', 'Roles & standing'])
-  const meta = (id: string) => desk.querySelector(`.kbn-family[data-card-uid="${id}"] .kbn-family-meta`)!.textContent
+  const meta = (id: string) => desk.querySelector(`.kbn-family[data-card-uid="${id}"] .kbn-family-meta`)?.textContent ?? ''
   // A standing seat at rest says its schedule is paused.
   expect([meta('plan'), meta('later'), meta('referee'), meta('watch'), meta('chair')]).toStrictEqual(['', '', '', 'paused', 'paused'])
+  // With nothing to say of itself a quiet row is its name and its age, and an empty section is marked so.
+  expect(desk.querySelector('.kbn-family[data-card-uid="plan"] .thread-row-doing')!.textContent).toBe('')
+  expect([...desk.querySelectorAll<HTMLElement>('.kbn-col[data-empty]')].map(col => col.dataset.column)).toStrictEqual(['waiting', 'working', 'review'])
 })
 
 it('heads a family with its top-level\'s own waiting line, names what works under it, and never repeats it below', () => {
   const lone = [node('move', { ask: { text: 'Which van?', at: '2026-11-15T10:00:00Z' } }), node('trip', { ask: { text: 'Which train?', at: '2026-11-15T09:00:00Z' } }), node('trip/bags', { workerState: 'running', runtimePhase: 'working' })]
   const index = new ThreadIndex(lone)
-  const desk = new KanbanSurfaceRenderer({ waits: () => new Map(), openDetail: vi.fn(), clear: vi.fn() }).renderDesk(deskOrder(index, new Map()), index)
+  const desk = new KanbanSurfaceRenderer({ waits: () => new Map(), openDetail: vi.fn(), clear: vi.fn() }).renderDesk(deskOrder(index, new Map()))
   const move = desk.querySelector<HTMLElement>('.kbn-family[data-card-uid="move"]')!
-  expect([move.querySelector('.kbn-family-head'), move.querySelectorAll('[data-card-uid]').length]).toStrictEqual([null, 0])
+  expect(move.querySelectorAll('[data-card-uid]')).toHaveLength(0)
   expect([...move.querySelectorAll('.thread-row')].map(row => [row.querySelector('.thread-row-slug')!.textContent, row.querySelector('.thread-row-doing')!.textContent])).toStrictEqual([['move', 'Which van?']])
   // With a thread working under it, the same head stands as it is, and a line below names the thread; none repeats the top-level.
   const trip = desk.querySelector<HTMLElement>('.kbn-family[data-card-uid="trip"]')!
-  const head = trip.querySelector<HTMLElement>(':scope > .kbn-family-top')!
+  const head = trip.querySelector<HTMLElement>(':scope > .kbn-family-head')!
   expect([...head.children].map(part => part.classList.contains('thread-row-age') ? 'age' : part.className.split(' ')[0])).toStrictEqual(['constitution-state-dot', 'thread-row-slug', 'thread-row-doing', 'age'])
   expect([...trip.querySelectorAll<HTMLElement>('.kbn-family-line')].map(line => [line.dataset.cardUid, line.dataset.attention, line.dataset.kind, !!line.querySelector('.kbn-ch-clear')])).toStrictEqual([['trip/bags', 'working', undefined, false]])
-  expect(trip.querySelector('.kbn-family-head')).toBeNull()
-  // A top-level that does not wait keeps the plain head, its waiting members below.
+  // A top-level that does not wait heads its card with what it is doing, its waiting members below.
   const base = new ThreadIndex([node('base', { workerState: 'running', runtimePhase: 'working' }), node('base/a')])
   const posted = new Map([['base/a', { id: 'p', at: 1, kind: 'post' as const, text: 'In.' }]])
-  const plain = new KanbanSurfaceRenderer({ waits: () => posted, openDetail: vi.fn(), clear: vi.fn() }).renderDesk(deskOrder(base, posted), base)
-  expect([plain.querySelector('.kbn-family-top'), plain.querySelector('.kbn-family-head .kbn-family-name')!.textContent, [...plain.querySelectorAll('.kbn-family-line .thread-row-slug')].map(each => each.textContent)]).toStrictEqual([null, 'base', ['a']])
+  const plain = new KanbanSurfaceRenderer({ waits: () => posted, openDetail: vi.fn(), clear: vi.fn() }).renderDesk(deskOrder(base, posted))
+  expect([plain.querySelector('.kbn-family-head .thread-row-slug')!.textContent, plain.querySelector('.kbn-family-head .thread-row-doing')!.textContent, [...plain.querySelectorAll('.kbn-family-line .thread-row-slug')].map(each => each.textContent)]).toStrictEqual(['base', 'working', ['a']])
 })
 
 it('keeps a lone waiting post\'s ✓ on its one row: the ✓ clears and opens nothing, the row opens the constitution', () => {
@@ -76,8 +78,8 @@ it('keeps a lone waiting post\'s ✓ on its one row: the ✓ clears and opens no
   const index = new ThreadIndex([memo])
   const waits = new Map([['memo', { id: 'm', at: Date.parse('2026-11-16T10:00:00Z'), kind: 'post' as const, text: 'The memo is sent.' }]])
   const clear = vi.fn(), openDetail = vi.fn()
-  const desk = new KanbanSurfaceRenderer({ waits: () => waits, openDetail, clear }).renderDesk(deskOrder(index, waits), index)
-  const row = desk.querySelector<HTMLElement>('.kbn-family[data-card-uid="memo"] > .kbn-family-top')!
+  const desk = new KanbanSurfaceRenderer({ waits: () => waits, openDetail, clear }).renderDesk(deskOrder(index, waits))
+  const row = desk.querySelector<HTMLElement>('.kbn-family[data-card-uid="memo"] > .kbn-family-head')!
   row.querySelector<HTMLButtonElement>('.kbn-ch-clear')!.click()
   expect([clear.mock.calls, openDetail.mock.calls.length]).toStrictEqual([[[memo]], 0])
   row.querySelector<HTMLElement>('.thread-row-doing')!.click()
@@ -134,7 +136,7 @@ it('renders a persistent per-host unreadable health line and marks broken cards'
     waits: () => new Map(),
     openDetail: vi.fn(),
     clear: vi.fn(),
-  }).renderDesk(deskOrder(index, new Map()), index, res.staleness)
+  }).renderDesk(deskOrder(index, new Map()), res.staleness)
 
   const health = desk.querySelector<HTMLElement>('.kbn-desk-health')
   expect(health).not.toBeNull()
@@ -157,9 +159,15 @@ it('renders a persistent per-host unreadable health line and marks broken cards'
     waits: () => new Map(),
     openDetail: vi.fn(),
     clear: vi.fn(),
-  }).renderDesk(deskOrder(index, new Map()), index, cleanStaleness)
+  }).renderDesk(deskOrder(index, new Map()), cleanStaleness)
   expect(cleanDesk.querySelector('.kbn-desk-health')).toBeNull()
 
   expect(dispatchIneligibleReason({ reason: 'not_eligible', detail: 'unreadable' }))
     .toContain('no longer parses')
+})
+
+it('says a formula in a row as its source, and typesets nothing', () => {
+  const index = new ThreadIndex([node('sum', { status: 'open', outcome: 'It scales as **$x^2$**.' })])
+  const desk = new KanbanSurfaceRenderer({ waits: () => new Map(), openDetail: vi.fn(), clear: vi.fn() }).renderDesk(deskOrder(index, new Map()))
+  expect(desk.querySelector('.thread-row-doing')!.textContent).toBe('It scales as $x^2$.')
 })

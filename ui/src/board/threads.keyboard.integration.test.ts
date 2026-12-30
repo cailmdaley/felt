@@ -64,9 +64,9 @@ it.each([false, true])('the state dot opens the top-level once on phone=%s, and 
   const open = vi.spyOn(inside, 'openDocumentChannel').mockImplementation(() => {})
   family().querySelector<HTMLButtonElement>('.kbn-family-head .constitution-state-dot')!.click()
   expect(open).toHaveBeenCalledExactlyOnceWith(head)
-  family().querySelector<HTMLElement>('.thread-row-doing')!.click()
+  family().querySelector<HTMLElement>('.kbn-family-line .thread-row-doing')!.click()
   expect(open).toHaveBeenLastCalledWith(ask)
-  family().querySelector<HTMLElement>('.kbn-family-name')!.click()
+  family().querySelector<HTMLElement>('.kbn-family-head .thread-row-slug')!.click()
   expect(open).toHaveBeenLastCalledWith(head)
 })
 it('j and k walk cards and their waiting lines across the columns; Escape clears the selection', () => {
@@ -94,7 +94,7 @@ it('a poll keeps the selected line', () => {
   expect(document.querySelectorAll('.kbn-key-selected')).toHaveLength(1)
   press('j'); expect(selected()).toBe('after-uid')
 })
-it('the Desk has no context menu and nothing to drag', () => {
+it('the board\'s Desk has no context menu, and no row is the browser\'s to drag', () => {
   const menu = new MouseEvent('contextmenu', { bubbles: true, cancelable: true })
   family().dispatchEvent(menu)
   expect(menu.defaultPrevented).toBe(false)

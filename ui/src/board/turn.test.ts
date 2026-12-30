@@ -108,7 +108,7 @@ function feed(rows: Row[]): KanbanResponse {
 
 function desk(data: KanbanResponse): HTMLElement {
   const index = threadIndexFor(data)
-  return new KanbanSurfaceRenderer({ waits: () => new Map(), openDetail: vi.fn(), clear: vi.fn() }).renderDesk(deskOrder(index, new Map()), index)
+  return new KanbanSurfaceRenderer({ waits: () => new Map(), openDetail: vi.fn(), clear: vi.fn() }).renderDesk(deskOrder(index, new Map()))
 }
 
 afterEach(() => { vi.unstubAllGlobals(); document.body.replaceChildren() })

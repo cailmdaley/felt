@@ -459,7 +459,7 @@ describe('Desk keyboard selection', () => {
     // Without a uid, one path on two hosts is two fibers.
     const updated = response({ now: { drafts: [card({ id: 'same', originId: 'a' }), card({ id: 'same', originId: 'b' })], inFlight: [], awaitingReview: [] } })
     draw(updated)
-    document.querySelector<HTMLElement>('.kbn-family[data-card-origin="b"] .kbn-family-name')!.click()
+    document.querySelector<HTMLElement>('.kbn-family[data-card-origin="b"] .kbn-family-head .thread-row-slug')!.click()
     expect(document.querySelector<HTMLElement>('.kbn-key-selected')?.dataset.cardOrigin).toBe('b')
     await pop(() => document.querySelector<HTMLButtonElement>('.ws-return')!.click())
     updated.now.drafts.reverse()

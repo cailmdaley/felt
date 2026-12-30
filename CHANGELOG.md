@@ -8,6 +8,14 @@ maintainer declares ([Versioning](docs/dev/releasing.md#versioning)).
 
 ## Unreleased
 
+### Added
+
+- Drag a row of the Desk page to another section, or to Temper or Discard, to move it there. Each section says what a drop does, and nothing is written for five seconds, while **Undo** or `z` takes it back.
+
+### Changed
+
+- The Desk is laid out by what it holds: the live sections beside a narrower shelf, each as tall as its contents, an empty one a single line. Every row says what its constitution wants or last said, resting ones and family heads included.
+
 ## [2.3.0] — 2026-12-30
 
 ### Upgrading

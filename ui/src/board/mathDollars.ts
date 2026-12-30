@@ -73,7 +73,15 @@ export function typesetSanitized(html: string): string {
 const escapeHtml = (text: string): string =>
   text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 
+let source = false
+/** Runs `draw` with every formula left as its source: for one line of plain text, which nothing typesets. */
+export function mathAsSource<T>(draw: () => T): T {
+  source = true
+  try { return draw() } finally { source = false }
+}
+
 function render(token: MathToken, trailing = ''): string {
+  if (source) return escapeHtml(token.raw) + trailing
   if (!katex) void loadMath().catch(() => { /* The source stays readable; the next render retries. */ })
   return `<span class="math-pending" data-tex="${escapeHtml(token.text)}" data-display="${token.displayMode}">${escapeHtml(token.raw)}</span>${trailing}`
 }

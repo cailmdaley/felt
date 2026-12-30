@@ -21,7 +21,7 @@ const acts = page => page.locator('.ws-reader:not(:has(.ws-page.ws-selected .ov-
   .or(page.locator('.ws-page.ws-selected .ov-head .ov-tools > .ws-fiber-acts'))
 async function openRoot(page) {
   // Click the row's own name: its crumb leads to the root.
-  const name = page.locator(`.kbn-desk .kbn-family[title*="${title}"] > :first-child`).first().locator(':is(.kbn-family-name, .thread-row-slug)')
+  const name = page.locator(`.kbn-desk .kbn-family[title*="${title}"] > :first-child`).first().locator('.thread-row-slug')
   const box = await name.boundingBox()
   await name.click({ position: { x: box.width - 6, y: box.height / 2 } })
   await band(page).locator('.ws-dock').waitFor()

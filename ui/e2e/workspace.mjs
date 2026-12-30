@@ -2445,7 +2445,7 @@ for (const [device, viewport] of [['desktop', { width: 1440, height: 900 }], ['p
   await still(p, 'a Desk poll repaint', () => repaint(p))
   // The pill's word takes its room from the end of its own row's title; the
   // title's start and every other row stay put.
-  await still(p, 'a Desk worker-state change', () => flipWorker(p), { allow: ['.kbn-family-meta', '.kbn-family-name'], settle: 100 })
+  await still(p, 'a Desk worker-state change', () => flipWorker(p), { allow: ['.kbn-family-meta', '.kbn-family-head .thread-row-doing', '.kbn-family-head .thread-row-age'], settle: 100 })
   if (phone) return
   await barTab(p, 'channels').click()
   await p.locator('.kbn-channels .kbn-ch-layout').waitFor()

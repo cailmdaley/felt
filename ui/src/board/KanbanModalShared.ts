@@ -132,21 +132,15 @@ export function dispatchIneligibleReason(body: DispatchIneligibleBody): string {
   }
 }
 
-/** Snapshot each Desk column list's vertical scroll offset under `root`. */
+/** Snapshot the vertical scroll offset of every part of the Desk that scrolls under `root`, by its `data-scroll` name. */
 export function captureColumnScroll(root: HTMLElement): Record<string, number> {
-  const columns: Record<string, number> = {}
-  for (const col of root.querySelectorAll<HTMLElement>('.kbn-col[data-column]')) {
-    const list = col.querySelector<HTMLElement>('.kbn-col-list')
-    if (list) columns[col.dataset.column!] = list.scrollTop
-  }
-  return columns
+  return Object.fromEntries([...root.querySelectorAll<HTMLElement>('[data-scroll]')].map(el => [el.dataset.scroll!, el.scrollTop]))
 }
 
-/** Restore each Desk column list's vertical scroll offset under `root`. */
+/** Restore what {@link captureColumnScroll} took. */
 export function restoreColumnScroll(root: HTMLElement, columns: Record<string, number>): void {
-  for (const col of root.querySelectorAll<HTMLElement>('.kbn-col[data-column]')) {
-    const list = col.querySelector<HTMLElement>('.kbn-col-list')
-    const top = columns[col.dataset.column!]
-    if (list && top !== undefined) list.scrollTop = top
+  for (const el of root.querySelectorAll<HTMLElement>('[data-scroll]')) {
+    const top = columns[el.dataset.scroll!]
+    if (top !== undefined) el.scrollTop = top
   }
 }

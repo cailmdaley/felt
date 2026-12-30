@@ -12,7 +12,7 @@ A constitution deep-links at `#/board/<uid>@<owner>/<document>`; Back returns to
 
 ## Desk — six sections
 
-Three primary columns (**Waiting on you**, **Working**, **Awaiting review**) above a shelf of three (**Drafts**, **Resting**, **Roles & standing**). Each holds family cards (a top-level constitution with its threads at any depth), placed in the first matching section:
+What is live (**Waiting on you**, **Working**, **Awaiting review**, top to bottom) stands beside a narrower shelf (**Drafts**, **Resting**, **Roles & standing**); in a window under 900px the shelf follows below. A section is as tall as what it holds, and an empty one is a single line. Each holds family cards (a top-level constitution with its threads at any depth), placed in the first matching section:
 
 | Section | Holds a family when |
 | --- | --- |
@@ -38,7 +38,21 @@ Tempered or discarded top-level families stay off the Desk unless a member still
 
 ### A family card
 
-Each card names its top-level slug and lists every waiting member followed by every live member as a thread row (state dot, slug, what it wants or last said, and age). A waiting post carries a ✓ to clear it (with 6s undo). Clicking a member row opens that member's view; clicking elsewhere opens the top-level's. Waiting on you's header has `+` (Stash draft) and Working's has `✶` (Capture by voice). On a phone, the three columns paginate under tabs above the shelf.
+Each card is its top-level's thread row (state dot, slug, what it wants or last said, and age), then one for every waiting member and every live member. On the shelf, a row's age gives way to when it returns or next runs. A waiting post carries a ✓ to clear it (with 6s undo). Clicking a member row opens that member's view; clicking elsewhere opens the top-level's. Waiting on you's header has `+` (Stash draft) and Working's has `✶` (Capture by voice). On a phone, the three columns paginate under tabs above the shelf.
+
+### Moving work by hand
+
+On the Desk page (`/desk`, the Desk tab in Rex), drag a card or a member's row with the mouse. The sections that take it say what a drop there does, and **Temper** and **Discard** appear at the foot of the window.
+
+| Drop on | What happens |
+| --- | --- |
+| **Working** | A new worker starts. A paused schedule runs now and resumes. |
+| **Awaiting review** | It closes for review. |
+| **Drafts** | It becomes a draft; the day a rest was to end is cleared. |
+| **Resting** | It rests, keeping a return day still ahead. |
+| **Roles & standing** | A seat rests, or a schedule pauses. |
+
+All but the first stop a live worker. Nothing is written for five seconds: **Undo** or `z` takes the drop back, and closing the page in that time leaves the card where it was. A dragged top-level moves alone, so its family stays in the section its other members hold it in. `Esc` puts back a card in the air. **Waiting on you** takes no drop, since only a worker's word puts a card there. On a touch screen, hold a row for the same acts as a menu.
 
 <a id="attach"></a>
 ### Open a worker

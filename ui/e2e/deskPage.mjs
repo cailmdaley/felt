@@ -27,6 +27,9 @@ try {
     const head = p.locator('.kbn-family[data-card-uid="cmbx"] > .kbn-family-head')
     const strip = head.locator('.kbn-row-acts')
     if (touch) {
+      const leaves = await p.locator('.kbn-now-board > .kbn-col').evaluateAll(els => els.map(el => { const { left, top, width } = el.getBoundingClientRect(); return [Math.round(left / width), Math.round(top)] }))
+      assert.deepEqual(leaves.map(([page]) => page), [0, 1, 2], 'the live sections are leaves side by side')
+      assert.equal(new Set(leaves.map(([, top]) => top)).size, 1)
       assert.equal(await p.locator('.kbn-row-acts:visible').count(), 0, 'where nothing hovers, the ages stay')
       // Real touches: iOS sends no contextmenu for a held finger, so the page sends its own.
       const cdp = await context.newCDPSession(p)
@@ -53,13 +56,45 @@ try {
       assert.match(labels[0], /^Discard/, 'Discard stands farthest from the edge')
       assert.match(labels.at(-1), /^Close for review/, 'the verb its state wants stands nearest the edge')
       assert.ok(labels.some(label => /conversation/.test(label)), 'its Console is among them')
-      // Its worker would stop, so the page asks first.
+      // Its worker would stop, so the page asks first, and a stray Enter leaves it running.
       await strip.locator('button').last().click()
       await p.getByRole('dialog').waitFor()
-      await p.keyboard.press('Enter')
+      await p.locator('.kbn-confirm-yes').click()
       await p.waitForFunction(() => window.__harness.requests.some(r => /transition/.test(r.url)))
       assert.equal(await split(), 0, 'an act acts where it stands')
       assert.equal(shown(), null)
+    }
+    if (!touch) {
+      // A row dragged to another section moves there, is taken back with z, and is written only once the undo has passed.
+      const row = p.locator('.kbn-col-drafts .kbn-family').first()
+      const dragged = await row.getAttribute('data-card-uid')
+      const at = () => p.locator(`.kbn-family[data-card-uid="${dragged}"]`).evaluate(el => el.closest('.kbn-col').dataset.column)
+      const lift = async to => {
+        await row.scrollIntoViewIfNeeded()
+        const from = await row.boundingBox()
+        await p.mouse.move(from.x + 60, from.y + 10)
+        await p.mouse.down()
+        await p.mouse.move(from.x + 80, from.y + 24, { steps: 3 })
+        const box = await p.locator(`[data-drop="${to}"]`).boundingBox()
+        await p.mouse.move(box.x + 60, Math.max(4, Math.min(viewport.height - 4, box.y + 20)), { steps: 5 })
+        await p.locator(`[data-drop="${to}"].kbn-drop-over`).waitFor()
+      }
+      const sofar = await writes()
+      await lift('resting')
+      await shot('drag')
+      await p.mouse.up()
+      assert.equal(await at(), 'resting', 'a dropped row stands where it was dropped')
+      assert.equal(await split(), 0, 'and a drag is no click')
+      await p.keyboard.press('z')
+      assert.equal(await at(), 'drafts', 'z takes it back')
+      await lift('resting')
+      await p.keyboard.press('Escape')
+      await p.mouse.up()
+      assert.equal(await at(), 'drafts', 'Escape puts a row in the air back')
+      await lift('tempered')
+      await p.mouse.up()
+      assert.deepEqual(await writes(), sofar, 'nothing is written while it can be taken back')
+      await p.waitForFunction(() => window.__harness.requests.some(r => /transition/.test(r.url) && JSON.parse(r.body).actor === 'desk:drag'))
     }
     const before = await writes()
 

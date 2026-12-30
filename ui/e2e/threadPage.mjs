@@ -45,7 +45,7 @@ try {
     await dialog.waitFor()
     const bounds = await dialog.locator('.kbn-confirm').boundingBox()
     assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= width, 'the question fits the page')
-    await p.keyboard.press('Enter')
+    await dialog.locator('.kbn-confirm-yes').click()
     await dialog.waitFor({ state: 'detached' })
     await p.waitForFunction(() => window.__harness.requests.some(r => /transition/.test(r.url)))
     assert.deepEqual(await written(), ['awaitingReview'], 'only the confirmed act is written')

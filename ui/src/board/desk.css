@@ -1,10 +1,8 @@
-/* The Desk: three columns of family cards over a shelf of three. A card is
-   its top-level's line (state dot, slug, a quiet one's faint word), then one
-   line for every member that moves: each that waits on the human, then each
-   with a live worker. The columns' slugs are set dense in mono like the constitution
-   view's rows, and what a member wants reads in serif at note size; the
-   shelf's slugs read in serif at note size too. Opening a card or a line
-   enters the reader. */
+/* The Desk: what is live (Waiting on you, Working, Awaiting review) beside
+   the shelf (Drafts, Resting, Roles & standing). Each section is a sheet as
+   tall as what it holds, so what is empty is the desk itself and never a box.
+   A card is its top-level's thread row, then one for every member that moves.
+   Slugs are set in mono, what each wants or is doing in serif. */
 :root { --kbn-desk-row: 22px; }
 /* Illuminated initial: F2 body with F1 calligraphic flourish layered over it. */
 .kbn-cap {
@@ -51,7 +49,17 @@
   margin-right: 0.04em;
   line-height: var(--leading-initial);
 }
-.kbn-desk-sections { display: contents; }
+/* One part above the other, and the page scrolls; from 900px side by side, each scrolling whole, but on a phone
+   held sideways, which has no height for it. The live part is the
+   wider, since its lines are read. */
+.kbn-desk-sections { display: flex; flex-direction: column; gap: 12px; }
+.kbn-now-board, .kbn-desk-shelf { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+@media (min-width: 900px) and (min-height: 501px), (min-width: 900px) and (pointer: fine) {
+  .kbn-desk-sections { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1.75fr) minmax(0, 1fr); gap: 0 14px; flex: 1 1 auto; min-height: 0; }
+  .kbn-desk-sections:has(> .kbn-desk-health) { grid-template-rows: auto minmax(0, 1fr); row-gap: 12px; }
+  .kbn-desk-health { grid-column: 1 / -1; }
+  .kbn-section-now, .kbn-desk-shelf { min-height: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--kbn-ink-muted) 35%, transparent) transparent; padding-bottom: 4px; }
+}
 .kbn-desk-health {
   display: flex; flex-direction: column; gap: 4px;
   padding: 6px 10px;
@@ -81,33 +89,29 @@
 }
 .kbn-desk-head { display: none; align-items: center; justify-content: flex-end; gap: 8px; min-height: 28px; }
 .kbn-desk-head > .kbn-folio { flex: 1 1 auto; min-width: 0; }
-.kbn-col-list { gap: 6px; padding: 6px; }
+.kbn-col-list { display: flex; flex-direction: column; padding: 5px 8px 7px; }
 .kbn-family {
   display: flex; flex-direction: column; flex: 0 0 auto;
-  padding: 2px 4px 3px 2px; border-radius: 2px; cursor: pointer;
+  padding: 1px 4px 1px 2px; border-radius: 3px; cursor: pointer; user-select: none; -webkit-user-select: none;
   font: var(--type-meta)/var(--leading-tight) var(--font-mono);
 }
-.kbn-family + .kbn-family { padding-top: 5px; border-top: 1px solid var(--kbn-rule); }
+/* A family of several rows stands a little apart from its neighbors; single rows run on as one list. */
+.kbn-family:has(> .kbn-family-lines):not(:last-child), .kbn-family:not(:has(> .kbn-family-lines)):has(+ .kbn-family > .kbn-family-lines) { margin-bottom: 9px; }
 .kbn-family:hover { background: color-mix(in srgb, var(--kbn-paper-bright) 70%, transparent); }
-.kbn-family-head { display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; align-items: center; column-gap: 6px; min-height: var(--kbn-desk-row); }
-.kbn-family-unreadable > .kbn-family-head { grid-template-columns: 14px minmax(0, 1fr) auto auto; }
+.kbn-family-head { min-height: var(--kbn-desk-row); align-items: center; gap: 6px; }
 .kbn-family-head > .constitution-state-dot { width: 14px; height: var(--kbn-desk-row); }
-.kbn-family-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: var(--kbn-ink); }
-.kbn-family[data-attention='quiet'] .kbn-family-name { font-weight: 400; color: var(--kbn-ink-soft); }
-.kbn-family-meta { white-space: nowrap; color: var(--kbn-ink-muted); font-variant-numeric: tabular-nums; }
-.kbn-family[data-attention='quiet'] .kbn-family-meta { font-family: var(--font-serif); font-style: italic; }
+.kbn-family-head > .thread-row-slug { font-weight: 600; color: var(--kbn-ink); }
+.kbn-family[data-attention='quiet'] .thread-row-slug { font-weight: 400; color: var(--kbn-ink-soft); }
+.kbn-family-meta { flex: none; margin-left: auto; padding-left: 8px; white-space: nowrap; color: var(--kbn-ink-muted); font: italic var(--type-note)/var(--leading-ui) var(--font-serif); font-variant-numeric: tabular-nums; }
 /* Every member that moves, one line each: its slug, then what it wants or is doing. */
 .kbn-family-lines { display: flex; flex-direction: column; margin-left: 20px; }
 .kbn-family-line { min-height: var(--kbn-desk-row); align-items: center; padding: 0 2px; border-radius: 2px; cursor: pointer; }
-/* A waiting top-level's own line is its family's head: the row stands where a head would. */
-.kbn-family-top { min-height: var(--kbn-desk-row); align-items: center; gap: 6px; }
-.kbn-family-top > .thread-row-slug { font-weight: 600; color: var(--kbn-ink); }
 .kbn-family-line:hover { background: color-mix(in srgb, var(--kbn-ink) 5%, transparent); }
-:is(.kbn-family-line, .kbn-family-top) > .kbn-ch-clear { flex: none; align-self: center; margin-left: 6px; }
+:is(.kbn-family-line, .kbn-family-head) > .kbn-ch-clear { flex: none; align-self: center; margin-left: 6px; }
 /* A Desk row keeps inside its card: the doing has only the room the slug leaves, and a slug longer than the row is cut
    with an ellipsis; the age stands at the edge. */
-:is(.kbn-family-line, .kbn-family-top) > .thread-row-slug { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-:is(.kbn-family-line, .kbn-family-top) > .thread-row-doing { flex: 1 1 0; }
+:is(.kbn-family-line, .kbn-family-head) > .thread-row-slug { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:is(.kbn-family-line, .kbn-family-head) > .thread-row-doing { flex: 1 1 0; }
 /* A row's acts, where the host gives them, stand in for its age (a quiet head's word) while the pointer is over the
    row or a key has it, the verb its state wants nearest the edge and a post's ✓ standing apart beyond it. On a
    screen nothing hovers, the age stays. */
@@ -122,27 +126,62 @@
 .kbn-row-act-lead { border-color: color-mix(in srgb, var(--kbn-owed-bright) 60%, var(--kbn-rule-strong)); }
 .kbn-row-act:hover, .kbn-row-act:focus-visible { background: color-mix(in srgb, var(--kbn-owed-bright) 18%, transparent); }
 @media (hover: hover) {
-  :is(.kbn-family-head, .kbn-family-top, .kbn-family-line):is(:hover, :focus-visible, :has(:focus-visible)) > .kbn-row-acts,
-  .kbn-family:focus-visible > :is(.kbn-family-head, .kbn-family-top) > .kbn-row-acts { display: inline-flex; }
-  :is(.kbn-family-head, .kbn-family-top, .kbn-family-line):is(:hover, :focus-visible, :has(:focus-visible)) > :is(.thread-row-age, .kbn-family-meta):has(~ .kbn-row-acts),
-  .kbn-family:focus-visible > :is(.kbn-family-head, .kbn-family-top) > :is(.thread-row-age, .kbn-family-meta):has(~ .kbn-row-acts) { display: none; }
+  :is(.kbn-family-head, .kbn-family-line):is(:hover, :focus-visible, :has(:focus-visible)) > .kbn-row-acts,
+  .kbn-family:focus-visible > .kbn-family-head > .kbn-row-acts { display: inline-flex; }
+  :is(.kbn-family-head, .kbn-family-line):is(:hover, :focus-visible, :has(:focus-visible)) > :is(.thread-row-age, .kbn-family-meta):has(~ .kbn-row-acts),
+  .kbn-family:focus-visible > .kbn-family-head > :is(.thread-row-age, .kbn-family-meta):has(~ .kbn-row-acts) { display: none; }
 }
 .kbn-family.kbn-key-selected, .kbn-family-line.kbn-key-selected {
   background: var(--kbn-paper-bright);
   box-shadow: inset 2px 0 0 color-mix(in srgb, var(--kbn-ink) 45%, transparent);
 }
 .kbn-family:focus-visible, .kbn-family-line:focus-visible { outline: 1px solid color-mix(in srgb, var(--kbn-ink) 30%, transparent); outline-offset: -1px; }
-/* The waiting and review columns' initials are gold, the working column's blue, the shelf's ink. */
+/* The waiting and review sections' initials are gold, Working's blue, the shelf's ink. */
 .kbn-col-waiting .kbn-cap, .kbn-col-review .kbn-cap { color: var(--kbn-owed-bright); }
 .kbn-col-working .kbn-cap { color: var(--kbn-agent); }
 .kbn-col-waiting { border-color: color-mix(in srgb, var(--kbn-owed-bright) 55%, transparent); }
 
-/* The shelf: Drafts, Resting and Roles & standing side by side, in the recess. */
-.kbn-desk-shelf { flex: 0 0 auto; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; align-items: start; }
-.kbn-desk-shelf > .kbn-col { background: var(--kbn-recess); max-height: 40vh; }
-.kbn-desk-shelf .kbn-family-name { font: var(--type-note)/var(--leading-ui) var(--font-serif); }
-.kbn-desk-shelf .kbn-family-meta { font-size: var(--type-note); }
-.kbn-desk-shelf .kbn-empty { padding: 8px; }
+/* The shelf lies in the recess, its sheets a tone below the live ones. */
+.kbn-desk-sections .kbn-desk-shelf > .kbn-col { background: var(--kbn-recess); }
+/* The head stays in sight while its section scrolls by. */
+.kbn-desk-sections .kbn-col { flex: none; overflow: clip; }
+.kbn-desk-sections .kbn-col-head { position: sticky; top: 0; z-index: 1; min-height: 38px; background: inherit; border-radius: 3px 3px 0 0; }
+.kbn-desk-sections .kbn-col-head > .kbn-col-action { margin-left: auto; }
+/* An empty section is one line: its name, and that there is nothing in it. */
+.kbn-desk-sections .kbn-col[data-empty] { flex-direction: row; align-items: center; background: none; border-color: color-mix(in srgb, var(--kbn-owed-bright) 16%, transparent); box-shadow: none; }
+.kbn-col[data-empty] > .kbn-col-head { order: 1; width: auto; flex: 1 1 auto; border-bottom: 0; background: none; }
+.kbn-col[data-empty] > .kbn-col-list { order: 2; flex: none; padding: 0 14px; overflow: visible; }
+.kbn-col[data-empty] .kbn-col-count { display: none; }
+.kbn-desk-sections .kbn-col[data-empty] .kbn-empty { padding: 0; }
+.kbn-col[data-empty] .kbn-empty::before, .kbn-col[data-empty] .kbn-empty::after { content: none; }
+
+/* A drag (deskDrag.ts): the sections that take the card say in their heads what a drop does, and the rest fade. */
+.kbn-drag-cursor, .kbn-drag-cursor * { cursor: grabbing !important; }
+.kbn-dragging .kbn-col { transition: opacity 120ms ease, background-color 120ms ease, border-color 120ms ease; }
+.kbn-dragging .kbn-col:not([data-drop]) { opacity: .45; }
+.kbn-dragging .kbn-col[data-drop] { border: 1px dashed color-mix(in srgb, var(--kbn-owed-bright) 80%, transparent); }
+.kbn-dragging .kbn-col.kbn-drop-over { border-style: solid; border-color: var(--kbn-owed-bright); background: color-mix(in srgb, var(--kbn-owed-bright) 14%, var(--kbn-sheet)); }
+.kbn-dragging .kbn-row-acts { display: none !important; }
+.kbn-dragging .kbn-col[data-drop] .kbn-col-action, .kbn-dragging .kbn-col[data-drop][data-empty] > .kbn-col-list { display: none; }
+.kbn-drop-says { margin-left: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--kbn-ink-muted); font: italic var(--type-note)/var(--leading-ui) var(--font-serif); }
+.kbn-drop-over .kbn-drop-says { color: var(--kbn-ink); }
+.kbn-dragged { opacity: .35; }
+.kbn-drag-ghost {
+  position: fixed; left: 0; top: 0; z-index: 60; box-sizing: border-box; padding: 2px 8px 2px 4px; pointer-events: none;
+  background: var(--kbn-paper-bright); border: 1px solid color-mix(in srgb, var(--kbn-owed-bright) 60%, transparent); border-radius: 3px;
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--kbn-shade) 22%, transparent);
+}
+.kbn-drag-tray { position: fixed; left: 50%; bottom: 18px; z-index: 55; transform: translateX(-50%); display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; max-width: calc(100% - 32px); }
+.kbn-drag-tray:empty { display: none; }
+.kbn-drag-slot {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; min-width: 150px; min-height: 52px; box-sizing: border-box; padding: 6px 16px;
+  background: var(--kbn-sheet); border: 1px dashed color-mix(in srgb, var(--kbn-owed-bright) 80%, transparent); border-radius: 4px;
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--kbn-shade) 16%, transparent);
+  color: var(--kbn-ink); font: var(--type-note)/var(--leading-ui) var(--font-serif);
+}
+.kbn-drag-slot > small { color: var(--kbn-ink-muted); font-size: var(--type-meta); font-style: italic; }
+.kbn-drag-slot:is([data-drop='tempered'], [data-drop='composted']) { color: var(--verdict-ink, var(--kbn-ink)); }
+.kbn-drag-slot.kbn-drop-over { border-style: solid; border-color: var(--kbn-owed-bright); background: color-mix(in srgb, var(--kbn-owed-bright) 20%, var(--kbn-sheet)); }
 
 /* The two ways to make something new, in the columns' heads and the phone's folio row:
    bare glyphs in a tinted disc, the verb in the button's accessible name and tooltip. */
@@ -188,8 +227,6 @@
   .kbn-folio .kbn-folio-name { font-size: var(--type-note); font-variant-caps: normal; font-feature-settings: normal; letter-spacing: 0; overflow: visible; text-overflow: clip; white-space: nowrap; }
   .kbn-folio .kbn-folio-count { font: var(--type-meta)/var(--leading-tight) var(--font-mono); font-variant-caps: normal; letter-spacing: 0; color: var(--kbn-ink-muted); }
   .kbn-family-lines { margin-left: 18px; }
-  .kbn-desk-shelf { grid-template-columns: minmax(0, 1fr); }
-  .kbn-desk-shelf > .kbn-col { max-height: none; }
   @media (orientation: portrait) {
     .kbn-now-board > .kbn-col { height: max(58vh, calc(100dvh - 200px - env(safe-area-inset-bottom, 0px))); }
   }

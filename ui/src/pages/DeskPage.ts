@@ -1,4 +1,9 @@
+import type { Waits } from '../board/attention.js'
+import type { BoardRecord } from '../board/boardFeed.js'
+import { DeskDrag } from '../board/deskDrag.js'
 import { DeskKeyboard } from '../board/DeskKeyboard.js'
+import { DeskMover, MOVE_UNDO_MS } from '../board/deskMover.js'
+import { deskDrops } from '../board/deskMoves.js'
 import { deskOrder } from '../board/deskOrdering.js'
 import '../board/elements/post.css'
 import { KanbanSurfaceRenderer } from '../board/KanbanSurfaces.js'
@@ -9,7 +14,8 @@ import { stepRows } from '../board/search/stepRows.js'
 import { onMobileChange } from '../board/mobile.js'
 import { workerOpener } from '../board/sessionHistory.js'
 import { holdForMenu } from '../board/longPress.js'
-import { cardNamed } from '../board/threads.js'
+import { lastSaid } from '../board/said.js'
+import { cardNamed, ThreadIndex } from '../board/threads.js'
 import { blockingDialogOpen } from '../board/views/ViewRegistry.js'
 import { ConversationConsole } from '../board/workspace/conversationConsole.js'
 import { save, stored } from '../board/workspace/change/changeElements.js'
@@ -76,8 +82,8 @@ const owned = (card: KanbanCard): Fiber => ({ uid: card.uid ?? card.id, host: ca
 const same = (a: Fiber | undefined, b: Fiber): boolean => a?.uid === b.uid && a.host === b.host
 
 /**
- * The Desk, alone at its own address (`/desk`): three columns (Waiting on you,
- * Working, Awaiting review) over a shelf of three (Drafts, Resting, Roles &
+ * The Desk, alone at its own address (`/desk`): what is live (Waiting on you,
+ * Working, Awaiting review) beside a shelf (Drafts, Resting, Roles &
  * standing), with no workspace, tabs, voice or Rex following. In Rex, clicking
  * a card whose worker Rex holds shows that worker's window ({@link pick}).
  * Clicking any other card or member's line, or ⌥-clicking one, opens that
@@ -91,7 +97,8 @@ const same = (a: Fiber | undefined, b: Fiber): boolean => a?.uid === b.uid && a.
  * answers to the lifecycle keys (beside a thread, the thread's page answers
  * them for the same card), a right-click or a held finger on any row opens its lifecycle acts
  * ({@link PageActions}), and under the pointer or a key a row's acts stand in
- * for its age ({@link rowActs}). Tempered and discarded fibers are omitted by
+ * for its age ({@link rowActs}). A row dragged to another section moves there
+ * ({@link DeskDrag}), with a few seconds to take it back. Tempered and discarded fibers are omitted by
  * the feed; outside Rex, a compact search bar backed by `/api/v1/palette`
  * searches all threads (including tempered), opening one beside the Desk, or
  * takes its words to the new-thread form. The Desk's `✶` opens that form, the
@@ -111,6 +118,13 @@ export class DeskPage {
   /** The new-thread form is on its way. */
   private starting = false
   private readonly acts: PageActions
+  private readonly mover: DeskMover
+  private readonly drag: DeskDrag
+  /** What waits on the human as the rows standing were drawn: the board's word, less the cards just moved. */
+  private waits: Waits = new Map()
+  /** The thread graph and the board's records by fiber, as they were drawn. */
+  private index = new ThreadIndex([])
+  private records = new Map<string, BoardRecord[]>()
   private readonly console: ConversationConsole
   private readonly unsubscribe: () => void
   private readonly stopMobileWatch: () => void
@@ -160,15 +174,30 @@ export class DeskPage {
     const say = (text: string): void => this.say(text)
     this.console = new ConversationConsole({ base: opts.base, openWorker: workerOpener(opts.base, say), say })
     this.acts = new PageActions({ base: opts.base, target: () => this.beside ? undefined : this.selectedCard(), say: text => this.say(text), changed: () => this.feed.refresh(), bareKeys: true, closed: () => { this.pin(); if (this.held) this.render() } })
+    this.mover = new DeskMover({
+      base: opts.base,
+      board: feed.board,
+      served: card => cardNamed(this.feed.cards, card.uid ?? card.id, card.originId),
+      changed: () => this.render(),
+      refresh: () => this.feed.refresh(),
+      say: (text, undo) => this.say(text, undo),
+    })
+    this.drag = new DeskDrag(this.deskEl, {
+      card: row => { const card = this.cardOf(row); return card && deskDrops(card).size ? card : undefined },
+      drops: deskDrops,
+      drop: (card, to) => this.mover.move(card, to),
+      ended: () => { if (this.held) this.render() },
+    })
     this.surfaces = new KanbanSurfaceRenderer({
-      waits: () => this.feed.board.waiting,
+      waits: () => this.waits,
+      said: card => lastSaid(card, this.index, this.records.get(card.uid ?? card.id) ?? []),
       openDetail: (card, event) => this.pick(card, event),
       clear: card => {
         void this.feed.board.clear(card.uid ?? card.id).catch((error: unknown) => {
           this.say(error instanceof Error ? error.message : String(error))
         })
       },
-      acts: card => rowActs(card, this.acts, this.console),
+      acts: card => this.mover.moving(card) ? null : rowActs(card, this.acts, this.console),
       onNewIdeaClick: () => { void this.startThread() },
     })
     // A press on `✶` reads the form's code, so the form is on its way before the finger lifts.
@@ -221,17 +250,25 @@ export class DeskPage {
     this.status.hidden = !this.feed.failure
     if (this.feed.failure) this.status.textContent = this.feed.failure
 
-    const from = JSON.stringify([this.feed.cards, [...this.feed.board.waiting]]), now = Date.now()
+    const drawn = this.mover.draw(this.feed.cards, this.feed.board.waiting), records = this.feed.board.boardRecords()
+    const from = JSON.stringify([this.feed.cards, [...this.feed.board.waiting], drawn.from, records.length]), now = Date.now()
     if (!always && this.drawn?.from === from && now - this.drawn.at < AGES_MS) { this.held = false; return }
 
-    // A menu or dialog over the Desk holds its rows: one is its anchor, and where focus returns.
-    this.held = !!this.deskEl.firstChild && blockingDialogOpen()
+    // A menu or dialog over the Desk holds its rows: one is its anchor, and where focus returns. So does a row in the air.
+    this.held = !!this.deskEl.firstChild && (blockingDialogOpen() || this.drag.active)
     if (this.held) return
 
     const scroll = this.captureScroll()
     const focused = this.keyboard.focusedRow()
-    const order = deskOrder(this.feed.index, this.feed.board.waiting)
-    this.deskEl.replaceChildren(this.surfaces.renderDesk(order, this.feed.index))
+    this.waits = drawn.waits
+    this.index = drawn.from ? new ThreadIndex(drawn.cards) : this.feed.index
+    this.records = new Map()
+    for (const record of records) {
+      const own = this.records.get(record.fiber!)
+      if (own) own.push(record)
+      else this.records.set(record.fiber!, [record])
+    }
+    this.deskEl.replaceChildren(this.surfaces.renderDesk(deskOrder(this.index, this.waits)))
     this.drawn = { from, at: now }
     const arrived = this.narrow()
     this.restoreScroll(scroll)
@@ -249,6 +286,8 @@ export class DeskPage {
     this.stopHold()
     this.unsubscribe()
     this.keyboard.dispose()
+    this.drag.dispose()
+    this.mover.dispose()
     this.acts.dispose()
     this.beside?.page.dispose()
     for (const { page } of this.kept) page.dispose()
@@ -388,6 +427,7 @@ export class DeskPage {
     if (this.searchEl && (this.searchEl.contains(document.activeElement) || (event.target instanceof Node && this.searchEl.contains(event.target)))) {
       return
     }
+    if (event.key === 'z' && !event.metaKey && !event.ctrlKey && !event.altKey && !this.threadPane.contains(event.target as Node) && this.mover.undo()) { event.preventDefault(); return }
     const intent = keyIntent(event, 'desk')
     if (!intent) return
     if (intent === 'conversation') {
@@ -416,7 +456,9 @@ export class DeskPage {
   }
 
   private cardOf(row: HTMLElement | null): KanbanCard | undefined {
-    return row ? cardNamed(this.feed.cards, row.dataset.cardUid!, row.dataset.cardOrigin!) : undefined
+    const card = row ? cardNamed(this.feed.cards, row.dataset.cardUid!, row.dataset.cardOrigin!) : undefined
+    // A card on its way elsewhere takes no other act until it has landed.
+    return card && !this.mover.moving(card) ? card : undefined
   }
 
   private readonly onContextMenu = (event: MouseEvent): void => {
@@ -672,12 +714,19 @@ export class DeskPage {
     })
   }
 
-  private say(text: string): void {
+  private say(text: string, undo?: () => void): void {
     if (this.disposed) return
     clearTimeout(this.saidTimer)
     this.said.textContent = text
+    if (undo) {
+      const back = document.createElement('button')
+      back.type = 'button'
+      back.textContent = 'Undo (z)'
+      back.addEventListener('click', undo)
+      this.said.append(back)
+    }
     this.said.hidden = false
-    this.saidTimer = window.setTimeout(() => { this.said.hidden = true }, 4_000)
+    this.saidTimer = window.setTimeout(() => { this.said.hidden = true }, undo ? MOVE_UNDO_MS : 4_000)
   }
 
   private captureScroll(): { top: number; columns: Record<string, number> } {

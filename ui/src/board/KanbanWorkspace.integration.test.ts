@@ -60,7 +60,7 @@ describe('Desk rows in the document workspace', () => {
       const index = threadIndexFor(data), order = deskOrder(index, new Map())
       const renderer = new KanbanSurfaceRenderer({ waits: () => new Map(), openDetail: vi.fn(), clear: vi.fn() })
       // A top-level that waits itself is its card and its own line: one row.
-      return [...new Set([...renderer.renderDesk(order, index).querySelectorAll<HTMLElement>('[data-fiber-id]')].map(el => el.dataset.fiberId!))]
+      return [...new Set([...renderer.renderDesk(order).querySelectorAll<HTMLElement>('[data-fiber-id]')].map(el => el.dataset.fiberId!))]
     }
     const first = make('2026-11-02')
     const next = make('2026-10-31')

@@ -58,13 +58,13 @@ describe('a family is one card on the Desk', () => {
       runtime: { state: 'running', phase, session_uuid: `s-${id}` } })) }))
   const draw = (board: ReturnType<typeof buildKanbanResponseFromComposite>) => {
     const index = threadIndexFor(board)
-    return new KanbanSurfaceRenderer({ waits: () => new Map(), openDetail: () => {}, clear: () => {} }).renderDesk(deskOrder(index, new Map()), index)
+    return new KanbanSurfaceRenderer({ waits: () => new Map(), openDetail: () => {}, clear: () => {} }).renderDesk(deskOrder(index, new Map()))
   }
-  it('draws every member that waits as a line of the one card, uncapped, its working top-level said by its dot alone', () => {
+  it('draws every member that waits as a line of the one card, uncapped, under its working top-level', () => {
     const desk = draw(buildKanbanResponseFromComposite(family('working', 'attention', 12)))
     expect(desk.querySelectorAll('.kbn-family')).toHaveLength(1)
     expect(desk.querySelectorAll('[data-column="waiting"] .kbn-family-line[data-kind]')).toHaveLength(12)
-    expect([desk.querySelectorAll('.kbn-family-line').length, desk.querySelector('.kbn-family-meta')!.textContent]).toStrictEqual([12, ''])
+    expect([desk.querySelectorAll('.kbn-family-line').length, desk.querySelector('.kbn-family-head .thread-row-doing')!.textContent]).toStrictEqual([12, 'working'])
   })
   it('puts a family whose workers are idle in Working, a line naming each one below the top-level', () => {
     const desk = draw(buildKanbanResponseFromComposite(family('waiting', 'waiting', 3)))
@@ -72,7 +72,7 @@ describe('a family is one card on the Desk', () => {
     expect([...desk.querySelectorAll<HTMLElement>('.kbn-family-line')].map(line => [line.dataset.fiberId, line.querySelector('.thread-row-doing')!.textContent])).toStrictEqual([
       ['cmbx/t0', 'idle'], ['cmbx/t1', 'idle'], ['cmbx/t2', 'idle'],
     ])
-    expect(desk.querySelector('.kbn-family-meta')!.textContent).toBe('')
+    expect(desk.querySelector('.kbn-family-head .thread-row-doing')!.textContent).toBe('idle')
   })
 })
 
@@ -89,7 +89,7 @@ describe('thread read model at fleet scale', () => {
       expect(threadIndexBuilds()).toBe(before + 1)
       const renderer = new KanbanSurfaceRenderer({ waits: () => new Map(), openDetail: () => {}, clear: () => {} })
       const index = threadIndexFor(board)
-      const desk = renderer.renderDesk(deskOrder(index, new Map()), index)
+      const desk = renderer.renderDesk(deskOrder(index, new Map()))
       // Each family once.
       expect(desk.querySelectorAll('.kbn-family')).toHaveLength(index.roots().length)
       expect(threadIndexFor(board)).toBe(threadIndexFor(board))
