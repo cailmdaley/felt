@@ -249,8 +249,29 @@ describe('verdicts stop workers before changing the card lifecycle', () => {
 
     expect(wire.writes().map((w) => [w.url, w.body])).toEqual([
       [`${BASE}/api/v1/kill`, { fiber_id: 'app-verdict-1', origin: 'worker-host' }],
-      [`${BASE}/api/v1/transition`, { fiber_id: 'app-verdict-1', target: 'tempered', origin: 'local' }],
+      [`${BASE}/api/v1/transition`, { fiber_id: 'app-verdict-1', target: 'tempered', origin: 'local', actor: 'board' }],
     ])
+  })
+
+  it('asks before moving a live worker to review through transition()', async () => {
+    const c = card({
+      id: 'app-review-1',
+      status: 'active',
+      column: 'inFlight',
+      workerState: 'running',
+      tmuxSession: 'worker-shuttle',
+      shuttleHost: 'worker-host',
+    })
+    const board = asPrivate(makeBoard())
+    board.lastResponse = response({ now: { drafts: [], inFlight: [c], awaitingReview: [] } })
+    const confirm = vi.fn(() => false)
+    ;(window as unknown as { confirm: (message: string) => boolean }).confirm = confirm
+
+    board.transition(c, 'awaitingReview')
+    await Promise.resolve()
+
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(wire.writes()).toEqual([])
   })
 })
 

@@ -19,8 +19,10 @@ defmodule ShuttleWeb.TransitionController do
 
   def create(conn, %{"fiber_id" => fiber_id, "target" => target} = params) do
     origin = Map.get(params, "origin")
+    actor = Map.get(params, "actor")
+    opts = if is_binary(actor) and actor != "", do: [actor: actor], else: []
 
-    case Transition.transition(fiber_id, target, origin) do
+    case Transition.transition(fiber_id, target, origin, opts) do
       {:ok, action} ->
         json(conn, %{
           fiber_id: fiber_id,

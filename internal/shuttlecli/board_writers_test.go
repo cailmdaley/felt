@@ -539,3 +539,56 @@ func TestCloseWake(t *testing.T) {
 		})
 	}
 }
+
+func TestCloseBoardAttribution(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name       string
+		daemonCall string
+		actor      string
+		wantLabel  string
+		wantSess   string
+	}{
+		{name: "bare cli", wantLabel: "cli"},
+		{name: "daemon without actor", daemonCall: "1", wantLabel: "daemon"},
+		{name: "rex hotkey", daemonCall: "1", actor: "rex:hotkey", wantLabel: "rex:hotkey"},
+		{name: "board key", daemonCall: "1", actor: "board:key", wantLabel: "board:key"},
+		{name: "harness session", daemonCall: "1", actor: "claude:abc123", wantSess: "claude:abc123"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := testEnv(t)
+			env.Set("SHUTTLE_HOST", "host")
+			env.Set("SHUTTLE_HUMAN", "Alex")
+			env.Set("SHUTTLE_EVENTS", "")
+			env.Set("CLAUDE_CODE_SESSION_ID", "")
+			if tc.daemonCall != "" {
+				env.Set("SHUTTLE_DAEMON_CALL", tc.daemonCall)
+			}
+			path := filepath.Join(t.TempDir(), "events.jsonl")
+			env.Set("SHUTTLE_EVENTS_FILE", path)
+			dir, st := newStore(t)
+			seedShuttleRole(t, st, "draft", felt.StatusActive, map[string]any{"kind": "oneshot", "host": "host", "project_dir": t.TempDir()}, nil)
+
+			args := []string{"close", "draft", "--local"}
+			if tc.actor != "" {
+				args = append(args, "--actor", tc.actor)
+			}
+			if _, stderr, err := executeIn(t, env, dir, args...); err != nil {
+				t.Fatalf("%v %s", err, stderr)
+			}
+			records := readBoardRecords(t, path)
+			if len(records) != 1 {
+				t.Fatalf("records = %+v", records)
+			}
+			by := records[0].By
+			if by == nil {
+				t.Fatalf("closed record has nil By: %+v", records[0])
+			}
+			if by.Label != tc.wantLabel || by.Session != tc.wantSess {
+				t.Fatalf("By = %+v, want label=%q session=%q", by, tc.wantLabel, tc.wantSess)
+			}
+		})
+	}
+}

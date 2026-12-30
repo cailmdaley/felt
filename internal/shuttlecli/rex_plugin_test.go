@@ -635,3 +635,69 @@ func TestRexPluginOpensTheNewThreadFormOnTheDeviceThatAsked(t *testing.T) {
 		t.Errorf("opening the form asked the daemon for %v first", app.calls)
 	}
 }
+
+func TestRexPluginConfirmsBeforeStoppingALiveWorker(t *testing.T) {
+	t.Parallel()
+	livePalette := `{"focused":{"fiber_id":"01LIVE","title":"Harvest","live":true},"items":[
+		{"id":"action:review:01LIVE","kind":"action","action":"review","title":"To review — Harvest","subtitle":"farm/harvest","fiber_id":"01LIVE","origin":"barn","stops_worker":true},
+		{"id":"action:temper:01LIVE","kind":"action","action":"temper","title":"Temper — Harvest","subtitle":"farm/harvest","fiber_id":"01LIVE","origin":"barn","stops_worker":true},
+		{"id":"action:new_session:01LIVE","kind":"action","action":"new_session","title":"New session — Harvest","subtitle":"farm/harvest","fiber_id":"01LIVE","origin":"barn","stops_worker":true}
+	]}`
+	idlePalette := `{"focused":{"fiber_id":"01LIVE","title":"Harvest","live":false},"items":[
+		{"id":"action:review:01LIVE","kind":"action","action":"review","title":"To review — Harvest","subtitle":"farm/harvest","fiber_id":"01LIVE","origin":"barn"}
+	]}`
+
+	app := newRexApp(t, map[string]string{
+		"/api/v1/palette":    livePalette,
+		"/api/v1/transition": `{"invoked":true}`,
+		"/api/v1/dispatch":   `{"spawned":true}`,
+	})
+
+	// Cancelling or picking the first row ("Keep running") stops nothing.
+	if err := app.run("shuttle_review"); err != nil {
+		t.Fatal(err)
+	}
+	if len(app.prompts) != 1 || app.prompts[0].titles()[0] != "Keep running" {
+		t.Fatalf("expected Keep running first, got %+v", app.prompts)
+	}
+	if len(app.sent("/api/v1/transition")) != 0 {
+		t.Fatalf("cancelled review still sent transition: %+v", app.sent("/api/v1/transition"))
+	}
+
+	if err := app.run("shuttle_review", tap("Keep running")); err != nil {
+		t.Fatal(err)
+	}
+	if len(app.sent("/api/v1/transition")) != 0 {
+		t.Fatalf("Keep running still sent transition: %+v", app.sent("/api/v1/transition"))
+	}
+
+	// Explicitly confirming sends the transition with actor attribution.
+	if err := app.run("shuttle_review", tap("Close for review")); err != nil {
+		t.Fatal(err)
+	}
+	got := app.sent("/api/v1/transition")
+	if len(got) != 1 || got[0]["target"] != "awaitingReview" || got[0]["actor"] != "rex:palette" {
+		t.Fatalf("confirmed review sent %+v", got)
+	}
+
+	// New session also asks before cutting a live worker.
+	if err := app.run("shuttle_new_session", tap("Keep running")); err != nil {
+		t.Fatal(err)
+	}
+	if len(app.sent("/api/v1/dispatch")) != 0 {
+		t.Fatalf("cancelled new_session still dispatched: %+v", app.sent("/api/v1/dispatch"))
+	}
+
+	// Without a live worker, review proceeds immediately with actor attribution.
+	app.replies["/api/v1/palette"] = idlePalette
+	if err := app.run("shuttle_review"); err != nil {
+		t.Fatal(err)
+	}
+	if len(app.prompts) != 0 {
+		t.Fatalf("idle review prompted unnecessarily: %+v", app.prompts)
+	}
+	got = app.sent("/api/v1/transition")
+	if len(got) != 1 || got[0]["target"] != "awaitingReview" || got[0]["actor"] != "rex:palette" {
+		t.Fatalf("idle review sent %+v", got)
+	}
+}

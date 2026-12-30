@@ -332,13 +332,7 @@ this host is killed.` + workerExitIdentityHelp,
 			if err := a.writeFiber(st, f); err != nil {
 				return fmt.Errorf("writing fiber: %w", err)
 			}
-			by := a.boardWorkerParty()
-			if actor != "" {
-				if by == nil {
-					by = &boardParty{}
-				}
-				by.Session = actor
-			}
+			by := a.boardLifecycleActorParty(restActor)
 			a.recordBoard(boardRecord{Kind: "rested", Fiber: f.UID, By: by})
 			fmt.Fprintf(a.env.Stdout, "rested %s%s (status: open, horizon: stashed)\n", args[0], ref.Location())
 			if statusBefore != felt.StatusOpen {

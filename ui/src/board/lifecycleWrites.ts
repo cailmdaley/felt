@@ -9,15 +9,16 @@ import type { Verdict } from './workspace/Verdicts.js'
  * outcome is the caller's; `failed` is the word for a refusal that gives none.
  */
 
-export const writeVerdict = (base: string, card: KanbanCard, target: Verdict, failed: string): Promise<unknown> =>
-  postDaemonJson(base, '/api/v1/transition', { fiber_id: card.id, target, origin: card.originId }, failed)
+export const writeVerdict = (base: string, card: KanbanCard, target: Verdict, failed: string, actor = ACTOR): Promise<unknown> =>
+  postDaemonJson(base, '/api/v1/transition', { fiber_id: card.id, target, origin: card.originId, actor }, failed)
 
 /** Rests a fiber until a day, or with none until it is woken. */
-export const writeRest = (base: string, card: KanbanCard, until: string, failed: string): Promise<unknown> => lifecycle(base, card, 'rest', failed, { until, actor: ACTOR })
+export const writeRest = (base: string, card: KanbanCard, until: string, failed: string, actor = ACTOR): Promise<unknown> =>
+  lifecycle(base, card, 'rest', failed, { until, actor })
 
 /** Pauses an armed schedule, or resumes a paused one. */
-export const toggleSchedule = (base: string, card: KanbanCard, failed: string): Promise<unknown> =>
-  lifecycle(base, card, schedulePaused(card) ? 'resume' : 'rest', failed, { actor: ACTOR })
+export const toggleSchedule = (base: string, card: KanbanCard, failed: string, actor = ACTOR): Promise<unknown> =>
+  lifecycle(base, card, schedulePaused(card) ? 'resume' : 'rest', failed, { actor })
 
 /** Withdraws a worker's question. */
 export const withdrawQuestion = (base: string, card: KanbanCard, failed: string): Promise<unknown> => lifecycle(base, card, 'ask-clear', failed)

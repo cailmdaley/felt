@@ -84,7 +84,7 @@ export class PageActions {
     if (opts.bareKeys) document.addEventListener('keydown', this.onKey)
   }
 
-  run(card: KanbanCard, act: PageAct): void {
+  run(card: KanbanCard, act: PageAct, actor = 'board'): void {
     if (this.writing.has(cardKey(card))) return
     if (!pageActsFor(card).includes(act)) {
       this.opts.say(`${slug(card)} does not offer that now.`)
@@ -96,13 +96,13 @@ export class PageActions {
       void this.write(card, act, 'Cleared the question', () => withdrawQuestion(this.opts.base, card, REFUSED))
     } else if (act !== 'rest') {
       const target = VERB_VERDICT[act]
-      void this.write(card, act, act === 'review' ? 'Moved to review' : verdictWords(card, target)[0], () => writeVerdict(this.opts.base, card, target, REFUSED), workerStopQuestion(card, target))
+      void this.write(card, act, act === 'review' ? 'Moved to review' : verdictWords(card, target)[0], () => writeVerdict(this.opts.base, card, target, REFUSED, actor), workerStopQuestion(card, target))
     } else if (scheduled(card)) {
-      void this.write(card, act, schedulePaused(card) ? 'Resumed the schedule' : 'Paused the schedule', () => toggleSchedule(this.opts.base, card, REFUSED))
+      void this.write(card, act, schedulePaused(card) ? 'Resumed the schedule' : 'Paused the schedule', () => toggleSchedule(this.opts.base, card, REFUSED, actor))
     } else {
       this.closeRest?.()
       this.closeRest = restPopover(card, until =>
-        this.write(card, act, until ? `Resting until ${until}` : 'Resting', () => writeRest(this.opts.base, card, until, REFUSED)), this.opts.closed)
+        this.write(card, act, until ? `Resting until ${until}` : 'Resting', () => writeRest(this.opts.base, card, until, REFUSED, actor)), this.opts.closed)
     }
   }
 
@@ -134,7 +134,7 @@ export class PageActions {
         // The menu draws an item's keys from here (dock.css).
         if (keys) item.setAttribute('aria-keyshortcuts', keys)
       },
-      run: () => this.run(card, act),
+      run: () => this.run(card, act, 'board:menu'),
     })), `${slug(card)}'s actions`, point)
     void this.openMenu.closed.then(() => this.opts.closed?.())
   }
@@ -155,7 +155,7 @@ export class PageActions {
     if (!act || !card) return
     event.preventDefault()
     event.stopPropagation()
-    if (!event.repeat) this.run(card, act)
+    if (!event.repeat) this.run(card, act, 'board:chord')
   }
 
   /** A bare key outside a text field, where the card offers its act. */
@@ -164,7 +164,7 @@ export class PageActions {
     const intent = keyIntent(event, 'desk'), act = intent && INTENT_ACT[intent], card = this.opts.target()
     if (!act || !card || !pageActsFor(card).includes(act)) return
     event.preventDefault()
-    this.run(card, act)
+    this.run(card, act, 'board:key')
   }
 
   /** One write at a time on a card, after `question`, when there is one, is answered yes. */

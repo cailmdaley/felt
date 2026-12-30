@@ -118,6 +118,47 @@ func (a *app) boardWorkerParty() *boardParty {
 	return &boardParty{Fiber: f.UID}
 }
 
+func isSessionActor(value string) bool {
+	if _, err := messaging.ParseAddress(value); err == nil {
+		return true
+	}
+	if sessionUUIDPattern.MatchString(value) {
+		return true
+	}
+	if prefix, rest, ok := strings.Cut(value, ":"); ok && rest != "" {
+		switch strings.ToLower(prefix) {
+		case "claude", "codex", "pi", "agy":
+			return true
+		}
+	}
+	return false
+}
+
+// boardLifecycleActorParty attributes a lifecycle board record to its worker,
+// caller-supplied actor (session or source label), daemon, or CLI so records
+// never land unattributed.
+func (a *app) boardLifecycleActorParty(actorFlag string) *boardParty {
+	by := a.boardWorkerParty()
+	if actor := a.actorSession(actorFlag); actor != "" {
+		if by == nil {
+			by = &boardParty{}
+		}
+		if actorFlag == "" || isSessionActor(actor) {
+			by.Session = actor
+		} else {
+			by.Label = actor
+		}
+	}
+	if by == nil {
+		label := "cli"
+		if a.env.Getenv("SHUTTLE_DAEMON_CALL") != "" {
+			label = "daemon"
+		}
+		by = &boardParty{Label: label}
+	}
+	return by
+}
+
 func (a *app) boardMessageActor(from string) *boardParty {
 	if strings.EqualFold(strings.TrimSpace(from), "human") {
 		return a.humanParty()

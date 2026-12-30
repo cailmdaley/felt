@@ -397,6 +397,7 @@ defmodule Shuttle.Palette do
       title: entry.title,
       origin: entry.origin,
       column: entry.column,
+      live: entry.live?,
       standing: get_in(entry.fiber, ["shuttle", "kind"]) == "standing",
       project_dir: local_project_dir(entry.fiber)
     }
@@ -413,7 +414,8 @@ defmodule Shuttle.Palette do
 
   defp focused_actions(%{column: col} = entry) when col in ["tempered", "discarded"] do
     standing? = get_in(entry.fiber, ["shuttle", "kind"]) == "standing"
-    [action_item(entry, "new_session", "New session", "plus", standing?)]
+    extra = if entry.live?, do: %{stops_worker: true}, else: %{}
+    [action_item(entry, "new_session", "New session", "plus", standing?, extra)]
   end
 
   # A schedule (a standing constitution's cron, a seat's pulse) is paused and
@@ -433,6 +435,11 @@ defmodule Shuttle.Palette do
         true -> true
       end
 
+    # Ending a standing run's worker is what Temper run is for, and ending a
+    # pulsed seat's session what Temper session is for; other stops ask first.
+    stops = if entry.live?, do: %{stops_worker: true}, else: %{}
+    temper_stops = if entry.live? and not standing? and not (pulsed? and active?), do: stops, else: %{}
+
     {rest_label, lifecycle} =
       cond do
         not scheduled? -> {"Rest", "rest"}
@@ -441,9 +448,9 @@ defmodule Shuttle.Palette do
       end
 
     [
-      if(temper?, do: action_item(entry, "temper", "Temper", "star", standing?)),
+      if(temper?, do: action_item(entry, "temper", "Temper", "star", standing?, temper_stops)),
       if(not scheduled? and entry.column != "awaiting_review",
-        do: action_item(entry, "review", "To review", "clock", standing?)
+        do: action_item(entry, "review", "To review", "clock", standing?, stops)
       ),
       if(entry.column != "resting",
         do:
@@ -452,13 +459,13 @@ defmodule Shuttle.Palette do
             lifecycle: lifecycle
           })
       ),
-      action_item(entry, "discard", "Discard", "gear", standing?),
-      action_item(entry, "new_session", "New session", "plus", standing?)
+      action_item(entry, "discard", "Discard", "gear", standing?, stops),
+      action_item(entry, "new_session", "New session", "plus", standing?, stops)
     ]
     |> Enum.reject(&is_nil/1)
   end
 
-  defp action_item(entry, action, label, icon, standing?, extra \\ %{}) do
+  defp action_item(entry, action, label, icon, standing?, extra) do
     Map.merge(
       %{
         id: "action:#{action}:#{entry.fiber_id}",

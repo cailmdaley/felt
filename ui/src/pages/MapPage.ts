@@ -3808,7 +3808,7 @@ export class MapPage {
       await postDaemonJson(
         this.opts.base.replace(/\/+$/, ''),
         '/api/v1/transition',
-        { fiber_id: fiberId, target, ...(host ? { origin: host } : {}) },
+        { fiber_id: fiberId, target, actor: 'map', ...(host ? { origin: host } : {}) },
         `${verb} failed`,
       )
       if (this.disposed || !this.bundle) return true

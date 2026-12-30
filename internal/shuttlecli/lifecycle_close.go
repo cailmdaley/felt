@@ -359,13 +359,7 @@ fiber leaves your session running.` + workerExitIdentityHelp,
 					verdict = "discarded"
 				}
 			}
-			by := a.boardWorkerParty()
-			if actor := a.actorSession(closeActor); actor != "" {
-				if by == nil {
-					by = &boardParty{}
-				}
-				by.Session = actor
-			}
+			by := a.boardLifecycleActorParty(closeActor)
 			// The close line carries the closing post, or a mark's note to the human.
 			record := boardRecord{Kind: "closed", Fiber: f.UID, By: by, Verdict: verdict, Files: attached}
 			switch {
@@ -469,13 +463,7 @@ func (a *app) temperCurrentRun(st *felt.Storage, f *felt.Felt, block *shuttle.Bl
 	if err := a.writeFiber(st, f); err != nil {
 		return fmt.Errorf("writing fiber: %w", err)
 	}
-	by := a.boardWorkerParty()
-	if session := a.actorSession(actor); session != "" {
-		if by == nil {
-			by = &boardParty{}
-		}
-		by.Session = session
-	}
+	by := a.boardLifecycleActorParty(actor)
 	a.recordBoard(boardRecord{Kind: "run_tempered", Fiber: f.UID, By: by})
 	fmt.Fprintf(a.env.Stdout, "tempered the current %s of %s%s\n  %s: armed for its next tick\n", run, id, ref.Location(), clock)
 	if a.isOwnFiber(f) {

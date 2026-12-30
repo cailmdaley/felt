@@ -37,6 +37,8 @@ defmodule Shuttle.Transition do
   status mapping has a single implementation.
   """
 
+  require Logger
+
   alias Shuttle.{
     ActionQueries,
     FeltStores,
@@ -67,7 +69,7 @@ defmodule Shuttle.Transition do
   def transition(fiber_id, target, origin, opts \\ []) do
     case OriginRouter.route(origin, opts) do
       {:error, _} = error -> error
-      :local -> transition_local(fiber_id, target)
+      :local -> transition_local(fiber_id, target, opts)
       {:remote, %Remote{} = remote} -> forward(remote, fiber_id, target, origin, opts)
     end
   end
@@ -90,10 +92,16 @@ defmodule Shuttle.Transition do
   # own two reads. See `gotcha-shuttle-resolve-invoke-daemon-split`. Double
   # dispatch is refused by `Poller.dispatch_fiber`'s own `:already_running`,
   # which is the real guard.
-  defp transition_local(fiber_id, target) do
+  defp transition_local(fiber_id, target, opts) do
+    actor = non_empty(Keyword.get(opts, :actor))
+
     with {:ok, %{id: action_id} = action} <- resolve(fiber_id, target),
          {:ok, felt_store} <- FeltStores.store_for_fiber(fiber_id),
-         :ok <- invoke_action(fiber_id, action, felt_store) do
+         :ok <- invoke_action(fiber_id, action, felt_store, actor || "api") do
+      Logger.info(
+        "Transition #{fiber_id}: target=#{target} action=#{action_id} actor=#{actor || "api"}"
+      )
+
       teardown_after_transition(fiber_id, action_id)
       Poller.refresh_document(fiber_id)
       {:ok, action_id}
@@ -150,33 +158,34 @@ defmodule Shuttle.Transition do
   defp invoke_action(
          fiber_id,
          %{id: "close-awaiting-review", invocation: invocation},
-         felt_store
+         felt_store,
+         actor
        ),
-       do: run_shuttle("close", fiber_id, review_args(invocation), felt_store)
+       do: run_shuttle("close", fiber_id, review_args(invocation) ++ actor_args(actor), felt_store)
 
-  defp invoke_action(fiber_id, %{id: action_id}, felt_store),
-    do: invoke_action(fiber_id, action_id, felt_store)
+  defp invoke_action(fiber_id, %{id: action_id}, felt_store, actor),
+    do: invoke_action(fiber_id, action_id, felt_store, actor)
 
-  defp invoke_action(fiber_id, "pause", felt_store),
+  defp invoke_action(fiber_id, "pause", felt_store, _actor),
     do: run_shuttle("pause", fiber_id, [], felt_store)
 
-  defp invoke_action(fiber_id, "reopen", felt_store),
+  defp invoke_action(fiber_id, "reopen", felt_store, _actor),
     do: run_shuttle("reopen", fiber_id, [], felt_store)
 
   # reopen-draft: status:open + verdict cleared — a paused draft, NOT armed.
   # The kanban's "drag a closed card to Drafts" verb, and the park-as-draft
   # half it composes before a planning-surface drop on a closed card, so the
   # card lands where it was dropped instead of snapping back.
-  defp invoke_action(fiber_id, "reopen-draft", felt_store),
+  defp invoke_action(fiber_id, "reopen-draft", felt_store, _actor),
     do: run_shuttle("reopen", fiber_id, ["--as-draft"], felt_store)
 
-  defp invoke_action(fiber_id, "close-tempered", felt_store),
-    do: run_shuttle("close", fiber_id, ["--temper"], felt_store)
+  defp invoke_action(fiber_id, "close-tempered", felt_store, actor),
+    do: run_shuttle("close", fiber_id, ["--temper" | actor_args(actor)], felt_store)
 
-  defp invoke_action(fiber_id, "close-composted", felt_store),
-    do: run_shuttle("close", fiber_id, ["--discard"], felt_store)
+  defp invoke_action(fiber_id, "close-composted", felt_store, actor),
+    do: run_shuttle("close", fiber_id, ["--discard" | actor_args(actor)], felt_store)
 
-  defp invoke_action(fiber_id, "dispatch-ad-hoc", _felt_store) do
+  defp invoke_action(fiber_id, "dispatch-ad-hoc", _felt_store, _actor) do
     case Poller.dispatch_fiber(Poller, fiber_id, force: true, ad_hoc: true) do
       {:ok, _session} -> :ok
       {:error, reason} -> {:error, reason}
@@ -186,6 +195,18 @@ defmodule Shuttle.Transition do
   # A thread moved to review carries the mark its invocation names.
   defp review_args(%{review: note}), do: ["--review=" <> note]
   defp review_args(_), do: []
+
+  defp actor_args(actor) when is_binary(actor) and actor != "", do: ["--actor", actor]
+  defp actor_args(_), do: []
+
+  defp non_empty(value) when is_binary(value) do
+    case String.trim(value) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  defp non_empty(_), do: nil
 
   # Routed through the one audited write helper (`Shuttle.CLI`), bounded by
   # `Shuttle.Runner`'s timeout+SIGKILL reap instead of a bare `System.cmd/3`
@@ -212,10 +233,16 @@ defmodule Shuttle.Transition do
   # fiber as local, so its `origin` would read "local"/its own id. The kanban
   # always sees the origin it routed to.
   defp forward(%Remote{} = remote, fiber_id, target, origin, opts) do
+    payload =
+      case non_empty(Keyword.get(opts, :actor)) do
+        nil -> %{fiber_id: fiber_id, target: target}
+        actor -> %{fiber_id: fiber_id, target: target, actor: actor}
+      end
+
     case OriginRouter.forward(
            remote,
            "/api/v1/transition",
-           %{fiber_id: fiber_id, target: target},
+           payload,
            opts
          ) do
       {:forwarded, status, body} ->

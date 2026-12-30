@@ -11,14 +11,16 @@ export interface ConfirmDialog {
 
 /**
  * Ask before an act, in the page: a centered dialog with Cancel and the act's
- * own word. Enter confirms, Esc or a press outside cancels. A page in a Rex
- * pane needs it, its web view answering `window.confirm` false unasked.
+ * own word. Focus opens on Cancel so a stray Space or Enter while typing
+ * cannot trigger a destructive stop; clicking the act button (or Tab then
+ * Enter) confirms, and Esc or a press outside cancels. A page in a Rex pane
+ * needs it, its web view answering `window.confirm` false unasked.
  */
 export function confirmDialog(question: string, act: string): ConfirmDialog {
   const dialog = document.createElement('ui-dialog')
   const scrim = document.createElement('ui-dialog-content')
   scrim.setAttribute('aria-label', act)
-  scrim.setAttribute('initial-focus', '.kbn-confirm-yes')
+  scrim.setAttribute('initial-focus', '.kbn-confirm-no')
   scrim.className = 'kbn-rest-scrim'
   const panel = document.createElement('div')
   panel.className = 'kbn-confirm'

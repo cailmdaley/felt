@@ -2140,6 +2140,10 @@ defmodule Shuttle.Poller do
         args: args ++ if(is_map(target), do: LifecycleService.hint_args(target), else: [])
       )
 
+    if match?({:ok, _}, result) and verb in [:close, :rest, :pause, :reopen, :resume, :set_host] do
+      Logger.info("Lifecycle #{verb} #{slug} (#{address}): args=#{inspect(args)}")
+    end
+
     # A rest, pause, close, or outgoing set_host writes first (the document is at
     # rest, closed, standing-concluded, or owned by another host before any stop),
     # then stops the worker, so its exit cannot be read as a reason to relaunch.
@@ -3984,6 +3988,7 @@ defmodule Shuttle.Poller do
   defp stop_live_session(state, slug, session) do
     case Shuttle.WorkerBackend.stop(state.runner, session) do
       {_output, 0} ->
+        Logger.info("Stopped worker #{slug}: session=#{session}")
         {:ok, session}
 
       {output, status} ->
@@ -4037,6 +4042,7 @@ defmodule Shuttle.Poller do
 
         case Shuttle.WorkerBackend.stop(state.runner, session) do
           {_output, 0} ->
+            Logger.info("Stopped worker #{fiber_id}: session=#{session}")
             # Pure runtime teardown — drop running entry + claim, no status write.
             state = remove_running(state, runtime_key)
             {{:ok, session}, state}

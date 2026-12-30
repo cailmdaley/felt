@@ -1044,7 +1044,7 @@ it('gives a close for review its verdict in place: Temper and Discard write the 
   expect(verdicts().map(each => [each.textContent, each.dataset.verdict])).toStrictEqual([['Temper', 'tempered'], ['Discard', 'composted']])
   verdicts()[0].click()
   await settle(); await settle()
-  expect(posts.filter(([url]) => !url.includes('/board/'))).toStrictEqual([['/api/v1/transition', { fiber_id: 'cmbx/cov', target: 'tempered', origin: cov.originId }]])
+  expect(posts.filter(([url]) => !url.includes('/board/'))).toStrictEqual([['/api/v1/transition', { fiber_id: 'cmbx/cov', target: 'tempered', origin: cov.originId, actor: 'board' }]])
   expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes('/api/v1/go'))).toBe(false)
   expect([openFromDesk.mock.calls.length, vi.mocked(ctx.requestRefresh).mock.calls.length > 0, item(host, 'cov').isConnected]).toStrictEqual([0, true, true])
   expect(document.querySelector('.shuttle-toast')?.textContent).toContain('Tempered cov.')

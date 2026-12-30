@@ -608,6 +608,36 @@ function M.setup(opts)
     end
   end
 
+  local stop_verbs = {
+    temper = "Temper",
+    review = "Close for review",
+    discard = "Discard",
+    new_session = "Start a new session",
+  }
+
+  local function confirm_stop(item, act)
+    if item.stops_worker ~= true then return true end
+    local title = non_empty_string(item.focused_title) or non_empty_string(item.subtitle) or "This thread"
+    local verb = stop_verbs[act] or act:gsub("_", " ")
+    local choice, err = rex.ui.pick({
+      title = title .. " has a live worker — stop it?",
+      items = {
+        { id = "cancel", title = "Keep running", icon = "document" },
+        { id = "confirm", title = verb, subtitle = "Stops the live worker", icon = "terminal" },
+      },
+    })
+    if choice == nil and err ~= nil and err ~= "cancelled" then
+      error("shuttle: " .. tostring(err), 0)
+    end
+    return choice == "confirm"
+  end
+
+  local function action_actor(ctx, extra)
+    if extra and non_empty_string(extra.source) then return extra.source end
+    local origin = type(ctx) == "table" and non_empty_string(ctx.origin) or nil
+    return origin and ("rex:" .. origin) or "rex"
+  end
+
   local function dispatch_item(ctx, item, extra, data)
     if surfaces[item.kind] then
       go(ctx, { target = item.kind }, item.title)
@@ -627,17 +657,21 @@ function M.setup(opts)
     if item.kind == "action" then
       local act = item.action
       local label = act:gsub("_", " ")
+      local actor = action_actor(ctx, extra)
       if transitions[act] then
+        if not confirm_stop(item, act) then return end
         change(label, "/api/v1/transition", {
           fiber_id = item.fiber_id,
           target = transitions[act],
           origin = item.origin,
+          actor = actor,
         })
       elseif act == "rest" then
         local payload = {
           action = item.lifecycle,
           fiber = item.fiber_id,
           origin = item.origin,
+          actor = actor,
         }
         if not item.scheduled then
           local until_val = extra and extra.until_val
@@ -650,6 +684,7 @@ function M.setup(opts)
         end
         change(label, "/api/v1/lifecycle", payload)
       elseif act == "new_session" then
+        if not confirm_stop(item, act) then return end
         change(label, "/api/v1/dispatch", {
           fiber_id = item.fiber_id,
           origin = item.origin,
@@ -735,7 +770,7 @@ function M.setup(opts)
     end
 
     if selected ~= nil then
-      dispatch_item(ctx, selected, nil, data)
+      dispatch_item(ctx, selected, { source = "rex:palette" }, data)
     end
   end
 

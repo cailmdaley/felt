@@ -240,6 +240,65 @@ defmodule ShuttleWeb.PaletteControllerTest do
       assert dropped_item.icon == "document"
     end
 
+    test "marks live-worker actions with stops_worker except standing and armed pulsed-seat temper" do
+      oneshot_uid = FiberUid.for("live-oneshot")
+      idle_uid = FiberUid.for("idle-oneshot")
+      standing_uid = FiberUid.for("live-standing")
+      seat_uid = FiberUid.for("live-seat")
+
+      entries = [
+        make_entry("live-oneshot", uid: oneshot_uid, runtime: %{phase: "waiting"}),
+        make_entry("idle-oneshot", uid: idle_uid, status: "open", column: "drafts"),
+        make_entry("live-standing",
+          uid: standing_uid,
+          kind: "standing",
+          status: "active",
+          runtime: %{phase: "working"}
+        ),
+        make_entry("live-seat",
+          uid: seat_uid,
+          seat: true,
+          pulse: "4h",
+          status: "active",
+          runtime: %{phase: "waiting"}
+        )
+      ]
+
+      stops_for = fn uid ->
+        result = Palette.build(entries, show: "focused", fiber_id: uid)
+
+        actions =
+          Map.new(result.items, fn item -> {item.action, Map.get(item, :stops_worker, false)} end)
+
+        {result.focused.live, actions}
+      end
+
+      assert {true,
+              %{
+                "temper" => true,
+                "review" => true,
+                "rest" => false,
+                "discard" => true,
+                "new_session" => true
+              }} = stops_for.(oneshot_uid)
+
+      assert {false,
+              %{
+                "temper" => false,
+                "review" => false,
+                "rest" => false,
+                "discard" => false,
+                "new_session" => false
+              }} = stops_for.(idle_uid)
+
+      assert {true, %{"temper" => false, "discard" => true, "new_session" => true}} =
+               stops_for.(standing_uid)
+
+      assert {true,
+              %{"temper" => false, "rest" => false, "discard" => true, "new_session" => true}} =
+               stops_for.(seat_uid)
+    end
+
     test "offers new_session action when focused on a tempered or discarded thread" do
       kept_uid = FiberUid.for("kept-focus")
       dropped_uid = FiberUid.for("dropped-focus")

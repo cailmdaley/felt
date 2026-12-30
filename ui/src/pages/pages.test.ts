@@ -1339,7 +1339,7 @@ describe('the thread page', () => {
       const before = reads()
       face(page).click()
       for (let i = 0; i < 4; i++) await settle()
-      expect(sent()).toStrictEqual([['/api/v1/transition', { fiber_id: raw('thread-review').fiber.id, target: 'tempered', origin: WORKSPACE_HOST }]])
+      expect(sent()).toStrictEqual([['/api/v1/transition', { fiber_id: raw('thread-review').fiber.id, target: 'tempered', origin: WORKSPACE_HOST, actor: 'board' }]])
       expect(said(page)).toBe('Run tempered: review')
       expect(reads()).toBe(before + 1)
       expect(bare('t').defaultPrevented).toBe(true)
@@ -1366,7 +1366,7 @@ describe('the thread page', () => {
       bare('s')
       await settle()
       expect(document.querySelector('.kbn-rest-popover')).toBeNull()
-      expect(sent()).toStrictEqual([['/api/v1/lifecycle', { action, fiber: raw('thread-review').fiber.id, origin: WORKSPACE_HOST, actor: 'board' }]])
+      expect(sent()).toStrictEqual([['/api/v1/lifecycle', { action, fiber: raw('thread-review').fiber.id, origin: WORKSPACE_HOST, actor: 'board:key' }]])
     })
 
     it('s then Enter rests a oneshot with no date', async () => {
@@ -1379,7 +1379,7 @@ describe('the thread page', () => {
       bare('x', panel)
       bare('Enter', panel)
       for (let i = 0; i < 4; i++) await settle()
-      expect(sent()).toStrictEqual([['/api/v1/lifecycle', { action: 'rest', fiber: raw('thread-review').fiber.id, origin: WORKSPACE_HOST, until: '', actor: 'board' }]])
+      expect(sent()).toStrictEqual([['/api/v1/lifecycle', { action: 'rest', fiber: raw('thread-review').fiber.id, origin: WORKSPACE_HOST, until: '', actor: 'board:key' }]])
     })
 
     it('in a Rex pane, bare t tempers outside the message box and types inside it, a chord Rex left acts anywhere, and its button names the one key', async () => {
@@ -1398,7 +1398,7 @@ describe('the thread page', () => {
       expect([face(page).title, face(page).getAttribute('aria-label')]).toStrictEqual(['Temper review (t)', 'Temper review (t)'])
       bare('t', page.el)
       for (let i = 0; i < 4; i++) await settle()
-      expect(sent()).toStrictEqual([['/api/v1/transition', { fiber_id: raw('thread-review').fiber.id, target: 'tempered', origin: WORKSPACE_HOST }]])
+      expect(sent()).toStrictEqual([['/api/v1/transition', { fiber_id: raw('thread-review').fiber.id, target: 'tempered', origin: WORKSPACE_HOST, actor: 'board:key' }]])
       // A key the card does not offer passes by: work awaiting review is not closed for review again.
       expect(bare('a').defaultPrevented).toBe(false)
           })
@@ -1415,7 +1415,11 @@ describe('the thread page', () => {
       for (let i = 0; i < 3; i++) await settle()
       expect(document.querySelectorAll('.kbn-confirm')).toHaveLength(1)
       expect(dialogIn()!.textContent).toContain('has a live worker. This stops it — move to review anyway?')
-      expect(document.activeElement).toBe(document.querySelector('.kbn-confirm-yes'))
+      // Focus opens on Cancel so a stray Space or Enter while typing never stops a live worker.
+      expect(document.activeElement).toBe(document.querySelector('.kbn-confirm-no'))
+      bare('Enter', document.activeElement!)
+      for (let i = 0; i < 4; i++) await settle()
+      expect(sent()).toStrictEqual([])
       // Escape and Cancel leave the worker running.
       bare('Escape', document.activeElement!)
       for (let i = 0; i < 6; i++) await settle()
@@ -1425,16 +1429,17 @@ describe('the thread page', () => {
       await settle()
       await answerConfirm(false)
       expect([dialogIn(), sent()]).toStrictEqual([null, []])
-      // Enter confirms; the Enter that asked, still held, does not.
+      // Enter confirms once focus is on the confirm button; a held repeat Enter does not.
       bare('a')
       for (let i = 0; i < 3; i++) await settle()
       const yes = document.querySelector<HTMLElement>('.kbn-confirm-yes')!
+      yes.focus()
       yes.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true }))
       for (let i = 0; i < 3; i++) await settle()
       expect(sent()).toStrictEqual([])
       bare('Enter', yes)
       for (let i = 0; i < 6; i++) await settle()
-      expect(sent().map(([, body]) => body.target)).toStrictEqual(['awaitingReview'])
+      expect(sent().map(([, body]) => [body.target, body.actor])).toStrictEqual([['awaitingReview', 'board:key']])
       chord('KeyN')
       for (let i = 0; i < 3; i++) await settle()
       expect(dialogIn()!.textContent).toContain('This cuts the open session')

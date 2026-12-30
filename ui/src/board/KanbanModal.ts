@@ -903,7 +903,7 @@ export class KanbanModal {
       this.announce(`${card.name} runs on its schedule; pause or retire it instead.`)
       return
     }
-    if ((target === 'tempered' || target === 'composted') && this.workspace && !committed) {
+    if ((target === 'tempered' || target === 'composted' || target === 'awaitingReview') && this.workspace && !committed) {
       this.workspace.queueVerdict(card, target)
       return
     }
@@ -911,7 +911,7 @@ export class KanbanModal {
     // In the workspace, Workspace.queueVerdict asks at gesture time and refuses
     // an expired verdict whose card gained an unconfirmed worker, so a committed
     // verdict arrives here already authorized. Without a workspace, ask now.
-    if ((target === 'tempered' || target === 'composted') && !committed && !confirmWorkerStop(card, target)) {
+    if ((target === 'tempered' || target === 'composted' || target === 'awaitingReview') && !committed && !confirmWorkerStop(card, target)) {
       this.announce(`Left ${card.name} running.`)
       return
     }

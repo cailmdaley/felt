@@ -806,6 +806,57 @@ defmodule ShuttleWeb.APIControllerTest do
     captured = argv_log |> File.read!() |> String.split("\n", trim: true)
     assert "close" in captured
     assert "--review=Moved to review on the board" in captured
+    assert "--actor" in captured
+    assert "api" in captured
+  end
+
+  test "transition forwards actor to shuttle close and logs at info" do
+    with_actions_host()
+    MockRunner.set_shuttle("tests/transition-actor", "kind: oneshot\n", "active")
+
+    argv_log =
+      Path.join(
+        System.tmp_dir!(),
+        "shuttle-transition-actor-#{System.unique_integer([:positive])}"
+      )
+
+    FakeCli.install!(%{
+      "felt" => """
+      #!/usr/bin/env bash
+      exec "#{FakeCli.real!("felt")}" "$@"
+      """,
+      "shuttle" => """
+      #!/usr/bin/env bash
+      #{FakeCli.shuttle_discovery_passthrough()}
+      printf '%s\\n' "$@" >> "$SHUTTLE_ARGV_LOG"
+      exit 0
+      """
+    })
+
+    Env.put_env("SHUTTLE_ARGV_LOG", argv_log)
+    on_exit(fn -> File.rm(argv_log) end)
+
+    log =
+      ExUnit.CaptureLog.capture_log([level: :info], fn ->
+        conn =
+          post(
+            api_conn(),
+            "/api/v1/transition",
+            Jason.encode!(%{
+              fiber_id: "tests/transition-actor",
+              target: "awaitingReview",
+              actor: "rex:hotkey"
+            })
+          )
+
+        assert conn.status == 200
+      end)
+
+    captured = argv_log |> File.read!() |> String.split("\n", trim: true)
+    assert "close" in captured
+    assert "--actor" in captured
+    assert "rex:hotkey" in captured
+    assert log =~ "Transition tests/transition-actor: target=awaitingReview action=close-awaiting-review actor=rex:hotkey"
   end
 
   test "transition for an unknown target returns 400" do
