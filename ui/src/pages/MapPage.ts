@@ -206,6 +206,10 @@ const TERRAIN_TIMEOUT = 'timeout'
 /** What the cover says while the first world is on its way. */
 const STAGES = { fetch: 'Charting the fleet…', build: 'Raising the land…', draw: 'Lighting the towns…' } as const
 const AUTO_LIGHT_MS = 60_000
+/** How long after the last keystroke search highlights matching land on the map. */
+const SEARCH_LENS_MS = 180
+/** How long a mouse rests on a place before its card opens. */
+const HOVER_DELAY_MS = 350
 
 export interface MapPageOptions {
   base: string
@@ -311,6 +315,12 @@ export class MapPage {
   private searchOpen = false
   private searchResults: SearchResult[] = []
   private searchIndex = 0
+  private searchPaintRaf: number | null = null
+  private searchListTimer: number | undefined
+  private searchLensTimer: number | undefined
+  private searchPending = false
+  private hoverTimer: number | undefined
+  private hoverKey = ''
 
   /** The land and what stands on it; null until the terrain is read. */
   private landscape: Landscape | null = null
@@ -487,6 +497,8 @@ export class MapPage {
     clearInterval(this.autoLightTimer)
     clearTimeout(this.toastTimer)
     clearTimeout(this.armedDiscard?.timer)
+    this.cancelSearchWork()
+    clearTimeout(this.hoverTimer)
     this.abortController?.abort()
     this.abortController = null
 
@@ -594,31 +606,42 @@ export class MapPage {
 
   private bindUiEvents(): void {
     this.bindRows()
-    // What a press, a key or an edit opens or closes moves labels, so it draws
+    // What a press, a key or an edit opens or closes moves labels, so it draws;
+    // typing in search waits for the browser to paint the character before redrawing the map.
     for (const type of ['pointerdown', 'wheel', 'keydown', 'click', 'input']) {
-      this.el.addEventListener(type, () => this.invalidate(), { capture: true, passive: true })
+      this.el.addEventListener(
+        type,
+        e => {
+          if ((type === 'keydown' || type === 'input') && e.target instanceof Node && this.searchModal.contains(e.target)) return
+          this.invalidate()
+        },
+        { capture: true, passive: true },
+      )
     }
     this.retryBtn.onclick = () => void this.loadTerrain('default')
     this.searchClose.onclick = e => {
       e.stopPropagation()
       this.closeSearch()
     }
-    this.searchInput.addEventListener('input', () => this.updateSearch(this.searchInput.value))
+    this.searchInput.addEventListener('input', () => this.scheduleSearch())
     this.searchInput.addEventListener('keydown', e => {
       if (e.key === 'ArrowDown') {
         e.preventDefault()
+        if (this.searchPending) this.flushSearchList()
         if (this.searchResults.length) {
           this.searchIndex = (this.searchIndex + 1) % this.searchResults.length
           this.renderSearchResults()
         }
       } else if (e.key === 'ArrowUp') {
         e.preventDefault()
+        if (this.searchPending) this.flushSearchList()
         if (this.searchResults.length) {
           this.searchIndex = (this.searchIndex - 1 + this.searchResults.length) % this.searchResults.length
           this.renderSearchResults()
         }
       } else if (e.key === 'Enter') {
         e.preventDefault()
+        if (this.searchPending) this.flushSearchList()
         if (this.searchResults[this.searchIndex]) this.activateSearchResult(this.searchResults[this.searchIndex])
       }
     })
@@ -636,6 +659,7 @@ export class MapPage {
   }
 
   private setLens(value: LensState | null): void {
+    if (this.lens === value) return
     this.lens = value
     this.el.classList.toggle('lens-active', Boolean(value))
     this.hud.showLens(value, this.locked)
@@ -712,7 +736,7 @@ export class MapPage {
       this.renderSelection()
       for (const w of this.ways) if (w.target.kind === 'fiber' || w.target.kind === 'thread') w.name = this.homes!.name(w.note)
       if (this.asked) this.tell(this.asked.target, this.asked.p, true)
-      if (this.searchOpen) this.updateSearch(this.searchInput.value, this.searchIndex)
+      if (this.searchOpen) this.scheduleSearch(this.searchIndex)
       this.labelsKey = ''
       this.invalidate()
     },
@@ -1118,7 +1142,7 @@ export class MapPage {
     if (this.pinned) this.refreshPinnedSelection(worldRebuilt)
     else if (this.nowOpen) this.renderSelection()
     // An open search reads threads' states and hosts afresh
-    if (this.searchOpen) this.updateSearch(this.searchInput.value, this.searchIndex)
+    if (this.searchOpen) this.scheduleSearch(this.searchIndex)
   }
 
   private matches = (n: PickOwner | null | undefined): boolean => {
@@ -1342,6 +1366,9 @@ export class MapPage {
 
   /** Nothing on the map is pointed at. */
   private untell(): void {
+    clearTimeout(this.hoverTimer)
+    this.hoverTimer = undefined
+    this.hoverKey = ''
     this.card.hide()
     this.pointAt(-1)
   }
@@ -2081,7 +2108,7 @@ export class MapPage {
       const depth = reg?.depth ?? 1
       const shared = Boolean(l.continent?.shared || reg?.shared || l.area?.shared)
       if (selectedAncestors.has(id)) return true
-      if (lens?.type === 'search' && lens.areaIds.has(id)) return true
+      if (lens?.type === 'search' && lens.areaIds.has(id) && lens.areaIds.size <= 18) return true
       if (!this.showNames) return false
       if (lens?.type === 'shared' && !shared) return false
       if (depth === 1 && this.countryOfSelection(l)) return true
@@ -2690,20 +2717,63 @@ export class MapPage {
     )
   }
 
-  private updateSearch(raw: string, index = 0): void {
+  private cancelSearchWork(): void {
+    if (this.searchPaintRaf !== null) cancelAnimationFrame(this.searchPaintRaf)
+    this.searchPaintRaf = null
+    clearTimeout(this.searchListTimer)
+    this.searchListTimer = undefined
+    clearTimeout(this.searchLensTimer)
+    this.searchLensTimer = undefined
+    this.searchPending = false
+  }
+
+  /** Wait for the browser to paint the typed character, then refresh the list and debounce the map lens. */
+  private scheduleSearch(index = 0): void {
     if (!this.atlas) return
-    const q = raw.trim()
-    const found = searchAtlas(this.atlas, q)
+    this.cancelSearchWork()
+    this.searchPending = true
+    this.searchPaintRaf = requestAnimationFrame(() => {
+      this.searchPaintRaf = null
+      this.searchListTimer = window.setTimeout(() => {
+        this.searchListTimer = undefined
+        if (!this.disposed && this.searchOpen) this.flushSearchList(index)
+      }, 0)
+    })
+  }
+
+  private flushSearchList(index = 0): void {
+    if (this.searchPaintRaf !== null) cancelAnimationFrame(this.searchPaintRaf)
+    this.searchPaintRaf = null
+    clearTimeout(this.searchListTimer)
+    this.searchListTimer = undefined
+    clearTimeout(this.searchLensTimer)
+    this.searchLensTimer = undefined
+    this.searchPending = false
+    if (!this.atlas) return
+    const q = this.searchInput.value.trim()
+    const found = this.updateSearchList(q, index)
+    this.searchLensTimer = window.setTimeout(() => {
+      this.searchLensTimer = undefined
+      if (!this.disposed && this.searchOpen) this.applySearchLens(q, found)
+    }, SEARCH_LENS_MS)
+  }
+
+  private updateSearchList(q: string, index = 0) {
+    const found = searchAtlas(this.atlas!, q)
     this.searchResults = found.results
     this.searchIndex = Math.min(index, Math.max(0, found.results.length - 1))
     this.searchCount.textContent = q ? `${found.total} match${found.total === 1 ? '' : 'es'}` : ''
+    this.renderSearchResults()
+    return found
+  }
+
+  private applySearchLens(q: string, found: ReturnType<typeof searchAtlas>): void {
     if (q) {
       const { contIds, areaIds, cityIds, activeContIds } = found
       this.setLens({ type: 'search', value: q, contIds, areaIds, cityIds, activeContIds })
     } else {
       this.setLens(this.locked)
     }
-    this.renderSearchResults()
   }
 
   private renderSearchResults(): void {
@@ -2758,7 +2828,7 @@ export class MapPage {
     // Focus inside the tap that opened search, so a phone raises its keyboard.
     this.searchInput.focus()
     this.names.all()
-    this.updateSearch(this.searchInput.value)
+    this.flushSearchList()
     this.fitSearchToKeyboard()
   }
 
@@ -2771,6 +2841,7 @@ export class MapPage {
   }
 
   private closeSearch(): void {
+    this.cancelSearchWork()
     this.searchOpen = false
     this.searchModal.classList.remove('open')
     this.searchModal.setAttribute('aria-hidden', 'true')
@@ -3835,12 +3906,37 @@ export class MapPage {
     else this.select(target.item, target.how, target.at)
   }
 
+  private pickedKey(target: Picked | null): string {
+    if (!target) return ''
+    if ('way' in target) return `way:${target.way}`
+    if ('label' in target) {
+      const item = this.labelItem(target.label)
+      return item ? `label:${this.selectionKey(item)}` : ''
+    }
+    return `item:${this.selectionKey(target.item)}`
+  }
+
   /** A mouse at rest tells what a click there would select. */
   private onHover(p: Point): void {
     if (!this.landscape) return
     const target = this.pickTarget(p, 'mouse')
     this.landscape.canvas.style.cursor = target ? 'pointer' : 'grab'
-    this.tell(target, p)
+    const key = this.pickedKey(target)
+    if (!key) {
+      this.untell()
+      return
+    }
+    if (key === this.hoverKey && (this.card.open || this.pointed >= 0)) return
+    if (key !== this.hoverKey) this.untell()
+    clearTimeout(this.hoverTimer)
+    this.hoverKey = key
+    this.hoverTimer = window.setTimeout(() => {
+      this.hoverTimer = undefined
+      if (this.disposed || this.searchOpen || this.hud.menuOpen || busy(this.gesture)) return
+      const latest = this.pickTarget(p, 'mouse')
+      if (this.pickedKey(latest) !== key) return
+      this.tell(latest, p)
+    }, HOVER_DELAY_MS)
   }
 
   /** A finger held still names what a tap there would select. */

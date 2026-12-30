@@ -204,6 +204,7 @@ export class Engine {
   private readonly baker: GroundBaker
   private readonly mesh: { vao: WebGLVertexArrayObject; nodes: WebGLBuffer; count: number }
   private lights: Light[] = []
+  private lightData: Float32Array | null = null
   private lightMesh: { vao: WebGLVertexArrayObject; buffer: WebGLBuffer; count: number } | null = null
   private linkMesh: { vao: WebGLVertexArrayObject; buffer: WebGLBuffer; runs: [number, number][] } | null = null
   private lit: WebGLTexture | null = null
@@ -348,6 +349,7 @@ export class Engine {
     this.litDirty = true
     this.stood = ''
     for (const s of this.standing) s.settle(this.gl, raised.land, this.ground)
+    this.lightData = null
     this.setLights(this.lights)
   }
   /** Let go of a land that was raised. */
@@ -406,9 +408,19 @@ export class Engine {
       const seed = abs(Math.sin(l.x * 12.9 + l.z * 78.2) * 437.5) % 1,
         y = l.y ?? this.ground(l.x, l.z),
         dim = l.dim ?? 1
+      if (l.kind === 'ask') f.push(l.x, y, l.z, seed, 1, -1, dim, 0) // beam behind its core
       f.push(l.x, y, l.z, seed, KIND[l.kind], l.size ?? 1, dim, l.selected ? 1 : 0)
-      if (l.kind === 'ask') f.push(l.x, y, l.z, seed, 1, -1, dim, 0) // and its beam
     }
+    const next = new Float32Array(f)
+    if (
+      this.lightMesh &&
+      this.lightData &&
+      this.lightData.length === next.length &&
+      this.lightData.every((v, i) => v === next[i])
+    ) {
+      return
+    }
+    this.lightData = next
     if (!this.lightMesh) {
       const vao = gl.createVertexArray(),
         buffer = gl.createBuffer()
@@ -423,7 +435,7 @@ export class Engine {
       this.lightMesh = { vao, buffer, count: 0 }
     }
     gl.bindBuffer(gl.ARRAY_BUFFER, this.lightMesh.buffer)
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(f), gl.DYNAMIC_DRAW)
+    gl.bufferData(gl.ARRAY_BUFFER, next, gl.DYNAMIC_DRAW)
     this.lightMesh.count = f.length / 8
     this.litDirty = true
     this.stood = ''
@@ -821,6 +833,7 @@ export class Engine {
       for (const [first, count] of this.linkMesh.runs) gl.drawArrays(gl.TRIANGLE_STRIP, first, count)
     }
     if (this.lightMesh?.count) {
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
       this.gl.use('light', { ...live, uPx, uRight: view.right, uUp: view.up })
       gl.bindVertexArray(this.lightMesh.vao)
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.lightMesh.count)

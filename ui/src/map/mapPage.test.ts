@@ -1041,4 +1041,65 @@ describe('MapPage', () => {
     phone.press('Open in Rex ›')
     expect(world.calls).toStrictEqual([{ path: '/api/v1/go', body: { fiber_id: 'solstice/old/note-0', platform: 'ios' } }])
   })
+
+  it('lets search keystrokes paint before searching, debounces the map lens, and flushes on Enter', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { page, p, flushRaf } = open(mountShown())
+    const mark = vi.spyOn(p.landscape as { mark(own: LandHex[] | null, others: LandHex[], cell: number): void }, 'mark')
+    page.el.querySelector<HTMLButtonElement>('.map-search-btn')!.click()
+    const input = page.el.querySelector<HTMLInputElement>('.map-search-input')!
+    const count = () => page.el.querySelector('.map-search-count')!.textContent
+    expect(mark).not.toHaveBeenCalled()
+
+    input.value = 'mask'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    // Nothing ran synchronously inside the input event, so the typed text paints first.
+    expect(count()).toBe('')
+    expect(p.lens).toBeNull()
+    expect(mark).not.toHaveBeenCalled()
+
+    // After the paint frame and macrotask, the list updates while the heavy map lens still waits.
+    flushRaf(performance.now())
+    vi.advanceTimersByTime(0)
+    expect(count()).toMatch(/match/)
+    expect(p.lens).toBeNull()
+    expect(mark).not.toHaveBeenCalled()
+
+    // Once typing pauses, the map lens highlights the matches.
+    vi.advanceTimersByTime(200)
+    expect(p.lens).toMatchObject({ type: 'search', value: 'mask' })
+    expect(mark).toHaveBeenCalled()
+
+    // Pressing Enter while an edit is still pending activates the match for the new text.
+    input.value = 'solstice'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    expect(p.pinned?.id).toBe('solstice')
+  })
+
+  it('waits for a mouse to rest before opening a hover card, and cancels when it leaves', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { page, p, call } = open(mountShown())
+    const fiber = p.atlas!.fibers[0]
+    p.pickTarget = () => ({ item: fiber, how: 'ensure' })
+    const tip = page.el.querySelector<HTMLElement>('.map-tooltip')!
+
+    call('onHover', { x: 100, y: 200 })
+    expect(tip.style.display).not.toBe('block')
+    vi.advanceTimersByTime(200)
+    expect(tip.style.display).not.toBe('block')
+
+    // Moving away before the dwell finishes cancels the card.
+    p.pickTarget = () => null
+    call('onHover', { x: 120, y: 200 })
+    vi.advanceTimersByTime(500)
+    expect(tip.style.display).not.toBe('block')
+
+    // Resting on a place opens the card after the delay.
+    p.pickTarget = () => ({ item: fiber, how: 'ensure' })
+    call('onHover', { x: 100, y: 200 })
+    vi.advanceTimersByTime(360)
+    expect(tip.style.display).toBe('block')
+    expect(tip.textContent).toContain(fiber.name)
+  })
 })

@@ -371,23 +371,43 @@ uniform mat4 uVP; uniform vec3 uRight,uUp; uniform vec2 uPx; // world units per 
 out vec2 vQ; flat out vec4 vK; out float vF;
 void main(){ vec2 q=vec2(gl_VertexID&1,(gl_VertexID>>1)&1)*2.-1.; vec3 b=aP.xyz+vec3(0.,.10,0.); float d=distance(uEye,b); float px=uPx.x*d;
   vec3 p; bool beam=aK.x==1.&&gl_InstanceID>=0&&aK.y<0.;
-  if(beam){ float w=clamp(.55,px*13.,px*42.), t=max(13.,px*230.); vec3 s=normalize(cross(vec3(0.,1.,0.),uEye-b)); p=b+s*q.x*w+vec3(0.,(q.y*.5+.5)*t,0.); }
+  if(beam){ float w=clamp(.55,px*mix(16.,13.,uNight),px*42.), t=max(13.,px*230.); vec3 s=normalize(cross(vec3(0.,1.,0.),uEye-b)); p=b+s*q.x*w+vec3(0.,(q.y*.5+.5)*t,0.); }
   // never so large on screen that it hides the building it marks
-  else { float r=clamp(abs(aK.y),px*(aK.x==1.?30.:aK.x==4.?26.:aK.x==0.?19.:15.),px*(aK.x==1.?64.:48.)); p=b+uRight*q.x*r+uUp*q.y*r+normalize(uEye-b)*min(r*.6,d*.3); }
+  else { float lo=aK.x==1.?mix(34.,30.,uNight):aK.x==4.?mix(30.,26.,uNight):aK.x==0.?mix(24.,19.,uNight):mix(19.,15.,uNight);
+    float r=clamp(abs(aK.y),px*lo,px*(aK.x==1.?64.:48.)); p=b+uRight*q.x*r+uUp*q.y*r+normalize(uEye-b)*min(r*.6,d*.3); }
   vQ=q; vK=vec4(beam?3.:aK.x,aP.w,aK.z,aK.w); vF=d; gl_Position=uVP*vec4(p,1.); }`
 export const LIGHT_FS =
   COMMON +
   `
 in vec2 vQ; flat in vec4 vK; in float vF; out vec4 o;
-void main(){ float r=length(vQ); vec3 c; float a; float day=mix(.62,1.,uNight)*mix(mix(.38,.13,uNight),1.,smoothstep(12.,70.,vF)); // close by, the building shows and its light is a lamp
-  if(vK.x==3.){ float y=vQ.y*.5+.5, x=abs(vQ.x); a=(exp(-x*x*90.)*1.5+exp(-x*x*9.)*.26)*pow(max(1.-y,0.),1.5)*(.82+.18*sin(uTime*1.7+vK.y*6.)); c=mix(vec3(1.,.30,.42),vec3(1.,.55,.5),exp(-x*x*70.)); a*=1.15; }
-  else { if(r>1.) discard; float core=exp(-r*r*60.), halo=exp(-r*r*7.)*(1.-r*r);
-    if(vK.x==0.){ float b=.72+.28*sin(uTime*2.3+vK.y*40.)*sin(uTime*1.3+vK.y*17.); a=core*2.6+halo*.55*b; c=mix(vec3(1.,.42,.08),vec3(1.,.82,.45),core); }
-    else if(vK.x==1.){ float w=fract(uTime*.33+vK.y), ring=exp(-pow((r-w)*22.,2.))*(1.-w)*.9; a=core*3.4+halo*.7+ring; c=mix(vec3(1.,.24,.36),vec3(1.,.80,.74),core); }
-    else if(vK.x==4.){ float ray=exp(-abs(vQ.x)*20.)*exp(-abs(vQ.y)*3.)+exp(-abs(vQ.y)*20.)*exp(-abs(vQ.x)*3.); a=core*3.+halo*.5+ray*1.5*(1.-r); c=mix(vec3(1.,.62,.10),vec3(1.,.90,.55),core); }
-    else { float ray=exp(-abs(vQ.x)*26.)*exp(-abs(vQ.y)*4.)+exp(-abs(vQ.y)*26.)*exp(-abs(vQ.x)*4.); a=core*2.+halo*.28+ray*.42*(1.-r); c=mix(vec3(.50,.72,1.),vec3(.95,.98,1.),core); }
-    if(vK.w>.5) a+=exp(-pow((r-.82)*26.,2.))*1.4; }
-  o=vec4(c*a*vK.z*day*1.5,0.); }`
+void main(){ float r=length(vQ), dim=vK.z, far=smoothstep(12.,70.,vF);
+  float nightScale=mix(.13,1.,far)*dim*1.5, dayScale=mix(.72,1.,far)*dim;
+  vec3 nc, dc; float na, da, absorb=0.;
+  if(vK.x==3.){ float y=vQ.y*.5+.5, x=abs(vQ.x), pulse=.82+.18*sin(uTime*1.7+vK.y*6.);
+    float nEnv=pow(max(1.-y,0.),1.5)*pulse, dEnv=pow(max(1.-y,0.),1.35)*pulse;
+    na=(exp(-x*x*90.)*1.5+exp(-x*x*9.)*.26)*nEnv*1.15; nc=mix(vec3(1.,.30,.42),vec3(1.,.55,.5),exp(-x*x*70.));
+    float shaft=exp(-x*x*65.), sheath=exp(-x*x*10.);
+    da=(shaft*3.2+sheath*.75)*dEnv; dc=mix(vec3(.92,.08,.22),vec3(1.,.48,.52),shaft);
+    absorb=clamp((shaft*.82+sheath*.36)*dEnv*smoothstep(0.,.06,y),0.,.88)*dim; }
+  else { if(r>1.) discard; float core=exp(-r*r*60.), halo=exp(-r*r*7.)*(1.-r*r), body=exp(-r*r*15.)*(1.-r*r), ink=exp(-r*r*6.)*(1.-r*r);
+    if(vK.x==0.){ float b=.72+.28*sin(uTime*2.3+vK.y*40.)*sin(uTime*1.3+vK.y*17.);
+      na=core*2.6+halo*.55*b; nc=mix(vec3(1.,.42,.08),vec3(1.,.82,.45),core);
+      da=core*3.8+body*2.4*b+halo*.45*b; dc=mix(vec3(1.,.26,.02),vec3(1.,.82,.26),core);
+      absorb=clamp(ink*.80+body*.65,0.,.92)*dayScale; }
+    else if(vK.x==1.){ float w=fract(uTime*.33+vK.y), ring=exp(-pow((r-w)*22.,2.))*(1.-w)*.9;
+      na=core*3.4+halo*.7+ring; nc=mix(vec3(1.,.24,.36),vec3(1.,.80,.74),core);
+      da=core*4.4+body*2.4+ring*2.4; dc=mix(vec3(.98,.10,.24),vec3(1.,.78,.72),core);
+      absorb=clamp(ink*.84+body*.72+ring*.68,0.,.94)*dayScale; }
+    else if(vK.x==4.){ float ray=exp(-abs(vQ.x)*20.)*exp(-abs(vQ.y)*3.)+exp(-abs(vQ.y)*20.)*exp(-abs(vQ.x)*3.);
+      na=core*3.+halo*.5+ray*1.5*(1.-r); nc=mix(vec3(1.,.62,.10),vec3(1.,.90,.55),core);
+      da=core*4.2+body*1.8+ray*2.5*(1.-r); dc=mix(vec3(1.,.52,.02),vec3(1.,.92,.48),core);
+      absorb=clamp((ink*.82+ray*.42*(1.-r)),0.,.92)*dayScale; }
+    else { float ray=exp(-abs(vQ.x)*26.)*exp(-abs(vQ.y)*4.)+exp(-abs(vQ.y)*26.)*exp(-abs(vQ.x)*4.);
+      na=core*2.+halo*.28+ray*.42*(1.-r); nc=mix(vec3(.50,.72,1.),vec3(.95,.98,1.),core);
+      da=core*3.6+body*1.5+ray*1.7*(1.-r); dc=mix(vec3(.16,.52,1.),vec3(.90,.96,1.),core);
+      absorb=clamp((ink*.80+ray*.38*(1.-r)),0.,.92)*dayScale; }
+    if(vK.w>.5){ float sel=exp(-pow((r-.82)*26.,2.)); na+=sel*1.4; da+=sel*2.2; absorb=max(absorb,sel*.78*dayScale); } }
+  o=mix(vec4(dc*da*dayScale,absorb),vec4(nc*na*nightScale,0.),uNight); }`
 
 /** Citations between islands, as currents of light over the sea. */
 export const LINK_VS =
