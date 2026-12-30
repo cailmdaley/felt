@@ -152,7 +152,16 @@ func unreadClaude(root, id string) ([]UnreadLine, error) {
 			case "queue-operation/enqueue":
 				queue = append(queue, UnreadLine{At: row.Timestamp, Text: row.Content})
 			case "queue-operation/remove":
-				take(func(l UnreadLine) bool { return l.Text == row.Content })
+				if !take(func(l UnreadLine) bool { return l.Text == row.Content }) {
+					if i := slices.IndexFunc(queue, func(l UnreadLine) bool { return l.Text == "" }); i >= 0 {
+						l := queue[i]
+						if row.Content != "" {
+							l.Text = row.Content
+						}
+						taken = append(taken, l)
+						queue = slices.Delete(queue, i, i+1)
+					}
+				}
 			case "queue-operation/dequeue":
 				dequeued++
 			case "queue-operation/popAll":

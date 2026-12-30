@@ -81,6 +81,8 @@ func TestUnreadLinesCarriedWhenAWorkerEnds(t *testing.T) {
 		"taken back into the editor":   {[]map[string]any{queueRow("enqueue", "draft"), queueRow("popAll", "draft")}, nil},
 		"past the inbox's retention":   {[]map[string]any{old}, nil},
 		"queued without its text":      {[]map[string]any{queueRow("enqueue", "")}, []string{"(The transcript records that a message was queued, but not its text, as for one sent from the Claude app or with an image. If it may matter, ask the human what it said.)"}},
+		"queued without text, absorbed and answered": {[]map[string]any{queueRow("enqueue", ""), queueRow("remove", "sent from app"), reply}, nil},
+		"queued without text, absorbed as session ends": {[]map[string]any{reply, queueRow("enqueue", ""), queueRow("remove", "sent from app")}, []string{"sent from app"}},
 		"only machine lines":           {[]map[string]any{queueRow("enqueue", notice), queueRow("enqueue", "[from shuttle]\nx")}, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
