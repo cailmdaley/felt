@@ -204,7 +204,7 @@ export const helpSections: readonly HelpSection[] = [
   { title: 'Map', note: 'On the Fleet Map (/map). Click or tap land to select; double-click or scroll to zoom.', rows: [
     row(['W'], 'What needs you and what is running', []),
     row(['T'], 'The shape of the notes, and where they need tending', []),
-    row(['J'], 'Go to the next thread that needs you', []),
+    row(['J', 'K'], 'Step through an active filter, or go to the next thread that needs you', []),
     row(['R'], 'Go to the next thread that is running', []),
     row(['S'], 'Start work at the place selected', []),
     row(['N'], 'Show or hide place names', []),
@@ -214,7 +214,7 @@ export const helpSections: readonly HelpSection[] = [
     row(['⇧↑', '⇧↓'], 'Tilt the map: along the ground, or from above', []),
     row(['+', '-'], 'Zoom in / out', []),
     row(['0'], 'Fit the whole world, facing north', []),
-    row(['Esc'], 'Close search, options or selection', []),
+    row(['Esc'], 'Close search, options, selection or active filter', []),
     row(['?'], 'This guide', []),
   ] },
   { title: MAP_FINGERS, rows: [

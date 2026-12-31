@@ -373,7 +373,7 @@ void main(){ vec2 q=vec2(gl_VertexID&1,(gl_VertexID>>1)&1)*2.-1.; vec3 b=aP.xyz+
   vec3 p; bool beam=aK.x==1.&&gl_InstanceID>=0&&aK.y<0.;
   if(beam){ float w=clamp(.55,px*mix(16.,13.,uNight),px*42.), t=max(13.,px*230.); vec3 s=normalize(cross(vec3(0.,1.,0.),uEye-b)); p=b+s*q.x*w+vec3(0.,(q.y*.5+.5)*t,0.); }
   // never so large on screen that it hides the building it marks
-  else { float lo=aK.x==1.?mix(34.,30.,uNight):aK.x==4.?mix(30.,26.,uNight):aK.x==0.?mix(24.,19.,uNight):mix(19.,15.,uNight);
+  else { float lo=aK.x==1.?mix(34.,30.,uNight):aK.x==4.?mix(30.,26.,uNight):aK.x==0.?mix(24.,19.,uNight):aK.x==5.?mix(22.,16.,uNight):mix(25.,20.,uNight);
     float r=clamp(abs(aK.y),px*lo,px*(aK.x==1.?64.:48.)); p=b+uRight*q.x*r+uUp*q.y*r+normalize(uEye-b)*min(r*.6,d*.3); }
   vQ=q; vK=vec4(beam?3.:aK.x,aP.w,aK.z,aK.w); vF=d; gl_Position=uVP*vec4(p,1.); }`
 export const LIGHT_FS =
@@ -402,10 +402,14 @@ void main(){ float r=length(vQ), dim=vK.z, far=smoothstep(12.,70.,vF);
       na=core*3.+halo*.5+ray*1.5*(1.-r); nc=mix(vec3(1.,.62,.10),vec3(1.,.90,.55),core);
       da=core*4.2+body*1.8+ray*2.5*(1.-r); dc=mix(vec3(1.,.52,.02),vec3(1.,.92,.48),core);
       absorb=clamp((ink*.82+ray*.42*(1.-r)),0.,.92)*dayScale; }
-    else { float ray=exp(-abs(vQ.x)*26.)*exp(-abs(vQ.y)*4.)+exp(-abs(vQ.y)*26.)*exp(-abs(vQ.x)*4.);
-      na=core*2.+halo*.28+ray*.42*(1.-r); nc=mix(vec3(.50,.72,1.),vec3(.95,.98,1.),core);
-      da=core*3.6+body*1.5+ray*1.7*(1.-r); dc=mix(vec3(.16,.52,1.),vec3(.90,.96,1.),core);
-      absorb=clamp((ink*.80+ray*.38*(1.-r)),0.,.92)*dayScale; }
+    else if(vK.x==5.){
+      na=core*2.0+halo*.38; nc=mix(vec3(.45,.78,.76),vec3(.92,.98,.97),core);
+      da=core*2.6+body*1.65+halo*.35; dc=mix(vec3(.08,.58,.56),vec3(.82,.96,.93),core);
+      absorb=clamp(ink*.84+body*.64,0.,.90)*dayScale; }
+    else { float ray=exp(-abs(vQ.x)*17.)*exp(-abs(vQ.y)*3.2)+exp(-abs(vQ.y)*17.)*exp(-abs(vQ.x)*3.2);
+      na=core*2.6+halo*.48+ray*.85*(1.-r); nc=mix(vec3(.24,.76,1.),vec3(.92,.99,1.),core);
+      da=core*3.2+body*1.9+halo*.42+ray*2.2*(1.-r); dc=mix(vec3(.04,.52,.92),vec3(.82,.97,1.),core);
+      absorb=clamp((ink*.88+body*.72+ray*.45*(1.-r)),0.,.95)*dayScale; }
     if(vK.w>.5){ float sel=exp(-pow((r-.82)*26.,2.)); na+=sel*1.4; da+=sel*2.2; absorb=max(absorb,sel*.78*dayScale); } }
   o=mix(vec4(dc*da*dayScale,absorb),vec4(nc*na*nightScale,0.),uNight); }`
 

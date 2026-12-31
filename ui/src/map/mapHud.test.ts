@@ -26,11 +26,11 @@ describe('MapHud UI SDK controls', () => {
       held = lensKey(held) === lensKey(lens) ? null : lens
       hud.showLens(held, held)
     })
-    const onPreview = vi.fn()
     const onMenuChange = vi.fn()
-    const hud = new MapHud({ onCrumb, onSearch, onNow, onLighting, onNames, onSpeed, onShortcuts, onHold, onPreview, onMenuChange })
+    const hud = new MapHud({ onCrumb, onSearch, onNow, onLighting, onNames, onSpeed, onShortcuts, onHold, onMenuChange })
     hud.setLighting('auto')
     hud.setChips(true)
+    hud.setCounts({ working: 4, ask: 2, review: 7 })
     hud.setHosts(['basalt', 'kelvin'], () => '#888')
     const root = document.createElement('div')
     root.className = 'pg-map'
@@ -123,7 +123,20 @@ describe('MapHud UI SDK controls', () => {
     expect(hud.chips.getAttribute('role')).toBe('toolbar')
     const working = root.querySelector<HTMLButtonElement>('.map-chip[data-lens="state:working"]')!
     const asking = root.querySelector<HTMLButtonElement>('.map-chip[data-lens="state:ask"]')!
+    const review = root.querySelector<HTMLButtonElement>('.map-chip[data-lens="state:review"]')!
     const basalt = root.querySelector<HTMLButtonElement>('.map-host[data-lens="host:basalt"]')!
+
+    expect(root.querySelector('.map-chip[data-lens="state:tapestry"]')).toBeNull()
+    expect(working.querySelector('.map-chip-count')?.textContent).toBe('4')
+    expect(asking.querySelector('.map-chip-count')?.textContent).toBe('2')
+    expect(review.querySelector('.map-chip-count')?.textContent).toBe('7')
+    const chipTips = [...hud.chips.querySelectorAll('[role="tooltip"]')].map(el => el.textContent)
+    expect(chipTips).toContain('Open notes that nothing links to, untouched for 60 days.')
+    expect(chipTips).toContain('Finished threads awaiting your review. Click to highlight and step through.')
+
+    // Hovering a chip explains it and does not trigger a lens change.
+    working.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }))
+    expect(onHold).not.toHaveBeenCalled()
 
     working.focus()
     key(working, 'ArrowRight')

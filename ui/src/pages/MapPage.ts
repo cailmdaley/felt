@@ -381,7 +381,7 @@ export class MapPage {
   )
   /** What a still finger was told of, and where it is. */
   private asked: { target: Picked; p: Point } | null = null
-  private readonly walks: Record<WalkState, Walk> = { ask: new Walk(), working: new Walk() }
+  private readonly walks: Record<WalkState, Walk> = { ask: new Walk(), working: new Walk(), review: new Walk() }
   /** What a finger's last tap replaced, so the double-tap it may begin can put it back. */
   private beforeTap: string | null = null
   /** The places the breadcrumb names, from the continent down. */
@@ -429,14 +429,7 @@ export class MapPage {
         this.keymapHelp.open(this.coarse ? { title: 'Ways to move the map', section: MAP_FINGERS } : undefined)
       },
       onNow: () => (this.nowOpen ? this.clearPin() : this.openNow()),
-      onHold: lens => {
-        this.locked = lensKey(this.locked) === lensKey(lens) ? null : lens
-        if (this.searchOpen) this.closeSearch()
-        else this.setLens(this.locked)
-      },
-      onPreview: lens => {
-        if (!this.searchOpen) this.setLens(lens ?? this.locked)
-      },
+      onHold: lens => this.toggleLens(lens),
       onMenuChange: () => this.invalidate(),
     }, this.coarse)
     this.workDock = new WorkDock({
@@ -665,6 +658,45 @@ export class MapPage {
     this.hud.showLens(value, this.locked)
     this.dock.setLenses(this.el.classList.contains('lenses-open'), Boolean(this.locked))
     this.applyColors()
+    this.syncNext()
+  }
+
+  private clearLens(): void {
+    const wasTend = this.locked?.type === 'tend'
+    this.locked = null
+    if (this.searchOpen) this.closeSearch()
+    else this.setLens(null)
+    if (wasTend && this.nowOpen && this.side === 'notes') this.clearPin()
+  }
+
+  private toggleLens(lens: LensState): void {
+    const prev = this.locked
+    const off = lensKey(prev) === lensKey(lens)
+    this.locked = off ? null : lens
+    if (this.searchOpen) this.closeSearch()
+    else this.setLens(this.locked)
+    if (off) {
+      if (prev?.type === 'tend' && this.nowOpen && this.side === 'notes') this.clearPin()
+      return
+    }
+    if (lens.type === 'tend') {
+      this.openNow('notes', this.surface.narrow ? 'peek' : 'full')
+      return
+    }
+    if (prev?.type === 'tend' && this.nowOpen && this.side === 'notes') this.clearPin()
+    if (lens.type === 'state' && this.isWalkState(lens.value) && this.stops(lens.value).length === 0) {
+      this.showToast(this.emptyWalkMessage(lens.value), 1800)
+    } else if (lens.type === 'state' && lens.value === 'resting' && !(this.atlas?.fibers ?? []).some(f => f.state === 'resting')) {
+      this.showToast('No threads are resting right now', 1800)
+    }
+  }
+
+  private isWalkState(state: string | null | undefined): state is WalkState {
+    return state === 'ask' || state === 'working' || state === 'review'
+  }
+
+  private emptyWalkMessage(state: WalkState): string {
+    return state === 'ask' ? 'Nothing is asking for you' : state === 'working' ? 'Nothing is working right now' : 'Nothing is awaiting review'
   }
 
   /** The lens row above the phone's bar. */
@@ -674,18 +706,19 @@ export class MapPage {
     this.syncCover()
   }
 
-  // ── Walking what asks and what works ──────────────────────────────────────
+  // ── Walking what asks, works and awaits review ────────────────────────────
 
   private stops(state: WalkState): Array<Stop & { at: Place }> {
     return (this.atlas?.fibers ?? []).filter(f => f.state === state).map(f => ({ id: f.id, at: this.standing(f) }))
   }
 
-  private walk(state: WalkState): void {
+  private walk(state: WalkState, dir: 1 | -1 = 1): void {
     const stops = this.stops(state)
     const from = screenToTable(this.flight?.to ?? this.view, this.vp(), this.middle())
-    const stop = this.walks[state].next(stops, from, this.surface.isOpen ? (this.pinned?.id ?? null) : null)
+    const selected = this.surface.isOpen ? (this.pinned?.id ?? null) : null
+    const stop = dir > 0 ? this.walks[state].next(stops, from, selected) : this.walks[state].prev(stops, from, selected)
     if (stop) this.walkTo(state, stop)
-    else this.showToast(state === 'ask' ? 'Nothing is asking for you' : 'Nothing is working right now', 1800)
+    else this.showToast(this.emptyWalkMessage(state), 1800)
   }
 
   private walkTo(state: WalkState, stop: Stop): void {
@@ -697,13 +730,22 @@ export class MapPage {
     this.syncNext()
   }
 
-  /** The Next tab shows beside a panel, or over a peeking sheet, whose thread is one of several asking or working. */
+  /** The Next tab shows for an active steppable filter, or beside a panel/sheet whose thread is one of several in the same state. */
   private syncNext(): void {
-    const state = this.pinned && 'state' in this.pinned ? this.pinned.state : null
-    const stops = state === 'ask' || state === 'working' ? this.stops(state) : []
+    const lensState = this.locked?.type === 'state' && this.isWalkState(this.locked.value) ? this.locked.value : null
+    const pinnedState = this.pinned && 'state' in this.pinned && this.isWalkState(this.pinned.state) ? this.pinned.state : null
+    const sheet = this.el.dataset.sheet ?? 'closed'
+    if (lensState) {
+      const stops = this.stops(lensState)
+      const hidden = this.coarse && sheet === 'full'
+      const seen = pinnedState === lensState && this.surface.isOpen ? Math.max(1, this.walks[lensState].seen(stops)) : 0
+      this.dock.setNext(!hidden && stops.length > 0 ? { state: lensState, seen, total: stops.length } : null)
+      return
+    }
+    const stops = pinnedState ? this.stops(pinnedState) : []
     this.dock.setNext(
-      (state === 'ask' || state === 'working') && stops.length > 1 && ['peek', 'panel'].includes(this.el.dataset.sheet ?? '')
-        ? { state, seen: Math.max(1, this.walks[state].seen(stops)), total: stops.length }
+      pinnedState && stops.length > 1 && ['peek', 'panel'].includes(sheet)
+        ? { state: pinnedState, seen: Math.max(1, this.walks[pinnedState].seen(stops)), total: stops.length }
         : null,
     )
   }
@@ -1133,12 +1175,17 @@ export class MapPage {
   private dress(worldRebuilt: boolean, attachLabels = true): void {
     const atlas = this.atlas!
     this.hud.setChips(atlas.continents.some(c => Boolean(c.shared)))
+    const working = atlas.fibers.filter(f => f.state === 'working').length
+    const ask = atlas.fibers.filter(f => f.state === 'ask').length
+    const review = atlas.fibers.filter(f => f.state === 'review').length
+    this.hud.setCounts({ working, ask, review })
     this.hud.setNow(needsYou(atlas.fibers).length > 0)
-    this.dock.setAny({ ask: atlas.fibers.some(f => f.state === 'ask'), working: atlas.fibers.some(f => f.state === 'working') })
+    this.dock.setAny({ ask: ask > 0, working: working > 0 })
     this.syncHosts()
     this.populate()
     if (attachLabels) this.createLabels()
     this.applyColors()
+    this.syncNext()
     if (this.pinned) this.refreshPinnedSelection(worldRebuilt)
     else if (this.nowOpen) this.renderSelection()
     // An open search reads threads' states and hosts afresh
@@ -1172,7 +1219,7 @@ export class MapPage {
     }
     if (n.isTile || n.isPlainFiber) return false
     if (lens.type === 'host') return (n.origin || n.host) === lens.value
-    return lens.value === 'tapestry' ? Boolean(n.hasTapestry) : n.state === lens.value
+    return n.state === lens.value
   }
 
   /** Lights the threads, and quiets what the lens does not find. */
@@ -1206,9 +1253,14 @@ export class MapPage {
     this.invalidate()
   }
 
-  /** The light of every thread that runs or asks; a held lens dims the ones it does not find. A finished one shines only when it is picked or looked for. */
+  /** The light of every thread that runs or asks; a held lens dims the ones it does not find. Finished and resting ones shine when looked for. */
   private lights(): Light[] {
-    const kinds: Partial<Record<PlacedCity['state'], LightKind>> = { working: 'working', ask: 'ask', review: 'review' }
+    const kinds: Partial<Record<PlacedCity['state'], LightKind>> = {
+      working: 'working',
+      ask: 'ask',
+      review: 'review',
+      resting: 'resting',
+    }
     const pinned = this.pinned ? this.selectionKey(this.pinned) : ''
     const stars = this.newlyFound().map((f): Light => ({ ...this.whereIs(f.note), kind: 'found', size: 2.4 }))
     return stars.concat((this.atlas?.fibers ?? []).flatMap((f): Light[] => {
@@ -1219,6 +1271,7 @@ export class MapPage {
       const found = !plain && this.matches(f)
       const selected = pinned === this.selectionKey(f)
       if (kind === 'review' && !found && !selected) return []
+      if (kind === 'resting' && !(this.lens?.type === 'state' && this.lens.value === 'resting')) return []
       return [{ x: at.x, z: at.z, y: at.y, kind, dim: plain || found ? 1 : DIMMED, selected }]
     }))
   }
@@ -1855,7 +1908,7 @@ export class MapPage {
       this.hud.setNames(saved.names)
       this.dock.setNames(saved.names)
     }
-    if (saved.lens) {
+    if (saved.lens && !(saved.lens.type === 'state' && saved.lens.value === 'tapestry')) {
       this.locked = saved.lens
       this.setLens(saved.lens)
     }
@@ -2120,6 +2173,7 @@ export class MapPage {
     const n = l.node
     if (!n) return false
     if (lens?.type === 'search' && lens.cityIds.has(n.id) && lens.cityIds.size <= 18) return true
+    if (lens?.type === 'state' && this.matches(n)) return true
     if (!this.showNames) return false
     // A region's threads are what selecting it is for when names are on.
     if (town.has(n.id) && this.matches(n)) return true
@@ -2385,7 +2439,8 @@ export class MapPage {
         ((l.kind === 'continent' && Boolean(l.continent && this.lens.contIds.has(l.continent.id))) ||
           (l.kind === 'area' && Boolean(rid && this.lens.areaIds.has(rid))) ||
           (l.kind === 'node' && Boolean(l.node && this.lens.cityIds.has(l.node.id))))
-      const budgetExempt = sel || isAncestor || isSearchHit || (l.kind === 'continent' && upp > TIER0)
+      const isStateHit = this.lens?.type === 'state' && l.kind === 'node' && Boolean(l.node && this.matches(l.node))
+      const budgetExempt = sel || isAncestor || isSearchHit || isStateHit || (l.kind === 'continent' && upp > TIER0)
       if (!budgetExempt && placedBudgetCount >= maxNames) {
         l.el.style.display = 'none'
         continue
@@ -2859,6 +2914,7 @@ export class MapPage {
     this.surface.header.replaceChildren()
     this.rdBody.replaceChildren()
     this.syncCrumbs()
+    this.syncNext()
   }
 
   private clearSelected(): void {
@@ -3245,7 +3301,7 @@ export class MapPage {
   }
 
   /** Show, with nothing selected, what needs the human and what is running, or the shape of the notes. */
-  private openNow(side: 'now' | 'notes' = 'now'): void {
+  private openNow(side: 'now' | 'notes' = 'now', detent: 'peek' | 'full' = 'full'): void {
     if (!this.atlas) return
     this.untell()
     this.clearSelected()
@@ -3254,8 +3310,9 @@ export class MapPage {
     this.hud.setNowOpen(true)
     this.landscape?.setLights(this.lights())
     this.renderSelection()
-    this.surface.open('full')
+    this.surface.open(detent)
     this.syncCrumbs()
+    this.syncNext()
     this.invalidate()
   }
 
@@ -4145,6 +4202,9 @@ export class MapPage {
       } else if (this.pinned || this.nowOpen) {
         e.preventDefault()
         this.clearPin()
+      } else if (this.locked) {
+        e.preventDefault()
+        this.clearLens()
       }
       return
     }
@@ -4171,7 +4231,13 @@ export class MapPage {
       else this.openNow('notes')
     } else if (e.key === 'j' || e.key === 'J') {
       e.preventDefault()
-      this.goNextNeed()
+      if (this.locked?.type === 'state' && this.isWalkState(this.locked.value)) this.walk(this.locked.value, 1)
+      else this.goNextNeed()
+    } else if (e.key === 'k' || e.key === 'K') {
+      if (this.locked?.type === 'state' && this.isWalkState(this.locked.value)) {
+        e.preventDefault()
+        this.walk(this.locked.value, -1)
+      }
     } else if (e.key === 'r' || e.key === 'R') {
       e.preventDefault()
       this.walk('working')

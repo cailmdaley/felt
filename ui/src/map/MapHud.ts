@@ -27,10 +27,14 @@ export interface HudHooks {
   onShortcuts(): void
   /** A lens chip or host was tapped: hold it, or let it go when it was held. */
   onHold(lens: LensState): void
-  /** A hover or focus previews a lens; null ends the preview. */
-  onPreview(lens: LensState | null): void
   /** The options popover opened or closed. */
   onMenuChange(): void
+}
+
+export interface ChipCounts {
+  working: number
+  ask: number
+  review: number
 }
 
 /** Letters of a place's name that fit across a phone at the title's size. */
@@ -39,22 +43,26 @@ const LONG_NAME = 16
 /** A lens's identity: a search for "working" is not the Working chip. */
 export const lensKey = (lens: LensState | null): string => (lens ? `${lens.type}:${lens.value}` : '')
 
-const canHover = (): boolean => typeof matchMedia === 'function' && matchMedia('(hover: hover)').matches
-
 interface LensEntry {
   toggle: HTMLElementTagNameMap['ui-toggle']
   button: HTMLButtonElement
+  count?: HTMLSpanElement
 }
 
-function withTooltip(button: HTMLButtonElement, text: string): HTMLElementTagNameMap['ui-tooltip'] {
+function withTooltip(
+  child: HTMLElement,
+  text: string,
+  side: 'top' | 'bottom' = 'bottom',
+  align: 'center' | 'end' = 'end',
+): HTMLElementTagNameMap['ui-tooltip'] {
   const tip = document.createElement('ui-tooltip')
   tip.setAttribute('type', 'description')
   const trigger = document.createElement('ui-tooltip-trigger')
-  trigger.append(button)
+  trigger.append(child)
   const content = document.createElement('ui-tooltip-content')
   content.className = 'map-tip'
-  content.setAttribute('side', 'bottom')
-  content.setAttribute('align', 'end')
+  content.setAttribute('side', side)
+  content.setAttribute('align', align)
   content.setAttribute('side-offset', '8')
   content.textContent = text
   tip.append(trigger, content)
@@ -89,6 +97,7 @@ export class MapHud {
   private chipKey = ''
   private lastShown: LensState | null = null
   private lastHeld: LensState | null = null
+  private counts: ChipCounts = { working: 0, ask: 0, review: 0 }
 
   constructor(hooks: HudHooks, finger = false) {
     this.hooks = hooks
@@ -231,28 +240,61 @@ export class MapHud {
     this.namesToggle.pressed = show
   }
 
-  /** Redraw the chips: Working, Asking, Resting, Tapestry, Untended, and Shared when any territory is. */
+  /** Redraw the chips: Working, Asking, Review, Resting, Untended, and Shared when any territory is. */
   setChips(shared: boolean): void {
     const key = String(shared)
     if (key === this.chipKey) return
     this.chipKey = key
     this.chipToggles.clear()
     this.chips.replaceChildren()
-    const items: Array<[SignName, string, LensState]> = [
-      ['working', 'Working', { type: 'state', value: 'working' }],
-      ['asking', 'Asking', { type: 'state', value: 'ask' }],
-      ['resting', 'Resting', { type: 'state', value: 'resting' }],
-      ['tapestry', 'Tapestry', { type: 'state', value: 'tapestry' }],
-      ['untended', 'Untended', { type: 'tend', value: 'untended' }],
+    const items: Array<[SignName, string, LensState, string, keyof ChipCounts | undefined]> = [
+      ['working', 'Working', { type: 'state', value: 'working' }, 'Active threads running now. Click to highlight and step through.', 'working'],
+      ['asking', 'Asking', { type: 'state', value: 'ask' }, 'Threads waiting for your answer. Click to highlight and step through.', 'ask'],
+      ['review', 'Review', { type: 'state', value: 'review' }, 'Finished threads awaiting your review. Click to highlight and step through.', 'review'],
+      ['resting', 'Resting', { type: 'state', value: 'resting' }, 'Open threads paused at rest. Click to light them on the map.', undefined],
+      ['untended', 'Untended', { type: 'tend', value: 'untended' }, 'Open notes that nothing links to, untouched for 60 days.', undefined],
     ]
-    if (shared) items.push(['shared', 'Shared', { type: 'shared', value: 'shared' }])
-    for (const [icon, label, lens] of items) {
+    if (shared) items.push(['shared', 'Shared', { type: 'shared', value: 'shared' }, 'Territory shared across the collaboration.', undefined])
+    for (const [icon, label, lens, tip, countKey] of items) {
       const entry = this.lensToggle(lens, 'map-chip')
-      entry.button.append(sign(icon), document.createTextNode(label))
+      const line = document.createElement('span')
+      line.className = 'map-chip-label'
+      const word = document.createElement('span')
+      word.className = 'map-chip-word'
+      word.textContent = label
+      line.append(word)
+      if (countKey) {
+        const count = document.createElement('span')
+        count.className = 'map-chip-count'
+        line.append(count)
+        entry.count = count
+      }
+      entry.button.append(sign(icon), line)
       this.chipToggles.set(lensKey(lens), entry)
-      this.chips.append(entry.toggle)
+      this.chips.append(withTooltip(entry.toggle, tip, 'top', 'center'))
     }
+    this.applyCounts()
     this.showLens(this.lastShown, this.lastHeld)
+  }
+
+  /** Live counts on Working, Asking and Review. */
+  setCounts(counts: ChipCounts): void {
+    this.counts = counts
+    this.applyCounts()
+  }
+
+  private applyCounts(): void {
+    for (const [key, field] of [
+      ['state:working', 'working'],
+      ['state:ask', 'ask'],
+      ['state:review', 'review'],
+    ] as const) {
+      const entry = this.chipToggles.get(key)
+      if (!entry?.count) continue
+      const n = this.counts[field]
+      entry.count.textContent = String(n)
+      entry.button.classList.toggle('empty', n === 0)
+    }
   }
 
   setHosts(hosts: string[], color: (host: string) => string): void {
@@ -302,12 +344,6 @@ export class MapHud {
     button.type = 'button'
     button.className = className
     button.dataset.lens = key
-    button.onmouseenter = () => {
-      if (canHover()) this.hooks.onPreview(lens)
-    }
-    button.onmouseleave = () => {
-      if (canHover()) this.hooks.onPreview(null)
-    }
     toggle.addEventListener('pressedchange', () => this.hooks.onHold(lens))
     toggle.append(button)
     return { toggle, button }

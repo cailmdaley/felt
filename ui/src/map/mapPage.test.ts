@@ -1102,4 +1102,73 @@ describe('MapPage', () => {
     expect(tip.style.display).toBe('block')
     expect(tip.textContent).toContain(fiber.name)
   })
+
+  it('shows live counts on Working/Asking/Review, steps with Next and J/K, lights Resting, and opens Notes on Untended', async () => {
+    const { page, p, call } = open(mountShown())
+    await settle()
+    const chip = (lens: string) => page.el.querySelector<HTMLButtonElement>(`.map-chip[data-lens="${lens}"]`)!
+    expect(chip('state:tapestry')).toBeNull()
+    const atlas = p.atlas!
+    const counts = {
+      working: atlas.fibers.filter(f => f.state === 'working').length,
+      ask: atlas.fibers.filter(f => f.state === 'ask').length,
+      review: atlas.fibers.filter(f => f.state === 'review').length,
+    }
+    expect(chip('state:working').querySelector('.map-chip-count')?.textContent).toBe(String(counts.working))
+    expect(chip('state:ask').querySelector('.map-chip-count')?.textContent).toBe(String(counts.ask))
+    expect(chip('state:review').querySelector('.map-chip-count')?.textContent).toBe(String(counts.review))
+
+    // Hovering a chip changes no lens.
+    chip('state:review').dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }))
+    expect(p.lens).toBeNull()
+
+    // Clicking Review lights review threads, shows Next review, and steps forward/back with J/K.
+    chip('state:review').click()
+    await settle()
+    const lights = () => call('lights') as Array<{ kind: string; dim?: number }>
+    expect(lights().filter(l => l.kind === 'review').length).toBe(counts.review)
+    expect(lights().filter(l => l.kind === 'working').every(l => (l.dim ?? 1) < 1)).toBe(true)
+    const next = page.el.querySelector<HTMLButtonElement>('.map-next')!
+    expect(next.hidden).toBe(false)
+    expect(next.textContent).toBe(`Next review · ${counts.review}`)
+
+    const press = (key: string) => window.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+    press('j')
+    const first = p.pinned?.id
+    expect(first).toBeTruthy()
+    expect(next.textContent).toBe(`Next review · 1 of ${counts.review}`)
+    press('j')
+    const second = p.pinned?.id
+    expect(second).not.toBe(first)
+    press('k')
+    expect(p.pinned?.id).toBe(first)
+
+    // Escape closes selection first, then clears the active filter.
+    press('Escape')
+    expect(p.pinned).toBeNull()
+    expect(p.lens).toMatchObject({ type: 'state', value: 'review' })
+    press('Escape')
+    expect(p.lens).toBeNull()
+    expect(next.hidden).toBe(true)
+
+    // Resting threads have no light by default, and shine softly while Resting is active.
+    expect(lights().filter(l => l.kind === 'resting')).toHaveLength(0)
+    chip('state:resting').click()
+    await settle()
+    expect(lights().filter(l => l.kind === 'resting').length).toBeGreaterThan(0)
+    chip('state:resting').click()
+    await settle()
+    expect(lights().filter(l => l.kind === 'resting')).toHaveLength(0)
+
+    // Untended opens the Notes upkeep list alongside the sprawl overlay and closes it on toggle-off.
+    chip('tend:untended').click()
+    await settle()
+    expect(p.lens).toMatchObject({ type: 'tend', value: 'untended' })
+    expect(page.el.querySelector('.map-surface')!.classList.contains('open')).toBe(true)
+    expect(page.el.querySelector('.map-surface [role="tab"][aria-selected="true"]')?.textContent).toBe('Notes')
+    chip('tend:untended').click()
+    await settle()
+    expect(p.lens).toBeNull()
+    expect(page.el.querySelector('.map-surface')!.classList.contains('open')).toBe(false)
+  })
 })

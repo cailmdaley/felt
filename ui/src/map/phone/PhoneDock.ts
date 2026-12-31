@@ -6,7 +6,7 @@
 import { sign, type SignName } from '../signs.js'
 import type { Beacon } from './beacons.js'
 
-export type WalkState = 'ask' | 'working'
+export type WalkState = 'ask' | 'working' | 'review'
 
 export interface DockHooks {
   onSearch(): void
@@ -67,7 +67,7 @@ export class PhoneDock {
   }
 
   /** Which walks lead anywhere: a button with no thread to go to is dimmed. */
-  setAny(any: Record<WalkState, boolean>): void {
+  setAny(any: Record<'ask' | 'working', boolean>): void {
     for (const [state, b] of [['ask', this.ask], ['working', this.working]] as const) {
       b.classList.toggle('none', !any[state])
       const what = state === 'ask' ? 'asking for you' : 'working'
@@ -85,11 +85,14 @@ export class PhoneDock {
     this.lenses.classList.toggle('held', held)
   }
 
-  /** The tab that walks on from the thread in the sheet; null hides it. */
+  /** The tab that walks on from the thread in the sheet or an active lens; null hides it. */
   setNext(walk: { state: WalkState; seen: number; total: number } | null): void {
     this.walking = walk?.state ?? null
     this.next.hidden = !walk
-    if (walk) this.next.textContent = `Next ${walk.state === 'ask' ? 'asking' : 'working'} · ${walk.seen} of ${walk.total}`
+    if (walk) {
+      const label = walk.state === 'ask' ? 'asking' : walk.state === 'working' ? 'working' : 'review'
+      this.next.textContent = walk.seen > 0 ? `Next ${label} · ${walk.seen} of ${walk.total}` : `Next ${label} · ${walk.total}`
+    }
   }
 
   setBeacons(beacons: Beacon[]): void {

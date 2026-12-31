@@ -1467,6 +1467,27 @@ html.map-page body {
   height: 38px;
 }
 
+.pg-map .map-chip-label {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+}
+
+.pg-map .map-chip-count {
+  font: 500 var(--type-meta)/var(--leading-solid) var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--hud-gold);
+}
+
+.pg-map .map-chip.empty:not([data-pressed]) {
+  color: var(--hud-muted);
+}
+
+.pg-map .map-chip.empty:not([data-pressed]) .map-chip-count {
+  color: var(--hud-muted);
+  opacity: 0.72;
+}
+
 .pg-map .map-chip.selected,
 .pg-map .map-chip[data-pressed] {
   color: var(--hud-gold);
@@ -2250,10 +2271,18 @@ html.map-page body {
   z-index: 21;
 }
 
-/* Over the compass, against the panel. */
-.pg-map[data-sheet='panel'] .map-next {
+/* Over the compass on desktop, or against the panel. */
+.pg-map:not(.has-dock) .map-next {
   right: var(--cover-right, 0px);
   bottom: calc(env(safe-area-inset-bottom, 0px) + 122px);
+}
+
+.pg-map.has-dock[data-sheet='closed'] .map-next {
+  bottom: calc(var(--dock-bottom) + var(--dock-h) + 8px);
+}
+
+.pg-map.has-dock.lenses-open[data-sheet='closed'] .map-next {
+  bottom: calc(var(--dock-bottom) + var(--dock-h) + 88px);
 }
 
 .pg-map .map-next[hidden] {

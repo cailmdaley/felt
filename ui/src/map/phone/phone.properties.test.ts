@@ -122,4 +122,17 @@ describe('a walk', () => {
       opts,
     )
   })
+
+  it('steps back to the previous stop in the walk', () => {
+    const stops: Stop[] = [
+      { id: 'a', at: { x: 0, z: 0 } },
+      { id: 'b', at: { x: 10, z: 0 } },
+      { id: 'c', at: { x: 30, z: 0 } },
+    ]
+    const w = new Walk()
+    const first = w.next(stops, { x: 0, z: 0 })!
+    const second = w.next(stops, first.at, first.id)!
+    const back = w.prev(stops, second.at, second.id)!
+    expect(back.id).toBe(first.id)
+  })
 })
