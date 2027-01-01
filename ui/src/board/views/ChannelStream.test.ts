@@ -21,7 +21,7 @@ const worker = card({ id: 'fam/sub', uid: 'S', name: 'Sub worker', orchestrator:
 const channel: Channel = {
   key: 'family:F', name: 'fam', title: 'Family chair', misc: false, seat: chair, spelling: '',
   declarers: [], members: [chair, worker], heads: [chair], everyone: [chair, worker], families: ['F'],
-  newest: 0, waiting: true, active: now, pinned: false, hidden: 0, listed: true,
+  newest: 0, waiting: true, owed: 0, open: 0, active: now, pinned: false, hidden: 0, listed: true,
 }
 const post = (id: string, ago: number, over: Partial<BoardRecord> = {}): BoardRecord =>
   ({ id, kind: 'post', fiber: 'S', by: { fiber: 'S' }, to: { label: 'human' }, text: `Line ${id}.`, timestamp: now - ago, originName: 'local', ...over })
@@ -32,13 +32,13 @@ function drawn(records: BoardRecord[], { files = [], host = {}, seen, scope = ch
   const stream = new ChannelStream({ shuttleBase: '', awake: () => true, openCard: vi.fn(), openFile: vi.fn(), lead: async () => undefined, onRedraw: vi.fn(), ...host })
   streams.push(stream)
   document.body.append(stream.el)
-  if (seen !== undefined) stream.reset(seen)
+  if (seen !== undefined) stream.reset({ here: seen })
   const input = { key: scope.key, label: '#fam', whole, everyone: scope.everyone, running: runningIn(scope), waits: new Map(), records, launches: (c: { uid?: string }) => c.uid === 'S' ? [now - 60_000] : [], parentOf: () => undefined, now }
   stream.render(input)
   return { stream, input }
 }
 
-it('ChannelStream renders posts, asks, stations and margin ink; a post that waits on nothing is history with no ✓, and an ask\'s ✓ withdraws it', () => {
+it('ChannelStream renders posts, asks, stations and margin ink; a post that waits on nothing is history with no ✓, and an ask\'s ✓ puts it down', () => {
   const openCard = vi.fn(), clearLine = vi.fn()
   const { stream } = drawn([post('r1', 10_000, { text: 'First measurement done.' })], { host: { openCard, clearLine } })
   const items = [...stream.el.querySelectorAll<HTMLElement>('.kbn-ch-item')]
@@ -51,7 +51,7 @@ it('ChannelStream renders posts, asks, stations and margin ink; a post that wait
 
   expect(items[0]!.querySelector('.kbn-ch-clear')).toBeNull()
   const check = items[1]!.querySelector<HTMLButtonElement>('.kbn-ch-clear')!
-  expect([check.title, check.getAttribute('aria-label')]).toStrictEqual(['Clear question: withdraw ask, stays in channel', 'Clear Sub worker\'s question'])
+  expect([check.title, check.getAttribute('aria-label')]).toStrictEqual(['Mark read: the question stays open, here and on the Desk', 'Mark Sub worker\'s question read'])
   check.click()
   expect(clearLine).toHaveBeenCalledTimes(1)
   expect([clearLine.mock.calls[0][0].kind, check.disabled]).toStrictEqual(['ask', true])
@@ -121,7 +121,7 @@ it('opens at New when what is new runs past a screen, else at the foot', () => {
   streams.push(tall)
   document.body.append(tall.el)
   geometry(tall, 600)
-  tall.reset(now - 52_000)
+  tall.reset({ here: now - 52_000 })
   const { input } = drawn(records)
   tall.render(input)
   expect([tall.el.scrollTop, tall.following]).toStrictEqual([588, false])
@@ -130,7 +130,7 @@ it('opens at New when what is new runs past a screen, else at the foot', () => {
   streams.push(short)
   document.body.append(short.el)
   geometry(short, 1_800)
-  short.reset(now - 52_000)
+  short.reset({ here: now - 52_000 })
   short.render(input)
   expect([short.el.scrollTop, short.following]).toStrictEqual([2_000, true])
 })
@@ -159,7 +159,7 @@ it('reads what it shows once it rests: the newest arrival in sight and its files
   // Reset to another scope, a pending look is dropped.
   awake = true
   stream.look()
-  stream.reset(now)
+  stream.reset({ here: now })
   vi.advanceTimersByTime(400)
   expect(onSeen).toHaveBeenCalledTimes(1)
 })
@@ -173,7 +173,7 @@ it('holds initial positioning and read settlement until family history is ready'
   Object.defineProperty(stream.el, 'scrollHeight', { configurable: true, get: () => 2_000 })
   Object.defineProperty(stream.el, 'clientHeight', { configurable: true, get: () => 400 })
   vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get').mockImplementation(function (this: HTMLElement) { return this.classList.contains('kbn-ch-new') ? 600 : 0 })
-  stream.reset(now - 52_000)
+  stream.reset({ here: now - 52_000 })
   // Provisional render (only synthetic ask) while family history is still loading: neither scrolls to foot nor marks read.
   const provisional = drawn([]).input
   stream.render({ ...provisional, ready: false })

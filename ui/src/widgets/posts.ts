@@ -26,16 +26,19 @@ const PAGE = 'channels'
 /** The foot, which leads there and to the other pages, and the most of those. */
 const FOOT = 41, PAGES = 20
 
+/** Whether a post waits on the human and is not put down: what the widget counts. */
+const unread = (item: Item): boolean => item.waiting && !item.read
+
 export function posts(
   cards: readonly KanbanCard[], index: ThreadIndex, records: readonly BoardRecord[], waits: Waits,
-  o: { now: number; night: boolean; reachMs: number; dismissed?: readonly string[]; pinned?: ReadonlyMap<string, number> },
+  o: { now: number; night: boolean; reachMs: number; readLine?: (uid: string) => number; dismissed?: readonly string[]; pinned?: ReadonlyMap<string, number> },
 ): Subject {
   const { now, night } = o, ink = night ? board.night : board.day
   const channels = composeChannels({ cards, parentOf: card => index.parentOf(card), dismissed: o.dismissed ?? [], pinned: o.pinned ?? new Map(), waits, now })
-  const said = channels.flatMap(channel => composeStream({ channel, records, files: [], waits, launches: () => [], now, reachMs: o.reachMs })
+  const said = channels.flatMap(channel => composeStream({ channel, records, files: [], waits, read: { channel: {}, line: o.readLine ?? (() => -Infinity) }, launches: () => [], now, reachMs: o.reachMs })
     .flatMap((entry): Said[] => entry.kind === 'station' ? [] : [{ item: entry, channel }]))
     .sort((a, b) => b.item.at - a.item.at)
-  const waiting = said.filter(each => each.item.waiting).length
+  const waiting = said.filter(each => unread(each.item)).length
   // What a thread said twice (a close, and the post that tells of it) takes one place.
   const once = new Set<string>(), told = said.filter(({ item }) => { const key = `${item.card.id} ${wordsOf(item).slice(0, 80)}`; return !once.has(key) && !!once.add(key) })
   const line = (card: KanbanCard): string => ink(`--kbn-line-${lineHue(card)}`), quiet = ink('--kbn-ink-soft', 0.84)
@@ -49,7 +52,7 @@ export function posts(
 
   /** The newest post, on the Lock Screen, and how many others wait. */
   function lockOf(item: Item): Omit<Lock, 'count' | 'word'> {
-    const name = slug(item.card), more = waiting - (item.waiting ? 1 : 0)
+    const name = slug(item.card), more = waiting - (unread(item) ? 1 : 0)
     return { head: name, side: more ? `${more} more` : '', body: clip(wordsOf(item), LOCK_WORDS), line: more ? `${name} and ${more} more` : name, open: address(item.card) }
   }
 
@@ -73,7 +76,7 @@ export function posts(
     /** How many posts wait on the pages after this one, and in which channels. */
     function foot(): Sheet['draw'] {
       const sheet = new Sheet()
-      const left = told.slice((page + 1) * many).filter(each => each.item.waiting), held = new Map<string, number>(), y = h - 16
+      const left = told.slice((page + 1) * many).filter(each => unread(each.item)), held = new Map<string, number>(), y = h - 16
       for (const { channel } of left) if (!channel.misc) held.set(channel.name, (held.get(channel.name) ?? 0) + 1)
       const more = left.length ? `${left.length} more` : 'Channels', face = tight ? 'sign 600' : 'sign 400', size = tight ? 14 : 13
       if (small) return sheet.text(39, y, w - 39 - EDGE - PAGER, face, size, quiet, more).draw
@@ -108,7 +111,7 @@ export function posts(
     function hang(sheet: Sheet, item: Item, from: number, drop: Point, hue: string): void {
       const wander = random(item.id)
       const fibre = ribbon(bezier([from, 1 + 4 * wander()], [from + 3 * wander(), drop[1] + 1], [drop[0] - 9, drop[1] - 1 + 4 * wander()], drop, 7), u => 2.4 - 1.3 * u)
-      sheet.put(['fill', fibre, hue]).disc(drop[0], drop[1], item.waiting ? 4.6 : 3.8, item.waiting ? ink('--kbn-owed-bright') : hue)
+      sheet.put(['fill', fibre, hue]).disc(drop[0], drop[1], unread(item) ? 4.6 : 3.8, unread(item) ? ink('--kbn-owed-bright') : hue)
     }
   }
 

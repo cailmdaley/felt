@@ -19,6 +19,7 @@ import (
 	"github.com/cailmdaley/felt/internal/progstatus"
 	"github.com/cailmdaley/felt/internal/quota"
 	"github.com/cailmdaley/felt/internal/sysenv"
+	"github.com/oklog/ulid/v2"
 	"github.com/spf13/cobra"
 )
 
@@ -142,7 +143,7 @@ func newApp(env *sysenv.Env) *app {
 		sentCopyLockWait:          sentCopyLockWait,
 		hookCopyBudget:            hookCopyBudget,
 		daemonLifecycleTimeout:    daemonPostTimeout,
-		boardEntropy:              rand.Reader,
+		boardEntropy:              ulid.Monotonic(rand.Reader, 0), // Records of one command sort as they were written.
 		eventNow:                  time.Now,
 		eventReceiverPID:          messaging.HookReceiverPID,
 		eventProcessBirth:         messaging.ProcessBirthToken,

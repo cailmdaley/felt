@@ -1,6 +1,6 @@
 import { hasLiveWorker, personName, type KanbanCard } from './KanbanTypes.js'
-import { clearable, lastActive, wantOf, type Waits } from './attention.js'
-import { arrived, type BoardRecord } from './boardFeed.js'
+import { lastActive, unreadWant, wantOf, wantReach, type Waits } from './attention.js'
+import { arrived, readBy, type BoardRecord, type ReadMark } from './boardFeed.js'
 import { latestSends, type SentFile } from './sentFiles.js'
 import { cardNamed, threadState } from './threads.js'
 
@@ -31,10 +31,14 @@ export interface Channel {
   everyone: KanbanCard[]
   /** The uids of the families its live members belong to, each family's top-level; the catch-all's are those of its listed members. */
   families: string[]
-  /** When the newest wait began, or 0 when nothing waits. */
+  /** When the newest unread wait began, or 0 when there is none. */
   newest: number
-  /** Something in it waits on the human. */
+  /** Something in it that waits on the human is unread. */
   waiting: boolean
+  /** How many of its members wait on the human, unread. */
+  owed: number
+  /** How many wait on the human still, already read. */
+  open: number
   /** Its members' latest activity, drafts aside. */
   active: number
   pinned: boolean
@@ -74,7 +78,8 @@ export const officeOf = (role: string | undefined): string => role?.split('/')[0
  * it, or whose name is `misc`, speaks in the catch-all. A named channel is
  * written as its name, lowercased with hyphens for spaces (`The Mill` is
  * `the-mill`). Something in it waits when a member waits on the human
- * (`wantOf`). It is in the rail while something in it waits or it is pinned,
+ * (`wantOf`) and that is unread (`unreadWant`). It is in the rail while a
+ * member waits, read or not, or it is pinned,
  * or while a member past its draft was active within {@link RECENT_MS}; the
  * catch-all is never pinned. A pin counts until a later unpin; a hide counts
  * until a later show or a later wait.
@@ -87,6 +92,10 @@ export function composeChannels(input: {
   pinned: ReadonlyMap<string, number>
   /** What waits on the human ({@link BoardFeed.waiting}). */
   waits: Waits
+  /** Up to when a fiber's lines are read ({@link BoardFeed.readLine}); omitted, nothing is. */
+  readLine?: (uid: string) => number
+  /** The board's reach ({@link BoardFeed.reachMs}). */
+  reachMs?: number
   now: number
 }): Channel[] {
   const { cards, parentOf, dismissed, pinned, now } = input
@@ -160,7 +169,9 @@ export function composeChannels(input: {
     const heads = members.filter(card => !inside(card).length)
     const seat = misc ? undefined : eldest(seats.filter(card => card.shuttleKind !== 'standing')) ?? eldest(seats) ?? eldest(heads) ?? eldest(members)!
     const wantAt = (card: KanbanCard): number => wantOf(card, input.waits)?.at ?? 0
-    const newest = Math.max(0, ...members.map(wantAt))
+    const wants = members.flatMap(card => { const want = wantOf(card, input.waits); return want ? [{ card, want }] : [] })
+    const unread = wants.filter(({ card, want }) => unreadWant(wantReach(card, want, input.waits), input.readLine?.(fiberOf(card)) ?? -Infinity, now - (input.reachMs ?? Infinity)))
+    const newest = Math.max(0, ...unread.map(({ want }) => want.at))
     const past = members.filter(card => card.column !== 'drafts')
     const active = Math.max(0, ...past.map(lastActive))
     const isPinned = !misc && (pinned.get(key) ?? -Infinity) > since('pin', key)
@@ -173,8 +184,8 @@ export function composeChannels(input: {
       key, name: misc ? MISC : key.slice(8).replace(/ /g, '-'), title: seat?.name ?? 'Every constitution without a channel', misc, seat, spelling,
       declarers, members, heads, everyone,
       families: [...new Set(speaking.map(card => fiberOf(topOf(card))))],
-      newest, waiting, active, pinned: isPinned, hidden,
-      listed: !hidden && (waiting || isPinned || now - active <= RECENT_MS),
+      newest, waiting, owed: unread.length, open: wants.length - unread.length, active, pinned: isPinned, hidden,
+      listed: !hidden && (wants.length > 0 || isPinned || now - active <= RECENT_MS),
     })
   }
   return channels.sort((a, b) => Number(a.misc) - Number(b.misc) || a.name.localeCompare(b.name))
@@ -230,8 +241,8 @@ export interface Item {
   files: SentFile[]
   /** It waits on the human now. */
   waiting: boolean
-  /** A waiting post's line, which the human may clear by hand. */
-  clears?: string
+  /** The human has read it: in sight, or put down by hand. One that waits, waits still. */
+  read?: boolean
   /** The life of its thread it was said in, when the stream draws that life as a line. */
   line?: string
 }
@@ -277,6 +288,8 @@ export interface StreamInput {
   files: readonly SentFile[]
   /** What waits on the human ({@link BoardFeed.waiting}). */
   waits: Waits
+  /** Up to when the channel is read, and each fiber's lines; omitted, nothing is. */
+  read?: { channel: ReadMark; line: (uid: string) => number }
   launches: (card: KanbanCard) => readonly number[]
   now: number
   reachMs: number
@@ -365,7 +378,7 @@ export function composeStream(input: StreamInput): Entry[] {
       const mergedFiles = dupIndex >= 0
         ? latestSends([...list!.splice(dupIndex, 1)[0].files, ...attachedFiles], file => `${file.host ?? ''}\u0000${file.fullPath}`)
         : attachedFiles
-      say({ kind, id: record.id, card, at: record.timestamp, arrived: arrived(record), text: displayText, files: mergedFiles, waiting, ...partyOf(record), ...waiting && clearable(want) ? { clears: fiberOf(card) } : {} })
+      say({ kind, id: record.id, card, at: record.timestamp, arrived: arrived(record), text: displayText, files: mergedFiles, waiting, ...partyOf(record) })
     } else if ((kind === 'post' || (kind === 'close' && !record.verdict)) && (text || hasFiles)) {
       const attachedFiles = attached(record)
       say({ kind, id: record.id, card, at: record.timestamp, arrived: arrived(record), text, files: attachedFiles, waiting: false, ...partyOf(record) })
@@ -377,7 +390,7 @@ export function composeStream(input: StreamInput): Entry[] {
     if (!want || items.get(fiberOf(card))?.some(item => item.waiting)) continue
     const kind = ({ ask: 'ask', review: 'close', post: 'post', blocked: 'blocked' } as const)[want.kind]
     const text = want.kind === 'review' ? card.reviewMark?.note ?? '' : want.text
-    say({ kind, id: `${want.kind}:${fiberOf(card)}:${want.at}`, card, at: want.at, arrived: want.at, text, files: [], waiting: true, ...clearable(want) ? { clears: fiberOf(card) } : {} })
+    say({ kind, id: `${want.kind}:${fiberOf(card)}:${want.at}`, card, at: want.at, arrived: want.at, text, files: [], waiting: true })
   }
   // Every send is a line; a worker's sends this close together are one item.
   const sends = files.filter(file => file.timestamp >= reach && !claimed.has(file)).sort((a, b) => a.timestamp - b.timestamp)
@@ -397,6 +410,7 @@ export function composeStream(input: StreamInput): Entry[] {
       item.at = item.arrived = item.files.at(-1)!.timestamp
       item.text = [...new Set(item.files.flatMap(file => file.caption?.trim() || []))].join(' · ')
     }
+    item.read = isRead(input, item)
     stream.push(item)
   }
   for (const card of channel.everyone) {
@@ -425,18 +439,32 @@ function byRef(cards: readonly KanbanCard[]): Map<string, KanbanCard> {
 }
 
 /**
- * How many of a channel's items ({@link composeStream}) arrived after `seen`.
- * An item arrives with a record, a send or a wait of the channel's own, so
- * where none of those is newer nothing is composed: a rail of channels read
- * to their ends costs a glance at each.
+ * Whether an item is read. One that waits on the human is read only by hand
+ * (or answered or judged, when it no longer waits): having it in sight leaves
+ * it unread. Any other is read with its channel, or with its fiber's line.
  */
-export function unreadIn(input: StreamInput, seen: number): number {
-  const { channel, records, files, waits } = input
+function isRead(input: StreamInput, item: Item): boolean {
+  const line = input.read?.line(fiberOf(item.card)) ?? -Infinity
+  if (!item.waiting) return item.at <= line || readBy(input.read?.channel ?? {}, item)
+  const want = wantOf(item.card, input.waits)
+  return !!want && !unreadWant(wantReach(item.card, want, input.waits), line, input.now - input.reachMs)
+}
+
+/**
+ * How many of a channel's items ({@link composeStream}) are unread: those that
+ * wait on the human ({@link Channel.owed}) and the rest. Reading any of them
+ * never raises either count. The rest are counted only where
+ * a record or a send is newer than the channel's mark: a rail of channels read
+ * to their ends composes nothing.
+ */
+export function unreadIn(input: StreamInput): number {
+  const { channel, records, files, waits } = input, mark = input.read?.channel ?? {}
   const own = byRef(channel.everyone)
-  const news = records.some(record => arrived(record) > seen)
-    || files.some(file => file.timestamp > seen && !!file.uid && own.has(file.uid))
-    || channel.everyone.some(card => (wantOf(card, waits)?.at ?? -Infinity) > seen)
-  return news ? composeStream(input).filter(entry => entry.kind !== 'station' && entry.arrived > seen).length : 0
+  const fresh = (uid: string | undefined, line: { at: number; arrived: number }): boolean =>
+    !!uid && own.has(uid) && !readBy(mark, line) && line.at > (input.read?.line(uid) ?? -Infinity)
+  const news = records.some(record => (LINES[record.kind] || record.kind === 'human') && waits.get(record.fiber ?? '')?.id !== record.id && fresh(record.fiber, { at: record.timestamp, arrived: arrived(record) }))
+    || files.some(file => fresh(file.uid, { at: file.timestamp, arrived: file.timestamp }))
+  return channel.owed + (news ? composeStream(input).filter(entry => entry.kind !== 'station' && !entry.waiting && !entry.read).length : 0)
 }
 
 /** The threads running in a channel now: each with a live worker, once per fiber. */

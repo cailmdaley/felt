@@ -43,7 +43,9 @@ export function post(item: Item, { now, dot, open, grouped = false, actions = []
   row.dataset.slug = name
   if (item.line) row.dataset.line = item.line
   row.dataset.fiber = fiberOf(card)
-  row.toggleAttribute('data-waiting', item.waiting)
+  // Waiting and unread it is gold; waiting and read, only its edge is.
+  row.toggleAttribute('data-waiting', item.waiting && !item.read)
+  row.toggleAttribute('data-open', item.waiting && item.read)
   row.toggleAttribute('data-grouped', grouped)
   const who = el('button', 'kbn-ch-who', name) as HTMLButtonElement
   who.type = 'button'

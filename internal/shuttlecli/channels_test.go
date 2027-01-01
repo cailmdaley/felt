@@ -17,6 +17,27 @@ func TestChannelsDismissWritesBoardRecord(t *testing.T) {
 	}
 }
 
+func TestChannelsDismissWritesEachKeyInOrder(t *testing.T) {
+	t.Parallel()
+	env, sink, _ := sendFileTestEnv(t)
+	if _, _, err := executeIn(t, env, "", "channels", "dismiss", "clear:U:5", "read:U:5", "read:channel:the mill:9"); err != nil {
+		t.Fatal(err)
+	}
+	var keys []string
+	last := ""
+	for _, record := range readBoardRecords(t, sink) {
+		// The daemon orders marks of one instant by their ids.
+		if record.ID <= last {
+			t.Fatalf("id %s does not follow %s", record.ID, last)
+		}
+		last = record.ID
+		keys = append(keys, record.Kind+" "+record.Text)
+	}
+	if want := []string{"dismissed clear:U:5", "dismissed read:U:5", "dismissed read:channel:the mill:9"}; !slices.Equal(keys, want) {
+		t.Fatalf("records: %q", keys)
+	}
+}
+
 func TestChannelsPinWritesBoardRecord(t *testing.T) {
 	t.Parallel()
 	env, sink, _ := sendFileTestEnv(t)

@@ -51,7 +51,7 @@ it('draws a moved card in the section it was dropped on, from wherever it can be
 })
 
 function desk(cards: KanbanCard[], waits = new Map<string, Wait>()) {
-  const root = document.createElement('div'), clear = vi.fn(async () => undefined), said: Array<[string, boolean]> = []
+  const root = document.createElement('div'), clear = vi.fn(() => undefined), said: Array<[string, boolean]> = []
   document.body.append(root)
   const mover = new DeskMover({
     base: '', board: { waiting: waits, clear }, served: each => cards.find(other => other.id === each.id), refresh: vi.fn(), say: (text, undo) => said.push([text, !!undo]), changed: () => draw(),

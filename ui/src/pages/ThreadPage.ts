@@ -1,4 +1,5 @@
 import { bindAvoidKeyboard } from '@ui-sdk/core'
+import { wantOf, wantReach } from '../board/attention.js'
 import { composeStream, fiberOf, runningIn, type Channel, type Item } from '../board/channels.js'
 import { clockTime } from '../sdk/civilDay.js'
 import { CONVERSATION_OPENING_CHANGED, type WorkerOpener } from '../board/conversationOpening.js'
@@ -10,12 +11,11 @@ import { HumanMessageIds } from '../board/humanMessageId.js'
 import { isAgentCard } from '../board/KanbanModalShared.js'
 import { hasLiveWorker, type KanbanCard } from '../board/KanbanTypes.js'
 import type { CompositeEntry } from '../board/KanbanComposite.js'
-import { withdrawQuestion } from '../board/lifecycleWrites.js'
 import { lastSaid } from '../board/said.js'
 import { workerOpener } from '../board/sessionHistory.js'
 import { slug } from '../board/threadOutline.js'
 import { basename, fileBytesUrl, renderMarkdown } from '../board/utils.js'
-import { ChannelStream, withdraws } from '../board/views/ChannelStream.js'
+import { ChannelStream } from '../board/views/ChannelStream.js'
 import { cardNamed } from '../board/threads.js'
 import { createWorkerStarter, sendWorkerReview } from '../board/workerStart.js'
 import { parseRoute } from '../board/workspace/boardRoute.js'
@@ -290,7 +290,7 @@ export class ThreadPage {
       openLink: (_card, key, href) => this.link(key, href),
       lead: card => this.leads.of(card),
       said: card => { const root = feed.index.rootOf(card); return lastSaid(card, feed.index, feed.board.records([root.uid ?? root.id])) },
-      clearLine: (item, done) => { void this.clearLine(item, done) },
+      clearLine: item => this.markLineRead(item),
       verdict: (item, target, done) => {
         this.acts.run(item.card, target === 'tempered' ? 'temper' : 'discard')
         for (const node of done.closest('.kbn-ch-actions')?.querySelectorAll<HTMLButtonElement>('.kbn-ch-verdict') ?? [done]) node.disabled = false
@@ -906,6 +906,8 @@ export class ThreadPage {
       families: [familyUid],
       newest: 0,
       waiting: false,
+      owed: 0,
+      open: 0,
       active: 0,
       pinned: false,
       hidden: 0,
@@ -916,6 +918,7 @@ export class ThreadPage {
       records,
       files: this.feed.sends.files,
       waits,
+      read: { channel: {}, line: uid => this.feed.board.readLine(uid) },
       launches: () => [],
       now,
       reachMs: this.feed.board.reachMs,
@@ -940,16 +943,10 @@ export class ThreadPage {
     })
   }
 
-  /** Settles a waiting line, which stays in the Posts: a worker's question is withdrawn, a post stops waiting. */
-  private async clearLine(item: Item, done: HTMLButtonElement): Promise<void> {
-    try {
-      if (withdraws(item)) await withdrawQuestion(this.opts.base, item.card, 'Clear failed')
-      else if (item.clears) await this.feed.board.clear(item.clears)
-      this.feed.refresh()
-    } catch {
-      done.disabled = false
-      this.say(`Could not clear ${slug(item.card)}'s line.`)
-    }
+  /** Puts a waiting line down, which stays in the Posts: a post is handled, a question or a close stays open. */
+  private markLineRead({ card }: Item): void {
+    const board = this.feed.board, want = wantOf(card, board.waiting)
+    if (want) board.putDown([{ uid: fiberOf(card), at: wantReach(card, want, board.waiting), post: want.kind === 'post' }])
   }
 
   private checkAutoAdvance(card: KanbanCard): void {

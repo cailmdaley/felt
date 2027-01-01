@@ -578,14 +578,10 @@ export async function fewAtATime<T, R>(items: readonly T[], limit: number, task:
 }
 
 /**
- * A waiting post's ✓, from any surface: the board clears it, then a toast
- * says so with an undo for a few seconds, which makes it wait again. A refused
- * clear throws; a refused undo says so.
+ * A waiting post's ✓, from any surface: the board clears it, and a toast
+ * says so with an undo for a few seconds, which makes it wait again.
  */
-export async function clearPost(board: BoardFeed, uid: string, name: string): Promise<void> {
-  const at = await board.clear(uid)
-  if (at === undefined) return
-  clearToast(`Cleared ${name}'s post.`, () => {
-    void board.unclear(uid, at).catch(() => showToast(`${name}'s post could not be brought back; it stays cleared.`, 'error'))
-  })
+export function clearPost(board: BoardFeed, uid: string, name: string): void {
+  const undo = board.clear(uid)
+  if (undo) clearToast(`Cleared ${name}'s post.`, undo)
 }

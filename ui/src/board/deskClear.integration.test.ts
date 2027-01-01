@@ -61,7 +61,7 @@ it('clears a post three levels down from its family card, and does nothing else:
   const asked = vi.mocked(fetch).mock.calls.slice(from).map(([url, init]) => [String(url), init?.method ?? 'GET'])
   expect(asked.filter(([, method]) => method === 'POST')).toStrictEqual([['/api/v1/channels/dismiss', 'POST']])
   expect(asked.filter(([url]) => /\/api\/v1\/(transition|lifecycle|kill|dispatch)\b/.test(url))).toStrictEqual([])
-  expect(JSON.parse(String(vi.mocked(fetch).mock.calls.find(([url]) => String(url).endsWith('/channels/dismiss'))![1]!.body))).toStrictEqual({ key: `clear:deep-uid:${posted}`, fiber: 'deep-uid' })
+  expect(JSON.parse(String(vi.mocked(fetch).mock.calls.find(([url]) => String(url).endsWith('/channels/dismiss'))![1]!.body))).toStrictEqual({ keys: [`clear:deep-uid:${posted}`] })
   // The family works again, and the reader opened nothing.
   expect(document.querySelector('[data-column="working"] .kbn-family[data-card-uid="hub-uid"]')).not.toBeNull()
   expect(document.querySelector('.kbn-modal')!.classList.contains('kbn-reader-open')).toBe(false)
@@ -79,7 +79,7 @@ it('offers to undo a clear for a few seconds: undo writes the unclear, and the p
   undo.click()
   await settle(); await settle()
   const writes = vi.mocked(fetch).mock.calls.slice(from).filter(([, init]) => init?.method === 'POST')
-  expect(writes.map(([url, init]) => [String(url), JSON.parse(String(init!.body))])).toStrictEqual([['/api/v1/channels/dismiss', { key: `unclear:deep-uid:${posted}`, fiber: 'deep-uid' }]])
+  expect(writes.map(([url, init]) => [String(url), JSON.parse(String(init!.body))])).toStrictEqual([['/api/v1/channels/dismiss', { keys: [`unclear:deep-uid:${posted}`] }]])
   expect(document.querySelector('[data-column="waiting"] .kbn-family-line[data-card-uid="deep-uid"] .kbn-ch-clear')).not.toBeNull()
   expect(document.querySelector('.shuttle-toast')).toBeNull()
 })

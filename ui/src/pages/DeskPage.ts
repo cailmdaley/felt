@@ -193,9 +193,7 @@ export class DeskPage {
       said: card => lastSaid(card, this.index, this.records.get(card.uid ?? card.id) ?? []),
       openDetail: (card, event) => this.pick(card, event),
       clear: card => {
-        void this.feed.board.clear(card.uid ?? card.id).catch((error: unknown) => {
-          this.say(error instanceof Error ? error.message : String(error))
-        })
+        this.feed.board.clear(card.uid ?? card.id)
       },
       acts: card => this.mover.moving(card) ? null : rowActs(card, this.acts, this.console),
       onNewIdeaClick: () => { void this.startThread() },

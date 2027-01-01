@@ -102,15 +102,16 @@
 /* The catch-all stands apart at the rail's foot, its name quieter than a declared channel's. */
 .kbn-ch-rail-item:has(> .kbn-ch-pick[data-misc]) { margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--kbn-rule); }
 .kbn-ch-pick[data-misc] .kbn-ch-pick-name { font-style: italic; }
-/* The rail's two counts read apart: how many lines wait on the human is a solid gold disc, the
-   Desk's owed colour; how many lines are new since this device last read the channel is a bare
-   ink numeral in a ring. */
+/* The rail's counts of unread lines: those that wait on the human on a solid gold disc, the Desk's owed
+   color, and the rest as an ink numeral in a ring. A channel read through with something still open in it carries
+   a small hollow gold ring and no number. */
 .kbn-ch-pick-mark, .kbn-ch-pick-unread {
   display: grid; place-items: center; flex: none; align-self: center; box-sizing: border-box; min-width: 17px; height: 17px; padding: 0 3px;
   border: 1px solid var(--kbn-ink-muted); border-radius: 9px; background: var(--kbn-paper);
   font: var(--type-meta)/var(--leading-solid) var(--font-sign); color: var(--kbn-ink-soft);
 }
 .kbn-ch-pick-mark { border-color: var(--kbn-owed-deep, var(--kbn-owed-bright)); background: var(--kbn-owed-bright); color: var(--kbn-paper); font-weight: 600; }
+.kbn-ch-pick-open { flex: none; align-self: center; box-sizing: border-box; width: 7px; height: 7px; margin-right: 5px; border: 1.5px solid var(--kbn-owed-bright); border-radius: 50%; }
 /* What waits on the human floats above the human's order, a little apart from it. */
 .kbn-ch-rail-item[data-waiting]:has(+ .kbn-ch-rail-item:not([data-waiting])) { margin-bottom: 8px; }
 .kbn-ch-pick-hidden { flex: none; font: var(--type-label)/var(--leading-ui) var(--font-serif); color: var(--kbn-ink-muted); }

@@ -2,7 +2,13 @@ defmodule ShuttleWeb.ChannelsController do
   @moduledoc "Durable channel dismissals, pins and order for the human's Channels view, carried by the fleet's board feeds."
   use Phoenix.Controller, formats: [:json]
 
-  alias Shuttle.{Board, CLI, RemoteTemporalRegistry}
+  alias Shuttle.{Board, BoardFamily, CLI, RemoteTemporalRegistry}
+
+  def dismiss(conn, %{"keys" => keys}) do
+    if is_list(keys) and keys != [] and Enum.all?(keys, &(is_binary(&1) and &1 != "")),
+      do: run(conn, ["channels", "dismiss" | keys]),
+      else: conn |> put_status(400) |> json(%{error: "keys must be dismissal keys"})
+  end
 
   def dismiss(conn, params), do: write(conn, "dismiss", params)
   def pin(conn, params), do: write(conn, "pin", params)
@@ -58,6 +64,8 @@ defmodule ShuttleWeb.ChannelsController do
       records
       |> Enum.filter(&(&1["kind"] == "dismissed"))
       |> Enum.map(& &1["text"])
+      # `/board/family` answers with what is read, folded.
+      |> Enum.reject(&BoardFamily.read_mark?/1)
       |> Enum.uniq()
       |> Enum.sort()
 

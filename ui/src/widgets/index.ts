@@ -3,7 +3,7 @@
 // and runs it beside the daemon, so what a widget shows is always what the
 // deployed board, Channels and Fleet Map would.
 import { LIVE_FEED } from '../board/archive.js'
-import { settleWaits, type BoardRecord, type Wait } from '../board/boardFeed.js'
+import { settleWaits, type BoardRecord, type ReadMark, type Wait } from '../board/boardFeed.js'
 import { parseCompositeFeed } from '../board/KanbanComposite.js'
 import { buildKanbanResponseFromComposite } from '../board/KanbanReadModel.js'
 import { boardCards, threadIndexFor } from '../board/threads.js'
@@ -40,7 +40,7 @@ export interface Ask {
 /** What the module asks of the daemon: a `GET` of its API, answered as parsed JSON. The same object again says that nothing changed. */
 export type Read = (path: string) => Promise<unknown>
 
-interface FamilyAnswer { records?: BoardRecord[]; reach_ms?: number; waiting?: Record<string, Wait> }
+interface FamilyAnswer { records?: BoardRecord[]; reach_ms?: number; waiting?: Record<string, Wait>; read?: Record<string, ReadMark> }
 interface RailAnswer { dismissed?: string[]; pinned?: Record<string, number> }
 
 const REACH_MS = 14 * 86_400_000
@@ -91,7 +91,7 @@ async function subject(ask: Ask, now: number, read: Read, standing: readonly str
   const board = buildKanbanResponseFromComposite(parseCompositeFeed(live), { nowMs: now }), index = threadIndexFor(board)
   const records = family.records ?? [], byId = new Map(records.map(record => [record.id, record])), waits = settleWaits(Object.entries(family.waiting ?? {}), id => byId.get(id))
   const cards = boardCards(board), shown = ask.view === 'desk' ? desk(index, waits, { now, night }) : posts(cards, index, records, waits, {
-    now, night, reachMs: family.reach_ms ?? REACH_MS, dismissed: rail?.dismissed, pinned: new Map(Object.entries(rail?.pinned ?? {})),
+    now, night, reachMs: family.reach_ms ?? REACH_MS, readLine: uid => Math.max(family.read?.[uid]?.here ?? -Infinity, family.read?.[uid]?.elsewhere ?? -Infinity), dismissed: rail?.dismissed, pinned: new Map(Object.entries(rail?.pinned ?? {})),
   })
   return withThreads(shown, cards, records, { now, night })
 }

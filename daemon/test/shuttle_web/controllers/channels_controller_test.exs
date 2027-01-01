@@ -64,6 +64,18 @@ defmodule ShuttleWeb.ChannelsControllerTest do
     assert_receive {:cli, ["channels", "dismiss", "ask:U:1", "--fiber", "U"]}
 
     assert api_conn()
+           |> put_req_header("content-type", "application/json")
+           |> post("/api/v1/channels/dismiss", Jason.encode!(%{keys: ["clear:U:1", "read:U:1"]}))
+           |> json_response(200) == %{"ok" => true}
+
+    assert_receive {:cli, ["channels", "dismiss", "clear:U:1", "read:U:1"]}
+
+    assert api_conn()
+           |> put_req_header("content-type", "application/json")
+           |> post("/api/v1/channels/dismiss", Jason.encode!(%{keys: []}))
+           |> json_response(400) == %{"error" => "keys must be dismissal keys"}
+
+    assert api_conn()
            |> post("/api/v1/channels/pin", %{key: "role:vizier"})
            |> json_response(200) == %{"ok" => true}
 
@@ -119,6 +131,7 @@ defmodule ShuttleWeb.ChannelsControllerTest do
     rows =
       for {id, at, kind, text} <- [
             {"local", now, "dismissed", "ask:U:1"},
+            {"read", now, "dismissed", "read:channel:the mill:1"},
             {"old", now - Shuttle.Board.retention_ms() - 1, "dismissed", "expired"},
             {"pin", now - 10, "pinned", "role:vizier"},
             {"pin-again", now, "pinned", "role:vizier"},

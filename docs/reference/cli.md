@@ -235,7 +235,7 @@ Inside a worker, omitting `<fiber>` targets the worker's own fiber (resolved fro
 | `shuttle version` | Print running daemon version or local Mix release version |
 | `shuttle attach <fiber>` | Attach tmux or select a Rex worker in the Rex app |
 | `shuttle uninstall <fiber>` | Remove the `shuttle:` block without touching fiber content or live workers |
-| `shuttle channels dismiss <key> [--fiber <uid>]` | Record a channel/line dismissal (`office:`, `pin:`, `hide:`, `show:`, `clear:`, `unclear:`, `line:`, `unline:`) |
+| `shuttle channels dismiss <key>... [--fiber <uid>]` | Record a channel/line dismissal (`office:`, `pin:`, `hide:`, `show:`, `clear:`, `unclear:`, `read:`, `unread:`, `line:`, `unline:`) |
 | `shuttle channels pin <key> [--fiber <uid>]` | Pin a channel in the Channels rail |
 | `shuttle channels order <key>...` | Persist Channels rail ordering across the fleet |
 

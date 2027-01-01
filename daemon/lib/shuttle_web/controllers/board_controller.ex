@@ -101,13 +101,16 @@ defmodule ShuttleWeb.BoardController do
                  viewer: nil,
                  records: [],
                  reach_ms: Board.retention_ms(),
-                 waiting: %{}
+                 waiting: %{},
+                 read: %{}
                }}
 
             context ->
               reach = now - Board.retention_ms()
               since_ms = max(since_ms, reach)
-              %{records: all_records, waiting: waiting} = family_board_data(versions, reach)
+              %{records: all_records, waiting: waiting, read: read} =
+                family_board_data(versions, reach)
+
               records = Enum.filter(all_records, &in_window?(&1, since_ms, since_by))
 
               :telemetry.execute([:shuttle, :board_family, :build], %{count: 1}, %{
@@ -118,7 +121,8 @@ defmodule ShuttleWeb.BoardController do
                context
                |> BoardFamily.compose_prepared(records, order: since_by)
                |> Map.put(:reach_ms, Board.retention_ms())
-               |> Map.put(:waiting, waiting)}
+               |> Map.put(:waiting, waiting)
+               |> Map.put(:read, read)}
           end
         end
     end
@@ -184,7 +188,13 @@ defmodule ShuttleWeb.BoardController do
 
               local = Board.all_since(reach)
               all_records = local ++ remote
-              built = %{records: all_records, waiting: BoardFamily.waiting(all_records)}
+
+              built = %{
+                records: all_records,
+                waiting: BoardFamily.waiting(all_records),
+                read: BoardFamily.read_marks(all_records)
+              }
+
               RuntimeCache.put(key, built, @family_cache_ms)
               built
           end

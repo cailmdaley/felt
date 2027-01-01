@@ -1,4 +1,5 @@
-import { getDaemonJson, postDaemonJson } from './daemonApi.js'
+import { getDaemonJson } from './daemonApi.js'
+import { MarkWrites } from './markWrites.js'
 
 /**
  * One family-board record as `GET /api/v1/board/family` serves it. `fiber` is
@@ -41,6 +42,26 @@ export function settleWaits(lines: Iterable<readonly [uid: string, line: Wait]>,
   return waits
 }
 
+/**
+ * Up to when something is read: `here` on this daemon's arrival clock, and
+ * `elsewhere` as marked through another host's daemon, which a line written by
+ * then was read by, whenever it arrived here.
+ */
+export interface ReadMark { here?: number; elsewhere?: number }
+const UNREAD: ReadMark = {}
+/** Whether a line is read up to `mark`. */
+export const readBy = (mark: ReadMark, line: { at: number; arrived: number }): boolean =>
+  line.arrived <= (mark.here ?? -Infinity) || line.at <= (mark.elsewhere ?? -Infinity)
+
+/** A mark made here, and once it is saved, until when it stands over the daemon's word. */
+interface Mine { at: number; until?: number }
+/** A mark's key: its verb, the channel key or fiber uid, and its time. */
+const MARK = /^(clear|unclear|read|unread):(.+):(\d+)$/
+/** How long a saved mark stands over the daemon's word: longer than any read already under way. */
+const SAVED_MS = 60_000
+/** How long what was read by sight waits for more of it before it is written. */
+const SIGHT_MS = 1_500
+
 /** When a record reached this daemon: its arrival, for a remote one, else its time. */
 export const arrived = (record: BoardRecord): number => record.received_at ?? record.timestamp
 
@@ -61,7 +82,8 @@ const OVERLAP_MS = 60_000
  * holds; `readBoard` asks once for every family's at once (what Find searches
  * across the board). Every answer also says, for the whole board, each fiber's line to the
  * human that nothing has handled (a post, a question or a close). `clear`
- * handles a line by hand. A listener hears a family whose records changed, or
+ * handles a line by hand, and `putDown` and `readChannel` mark what was read;
+ * every mark stands here at once and is written until the daemon has it ({@link MarkWrites}). A listener hears a family whose records changed, or
  * a change in what waits.
  */
 export class BoardFeed {
@@ -73,16 +95,22 @@ export class BoardFeed {
   /** The line each fiber addressed to the human and they have not handled, over the board's whole reach, as the newest read said. */
   private lines = new Map<string, Wait>()
   /** Each fiber's line the human cleared here, by its time: it stays handled whatever a read already under way says. */
-  private readonly cleared = new Map<string, number>()
-  /** Each fiber's newest undone clear written here: a clear after it must reach past it, or the undo voids it too. */
-  private readonly undone = new Map<string, number>()
-  /** Serializes clear/unclear HTTP writes per fiber so a rapid clear after an undo lands in order on the daemon. */
-  private readonly ops = new Map<string, Promise<unknown>>()
+  private readonly cleared = new Map<string, Mine>()
+  /** What the daemon says is read, by channel key or fiber uid. */
+  private marks: Readonly<Record<string, ReadMark>> = {}
+  private readSaid = ''
+  /** What was marked read here, which stands over {@link marks}; an undo stands as -Infinity. */
+  private readonly mine = new Map<string, Mine>()
+  private readonly writes: MarkWrites
   /** `lines`, less what was cleared here, each with its record once a family holds it. */
   private waits = new Map<string, Wait>()
   private readonly base: string
   private readonly listeners = new Set<() => void>()
-  constructor(base: string) { this.base = base }
+  constructor(base: string) {
+    this.base = base
+    this.writes = new MarkWrites(base, { saved: keys => this.yieldMarks(keys), changed: () => this.changed() })
+    this.resume()
+  }
 
   subscribe(listener: () => void): () => void {
     this.listeners.add(listener)
@@ -118,77 +146,107 @@ export class BoardFeed {
   }
   /** Draws `waits` again from the lines and the records; says whether what waits changed. */
   private settle(): boolean {
-    const standing = [...this.lines].filter(([uid, line]) => (this.cleared.get(uid) ?? -Infinity) < line.at)
+    const now = Date.now()
+    for (const held of [this.cleared, this.mine]) for (const [key, mark] of held) if (mark.until !== undefined && mark.until < now) held.delete(key)
+    const standing = [...this.lines].filter(([uid, line]) => (this.cleared.get(uid)?.at ?? -Infinity) < line.at)
     const waits = settleWaits(standing, id => this.record(id))
     const changed = waits.size !== this.waits.size || [...waits].some(([uid, wait]) => this.waits.get(uid)?.id !== wait.id || this.waits.get(uid)?.kind !== wait.kind)
     this.waits = waits
     return changed
   }
 
-  /** Runs `work` after any earlier clear/unclear write for `uid` has settled. */
-  private serialize<T>(uid: string, work: () => Promise<T>): Promise<T> {
-    const prev = this.ops.get(uid) ?? Promise.resolve()
-    const next = prev.then(work, work)
-    const settled = next.then(() => {}, () => {})
-    this.ops.set(uid, settled)
-    void settled.then(() => { if (this.ops.get(uid) === settled) this.ops.delete(uid) })
-    return next
+  /** Whether the daemon has said what is read. */
+  get knowsRead(): boolean { return this.readSaid !== '' }
+  /** Up to when a channel's lines or a fiber's line are read, by its key or uid. */
+  readUpTo(key: string): ReadMark {
+    const mine = this.mine.get(key), said = this.marks[key]
+    if (!mine) return said ?? UNREAD
+    // An undo made here takes back what the daemon has not yet been told of.
+    return mine.at === -Infinity ? UNREAD : { here: Math.max(mine.at, said?.here ?? -Infinity), elsewhere: said?.elsewhere }
+  }
+  /** Up to when a fiber's lines are read, by their own time. */
+  readLine(uid: string): number {
+    const { here = -Infinity, elsewhere = -Infinity } = this.readUpTo(uid)
+    return Math.max(here, elsewhere)
+  }
+  /** How many marks made here the daemon has failed to take; they stand, and are tried again. */
+  get unsaved(): number { return this.writes.unsaved }
+
+  /** Marks a channel's lines that had arrived by `at` read. Reading by sight writes at leisure, as it may move on at once. */
+  readChannel(key: string, at: number, leisurely = false): void {
+    if (at <= (this.readUpTo(key).here ?? -Infinity)) return
+    this.mine.set(key, { at })
+    this.writes.add([`read:${key}:${at}`], leisurely ? SIGHT_MS : 0)
+    this.changed()
+  }
+
+  /**
+   * Puts down each fiber's waiting line, all at once here and then in the
+   * daemon: it is read up to `at` (`read:<uid>:<ms>`), so it waits on without
+   * counting, and one that is a `post`, asking nothing more, is handled too
+   * (`clear:<uid>:<ms>`). What it returns takes all of it back.
+   */
+  putDown(lines: ReadonlyArray<{ uid: string; at: number; post: boolean }>): () => void {
+    const keys: string[] = [], undos: string[] = []
+    for (const { uid, at, post } of lines) {
+      const line = this.waits.get(uid)
+      if (post && line?.kind === 'post') keys.push(this.clearKey(uid, line.at))
+      this.mine.set(uid, { at })
+      keys.push(`read:${uid}:${at}`)
+    }
+    for (const key of keys) undos.push(`un${key}`)
+    this.write(keys)
+    return () => this.undo(undos)
   }
 
   /**
    * The human handles a fiber's line by hand: it stops waiting here at once,
    * and the daemon is told (a `clear:<uid>:<ms>` dismissal at the line's time,
-   * which handles that line and no later one). Answers the time it cleared to,
-   * which {@link unclear} takes back. A refused write waits again, and throws.
+   * which handles that line and no later one). What it returns takes it back.
    */
-  async clear(uid: string): Promise<number | undefined> {
+  clear(uid: string): (() => void) | undefined {
     const line = this.waits.get(uid)
     if (!line) return undefined
-    const at = Math.max(line.at, (this.undone.get(uid) ?? -1) + 1)
-    const before = this.cleared.get(uid)
-    this.cleared.set(uid, at)
-    this.settle()
-    this.changed()
-    try {
-      await this.serialize(uid, () => postDaemonJson(this.base, '/api/v1/channels/dismiss', { key: `clear:${uid}:${at}`, fiber: uid }, 'Clear failed'))
-    } catch (error) {
-      if (this.cleared.get(uid) === at) {
-        if (before === undefined) this.cleared.delete(uid)
-        else this.cleared.set(uid, before)
-        this.settle()
-        this.changed()
-      }
-      throw error
-    }
-    return at
+    const key = this.clearKey(uid, line.at)
+    this.write([key])
+    return () => this.undo([`un${key}`])
   }
 
-  /**
-   * Takes back a clear made here (its time, as {@link clear} answered): the
-   * line waits again at once, and the daemon is told (an `unclear:<uid>:<ms>`
-   * dismissal, which voids every clear up to it). A refused write stays
-   * cleared, and throws.
-   */
-  async unclear(uid: string, at: number): Promise<void> {
-    if (this.cleared.get(uid) !== at) return
-    const prevUndone = this.undone.get(uid)
-    this.cleared.delete(uid)
-    this.undone.set(uid, Math.max(prevUndone ?? -1, at))
+  private clearKey(uid: string, at: number): string {
+    this.cleared.set(uid, { at })
+    return `clear:${uid}:${at}`
+  }
+  private write(keys: readonly string[]): void {
+    this.writes.add(keys)
     this.settle()
     this.changed()
-    try {
-      await this.serialize(uid, () => postDaemonJson(this.base, '/api/v1/channels/dismiss', { key: `unclear:${uid}:${at}`, fiber: uid }, 'Undo failed'))
-    } catch (error) {
-      if (this.undone.get(uid) === at) {
-        if (prevUndone === undefined) this.undone.delete(uid)
-        else this.undone.set(uid, prevUndone)
-      }
-      if (!this.cleared.has(uid)) {
-        this.cleared.set(uid, at)
-        this.settle()
-        this.changed()
-      }
-      throw error
+  }
+  /** Takes marks back (`unclear:`, `unread:`), each voiding the marks of its line made before it, up to its time. */
+  private undo(keys: readonly string[]): void {
+    for (const key of keys) this.takeBack(key)
+    this.write(keys)
+  }
+  private takeBack(key: string): void {
+    const [, verb, uid] = MARK.exec(key)!
+    if (verb === 'unclear') this.cleared.delete(uid)
+    else this.mine.set(uid, { at: -Infinity })
+  }
+  /** Marks a page closed before they were saved stand here as they did there. */
+  private resume(): void {
+    for (const key of this.writes.pending) {
+      const [, verb, uid, ms] = MARK.exec(key) ?? []
+      if (verb === 'clear') this.cleared.set(uid, { at: Number(ms) })
+      else if (verb === 'read') this.mine.set(uid, { at: Number(ms) })
+      else if (verb) this.takeBack(key)
+    }
+  }
+  /** Once saved, a mark made here gives way to what the daemon says, which another device may have changed since. */
+  private yieldMarks(keys: readonly string[]): void {
+    const until = Date.now() + SAVED_MS
+    for (const key of keys) {
+      const [, verb, uid, ms] = MARK.exec(key) ?? []
+      const held = verb?.endsWith('clear') ? this.cleared.get(uid) : verb ? this.mine.get(uid) : undefined
+      if (held && held.at === (verb === 'unread' ? -Infinity : Number(ms))) held.until = until
     }
   }
 
@@ -208,12 +266,16 @@ export class BoardFeed {
   private pull(family: Family, which: string): void {
     if (family.pending) return
     family.pending = true
-    void getDaemonJson<{ family?: unknown; records?: BoardRecord[]; reach_ms?: number; waiting?: Record<string, Wait> }>(`${this.base}/api/v1/board/family?${which}&since_ms=${family.cursor - OVERLAP_MS}`).then(body => {
+    void getDaemonJson<{ family?: unknown; records?: BoardRecord[]; reach_ms?: number; waiting?: Record<string, Wait>; read?: Record<string, ReadMark> }>(`${this.base}/api/v1/board/family?${which}&since_ms=${family.cursor - OVERLAP_MS}`).then(body => {
       if (typeof body.reach_ms === 'number') this.reachMs = body.reach_ms
       const failed = family.failed, firstLoad = !family.loaded, reach = Date.now() - this.reachMs
       let moved = false
       // Every read the daemon resolves answers for the whole board, so the newest such answer stands; a family it could not resolve says nothing of the rest. The whole board's read always resolves.
-      if (body.family != null || family === this.board) this.lines = new Map(Object.entries(body.waiting ?? {}))
+      if (body.family != null || family === this.board) {
+        this.lines = new Map(Object.entries(body.waiting ?? {}))
+        const read = JSON.stringify(body.read ?? {})
+        if (read !== this.readSaid) { this.readSaid = read; this.marks = body.read ?? {}; moved = true }
+      }
       family.loaded = true
       family.failed = false
       for (const record of body.records ?? []) {

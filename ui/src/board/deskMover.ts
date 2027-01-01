@@ -102,7 +102,7 @@ export class DeskMover {
       await this.post(now, to)
       move.written = Date.now()
       // Moving a card answers a post it was waiting with, which no lifecycle write but a rest or a verdict says.
-      if (clearable(wantOf(now, this.opts.board.waiting))) await this.opts.board.clear(now.uid ?? now.id).catch(() => { /* It waits on; its ✓ is still there. */ })
+      if (clearable(wantOf(now, this.opts.board.waiting))) this.opts.board.clear(now.uid ?? now.id)
     } catch (error) {
       fail(`Could not move ${slug(card)}: ${error instanceof Error ? error.message : String(error)}`)
     }

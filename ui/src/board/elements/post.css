@@ -14,6 +14,10 @@
 .kbn-ch-item[data-waiting] {
   background: linear-gradient(to right, transparent var(--kbn-ch-tube), var(--kbn-owed-bright) 0, var(--kbn-owed-bright) calc(var(--kbn-ch-tube) + 2px), color-mix(in srgb, var(--kbn-owed-bright) 7%, transparent) 0);
 }
+/* Read but still open (a question unanswered, a close unjudged), it keeps a thin dashed edge of the gold. */
+.kbn-ch-item[data-open]:not([data-marked]) {
+  background: repeating-linear-gradient(to bottom, var(--kbn-owed-bright) 0 4px, transparent 4px 8px) var(--kbn-ch-tube) 0 / 1px 100% no-repeat;
+}
 .kbn-ch-item > .constitution-state-dot { position: absolute; top: 8px; left: calc(var(--kbn-ch-tube) - 14px); width: 14px; height: 24px; }
 /* On a line, the dot is the drop its fibre's collateral ends in: a small ellipse, each a little different, gold when it
    waits on the human, blue while it works, and hollow in the line's colour when quiet. */
@@ -29,7 +33,7 @@
 }
 .kbn-ch-who:hover { color: var(--kbn-ink-soft); }
 .kbn-ch-kind { font-variant-caps: all-small-caps; letter-spacing: var(--track-kicker); }
-.kbn-ch-item[data-waiting] .kbn-ch-kind { color: var(--kbn-owed-deep, var(--kbn-ink)); font-weight: 600; }
+.kbn-ch-item:is([data-waiting], [data-open]) .kbn-ch-kind { color: var(--kbn-owed-deep, var(--kbn-ink)); font-weight: 600; }
 /* Its head keeps one line: the slug in its line's colour, its office in small caps. */
 .kbn-ch-item-head { flex-wrap: nowrap; }
 .kbn-ch-who { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--line, var(--kbn-ink)); font-family: var(--font-sign); font-weight: 400; }

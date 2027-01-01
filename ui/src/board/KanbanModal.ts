@@ -946,14 +946,8 @@ export class KanbanModal {
     await this.fetchAndRender()
   }
 
-  /** A waiting post's ✓: the board clears it, offering to undo for a few seconds, and says so if the daemon refuses. */
-  private async clear(card: KanbanCard): Promise<void> {
-    try {
-      await clearPost(this.workspace!.board, card.uid ?? card.id, card.name)
-    } catch (err: unknown) {
-      this.showBanner(`Couldn't clear “${card.name}”'s post: ${errText(err)}`, 'error')
-    }
-  }
+  /** A waiting post's ✓: the board clears it, offering to undo for a few seconds. */
+  private clear(card: KanbanCard): void { clearPost(this.workspace!.board, card.uid ?? card.id, card.name) }
 
   private announce(msg: string): void {
     if (this.container) announce(msg)

@@ -2,12 +2,12 @@ import { announce } from '@ui-sdk/core'
 import '@ui-sdk/web/tooltip'
 import { retime } from '../elements/time.js'
 import { getDaemonJson, postDaemonJson } from '../daemonApi.js'
-import { withdrawQuestion, writeVerdict } from '../lifecycleWrites.js'
+import { writeVerdict } from '../lifecycleWrites.js'
 import type { KanbanCard } from '../KanbanTypes.js'
 import { boardCards, threadIndexFor } from '../threads.js'
 import { isMobileViewport } from '../mobile.js'
 import {
-  MISC, arranged, bygone, composeChannels, composeStream, fiberOf, runningIn, hideKey, railOrder, reordered, showKey, unpinKey, unreadIn,
+  MISC, RECENT_MS, arranged, bygone, composeChannels, composeStream, fiberOf, runningIn, hideKey, railOrder, reordered, showKey, unpinKey, unreadIn,
   type Channel, type Entry, type Item, type StreamInput,
 } from '../channels.js'
 import { createRailReorder, type RailReorder } from '../channelRail.js'
@@ -15,9 +15,10 @@ import { LEAVE_PX, RailMotion, SLOP_PX, SpentSwipe, WHEEL_IDLE_MS, WheelAxis } f
 import type { SwipeSignal } from '../workspace/PhoneGestures.js'
 import { openActionMenu } from '../conversationMenu.js'
 import { slug } from '../threadOutline.js'
-import { CLEAR_UNDO_MS, clearToast, fewAtATime, showToast } from '../utils.js'
+import { CLEAR_UNDO_MS, fewAtATime, showToast } from '../utils.js'
 import { channelPicker } from '../channelPicker.js'
-import { ATTENTION_ORDER, attentionOf, clearable, lastActive, wantOf, type Waits } from '../attention.js'
+import type { ReadMark } from '../boardFeed.js'
+import { ATTENTION_ORDER, attentionOf, lastActive, unreadWant, wantOf, wantReach, type Waits } from '../attention.js'
 import { confirmDialog, type ConfirmDialog } from '../ConfirmDialog.js'
 import { markSeen, subscribeSeen } from '../workspace/DocumentSeen.js'
 import { workerStopQuestion } from '../workspace/Verdicts.js'
@@ -31,10 +32,10 @@ import { keystrokeIsSpokenFor, registerView, type BoardViewPlugin, type ViewCont
 import { channelMatches, needleOf } from '../search/match.js'
 import { takeSidewaysWheel } from '../workspace/DocumentBridge.js'
 import type { FindScope } from '../search/scope.js'
-import { ChannelStream, rebuildChildren, withdraws } from './ChannelStream.js'
+import { ChannelStream, rebuildChildren } from './ChannelStream.js'
 import './ChannelsView.css'
 
-/** The newest arrival in each channel this device has had in sight: its ink ring counts what arrived since. */
+/** Where a device kept how far it had read each channel before the daemon kept it for all of them: handed over once. */
 const SEEN = 'shuttle.channels.seen:'
 /** Whether the desktop rail is put away on this device. */
 const RAIL = 'shuttle.channels.rail-hidden'
@@ -85,12 +86,14 @@ const ours = (card: KanbanCard): boolean => !card.from
 const stored = (key: string): string | null => { try { return localStorage.getItem(key) } catch { return null } }
 const store = (key: string, value: string): void => { try { localStorage.setItem(key, value) } catch { /* A convenience only. */ } }
 const forget = (key: string): void => { try { localStorage.removeItem(key) } catch { /* A convenience only. */ } }
-/** This device's seen marks and last channel for keys no channel has ({@link bygone}) go. */
-function forgetBygone(): void {
+/** The marks this device kept itself, taken out of its storage. */
+function takeSeen(): Array<[key: string, at: number]> {
   try {
-    const keys = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i) ?? '')
-    for (const key of keys) if ((key.startsWith(SEEN) && bygone(key.slice(SEEN.length))) || (key === LAST && bygone(stored(LAST) ?? ''))) forget(key)
-  } catch { /* A convenience only. */ }
+    const keys = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i) ?? '').filter(key => key.startsWith(SEEN))
+    const marks = keys.map((key): [string, number] => [key.slice(SEEN.length), Number(stored(key) ?? NaN)])
+    keys.forEach(forget)
+    return marks.filter(([key, at]) => !bygone(key) && Number.isSafeInteger(at))
+  } catch { return [] }
 }
 /** Whether anything from `node` up to `stop` can still scroll sideways by `toward` (positive: rightward). */
 function scrollsSideways(node: Element | null, stop: Element, toward: number): boolean {
@@ -99,10 +102,6 @@ function scrollsSideways(node: Element | null, stop: Element, toward: number): b
     if (toward > 0 ? node.scrollLeft + node.clientWidth < node.scrollWidth : node.scrollLeft > 0) return true
   }
   return false
-}
-function lastSeen(key: string): number {
-  const value = Number(stored(SEEN + key) ?? NaN)
-  return Number.isFinite(value) ? value : -Infinity
 }
 /**
  * Channels: a rail of the channels (what waits on the human floated to the
@@ -178,6 +177,8 @@ export class ChannelsView implements BoardViewPlugin {
   /** Follows the console's height, which a drawn-in rail ends above. */
   private consoleSize: ResizeObserver | null = null
   private loaded = false
+  /** Whether the channels' order, pins and hides were answered when last asked for. */
+  private sourcesRead = true
   private reading = false
   private generation = 0
   private unsubscribe: Array<() => void> = []
@@ -206,7 +207,9 @@ export class ChannelsView implements BoardViewPlugin {
 
   mount(host: HTMLElement, ctx: ViewContext): void {
     this.ctx = ctx
-    const seenOnMount = this.current ? lastSeen(this.current) : undefined
+    const board = ctx.workspace!.board
+    for (const [key, at] of takeSeen()) board.readChannel(key, at)
+    this.knewRead = board.knowsRead
     const page = createViewPage('Channels')
     page.root.classList.add('kbn-channels')
     // The board's tab bar names the view: the channel's own head is the view's top row, the rail's toggle at its right.
@@ -214,7 +217,7 @@ export class ChannelsView implements BoardViewPlugin {
     this.railToggle = iconButton('kbn-ch-rail-toggle', 'rail', '', () => this.moveRail(this.railShown()))
     this.layout = el('div', 'kbn-ch-layout')
     this.layout.append(this.railEl(), this.channelPane())
-    if (seenOnMount !== undefined) this.streamView!.reset(seenOnMount)
+    if (this.current) this.streamView!.reset(this.readUpTo(this.current))
     this.note = el('p', 'kbn-ch-note', 'Reading the channels…')
     this.note.setAttribute('role', 'status')
     page.body.append(this.note, this.layout)
@@ -241,7 +244,7 @@ export class ChannelsView implements BoardViewPlugin {
       if (this.overDrawer() && !(event.target as Element).closest('.kbn-ch-rail, .kbn-ch-rail-toggle')) this.moveRail(true)
     })
     this.railHidden = stored(RAIL) === '1'
-    forgetBygone()
+    if (bygone(stored(LAST) ?? '')) forget(LAST)
     this.showRail()
     const workspace = ctx.workspace!
     this.unsubscribe = [
@@ -280,13 +283,13 @@ export class ChannelsView implements BoardViewPlugin {
     this.streamView = new ChannelStream({
       shuttleBase: this.ctx?.shuttleBase ?? '',
       awake: () => !this.ctx?.workspace?.isActive,
-      canRead: () => !this.ctx?.workspace?.isActive && !this.motion.active && !(isMobileViewport() && this.phoneRail),
+      canRead: () => this.knewRead && !this.ctx?.workspace?.isActive && !this.motion.active && !(isMobileViewport() && this.phoneRail),
       openCard: (card, from) => this.openLine(card, from),
       openFile: (from, card, key) => this.openPage(from, card, key),
       openLink: (card, key, href) => { this.ctx?.workspace?.openLink(card, key, href) },
       lead: card => this.ctx!.workspace!.feeds.lead(card),
       said: card => this.ctx?.workspace?.said(card),
-      clearLine: (item, done) => { void this.clearLine(item, done) },
+      clearLine: item => this.markLineRead(item.card),
       verdict: (item, target, done) => { void this.verdict(item, target, done) },
       verdictBusy: card => this.verdicting.has(fiberOf(card)),
       itemMenu: (card, anchor, point) => {
@@ -344,7 +347,7 @@ export class ChannelsView implements BoardViewPlugin {
       // A key no channel can have now is dropped, so the next write of the order leaves it out.
       if (order && order.at >= this.orderAt) { this.order = order.keys.filter(key => !bygone(key)); this.orderAt = order.at }
     }
-    this.status(records.ok ? '' : 'Some channel sources are unavailable — showing the last read.')
+    this.sourcesRead = records.ok
     this.draw()
     if (records.ok) this.keep()
     // Every channel in the rail reads its families, for what is new in it, and so does one whose line to the human stands, to learn whether it waits.
@@ -367,6 +370,7 @@ export class ChannelsView implements BoardViewPlugin {
     return composeChannels({
       cards: boardCards(ctx.response).map(patch), parentOf: card => { const parent = index.parentOf(card); return parent && patch(parent) },
       dismissed: [...this.dismissed, ...this.pending], pinned: this.pinned, waits: ctx.workspace!.board.waiting, now: Date.now(),
+      readLine: uid => ctx.workspace!.board.readLine(uid), reachMs: ctx.workspace!.board.reachMs,
     })
   }
   /** A channel's stream: what its families' records, its sent files and its threads' launches make of it. */
@@ -375,12 +379,30 @@ export class ChannelsView implements BoardViewPlugin {
     const ctx = this.ctx!, workspace = ctx.workspace!
     return {
       channel, records: workspace.board.records(channel.families), files: ctx.sends?.files ?? [], waits: workspace.board.waiting,
+      read: { channel: this.readUpTo(channel.key), line: uid => workspace.board.readLine(uid) },
       launches: card => workspace.feeds.marks(card)?.launches ?? [],
       now: Date.now(), reachMs: workspace.board.reachMs,
     }
   }
-  /** How many things addressed to the human arrived in the channel since this device last had them in sight. */
-  private unread(channel: Channel): number { return unreadIn(this.streamInput(channel), lastSeen(channel.key)) }
+  /** Up to when a channel is read; one never read (new, or quiet for longer than the board keeps a mark) counts its last week. */
+  private readUpTo(key: string): ReadMark {
+    const board = this.ctx!.workspace!.board, mark = board.readUpTo(key)
+    // Until the daemon has said what is read, nothing is told to be new.
+    if (!board.knowsRead) return { here: Date.now() }
+    return mark.here === undefined && mark.elsewhere === undefined ? { here: Date.now() - RECENT_MS } : mark
+  }
+  /** How many of the channel's lines the human has not read, on any device. */
+  private unread(channel: Channel): number { return unreadIn(this.streamInput(channel)) }
+  /** What stands wrong, until it is right: marks the daemon has not taken, or sources it could not read. */
+  private sayTrouble(): void {
+    const unsaved = this.ctx?.workspace?.board.unsaved ?? 0
+    const trouble = unsaved ? `${unsaved === 1 ? 'A mark is' : `${unsaved} marks are`} not saved yet; trying again.`
+      : this.sourcesRead ? '' : 'Some channel sources are unavailable — showing the last read.'
+    if (trouble !== this.trouble) { this.trouble = trouble; this.status(trouble) }
+  }
+  private trouble: string | null = null
+  /** The open channel was opened knowing what is read in it. */
+  private knewRead = false
   private status(text: string): void { if (this.note) this.note.textContent = text }
   /** The order and the hides lapse with the board's reach, so while they stand they are written again. */
   private keep(): void {
@@ -454,6 +476,11 @@ export class ChannelsView implements BoardViewPlugin {
     const returning = this.away
     this.away = false
     this.channels = this.compose(ctx)
+    this.sayTrouble()
+    if (!this.knewRead && ctx.workspace!.board.knowsRead) {
+      this.knewRead = true
+      if (this.current) this.streamView?.reset(this.readUpTo(this.current))
+    }
     this.applyWanted()
     if (!this.channels.some(channel => channel.key === this.current)) this.resume()
     this.drawRail()
@@ -487,7 +514,7 @@ export class ChannelsView implements BoardViewPlugin {
   private open(key: string | null, focus: boolean, deliberate = focus): void {
     if (key !== this.current) {
       const wasFolding = !!this.streamView?.folding
-      this.streamView?.reset(key ? lastSeen(key) : -Infinity)
+      this.streamView?.reset(key ? this.readUpTo(key) : undefined)
       this.current = key
       if (key) store(LAST, key)
       // Find searched the channel left: it is put away, its fold and its chip with it; an empty Find follows to the channel come to.
@@ -520,13 +547,9 @@ export class ChannelsView implements BoardViewPlugin {
     // Nothing is rebuilt under an entry pressed or picked up; it is drawn once it lands.
     this.railStale = rail.moving
     if (rail.moving) return
-    // A channel this device has never read counts what arrives from when it first sees it, not everything in the board's reach.
-    for (const channel of listed) if (stored(SEEN + channel.key) === null) store(SEEN + channel.key, String(Date.now()))
-    const unread = new Map(listed.map(channel => [channel.key, !channel.waiting ? this.unread(channel) : 0]))
-    const waits = this.ctx!.workspace!.board.waiting
-    const owed = new Map(listed.map(channel => [channel.key, channel.members.filter(card => attentionOf(card, waits) === 'waiting').length]))
+    const unread = new Map(listed.map(channel => [channel.key, this.unread(channel)]))
     // A poll that changed nothing in the rail leaves it be.
-    const sig = JSON.stringify([this.query, this.current, listed.map(channel => [channel.key, channel.name, channel.title, channel.misc, channel.waiting, !!channel.hidden, unread.get(channel.key), owed.get(channel.key)])])
+    const sig = JSON.stringify([this.query, this.current, listed.map(channel => [channel.key, channel.name, channel.title, channel.misc, channel.waiting, !!channel.hidden, unread.get(channel.key), channel.owed, channel.open])])
     if (sig === this.sigs.rail) return
     this.sigs.rail = sig
     for (const unbind of this.railBindings) unbind()
@@ -543,14 +566,13 @@ export class ChannelsView implements BoardViewPlugin {
       pick.toggleAttribute('data-waiting', channel.waiting)
       pick.append(el('span', 'kbn-ch-pick-hash', '#'), el('span', 'kbn-ch-pick-name', channel.name))
       if (channel.hidden) pick.append(el('span', 'kbn-ch-pick-hidden', 'hidden'))
-      // One count of two kinds, drawn apart: a gold disc, how many wait on the human; an ink ring, how many lines arrived since this device last had them in sight.
-      if (channel.waiting || unread.get(channel.key)) {
-        const count = channel.waiting ? Math.max(1, owed.get(channel.key)!) : unread.get(channel.key)!
-        const mark = el('span', channel.waiting ? 'kbn-ch-pick-mark' : 'kbn-ch-pick-unread', String(count))
-        mark.title = channel.waiting ? `${count} waiting on you` : `${count} new since you read it`
-        pick.append(mark)
-      }
-      pick.title = channel.waiting ? `${channel.title} — waiting on you` : channel.title
+      // What is unread, counted apart: an ink ring, the lines that ask nothing; a gold disc, those that wait on the human. Read through with something still open, it has a mark and no number.
+      const { owed, open } = channel, fresh = unread.get(channel.key)! - owed
+      const said = [owed && `${owed} waiting on you`, fresh && `${fresh} new`, open && `${open} read and still open`].filter(Boolean).join(', ')
+      if (fresh) pick.append(el('span', 'kbn-ch-pick-unread', String(fresh)))
+      if (owed) pick.append(el('span', 'kbn-ch-pick-mark', String(owed)))
+      if (open && !owed && !fresh) pick.append(el('span', 'kbn-ch-pick-open'))
+      pick.title = said ? `${channel.title} — ${said}` : channel.title
       if (channel.key === this.current) pick.setAttribute('aria-current', 'true')
       pick.setAttribute('aria-haspopup', 'menu')
       item.append(pick)
@@ -627,52 +649,8 @@ export class ChannelsView implements BoardViewPlugin {
   private openLine(card: KanbanCard, from: string | null = null): void {
     this.leaveFor(from, () => this.ctx?.workspace?.openFromDesk(card))
   }
-  /**
-   * Settles a waiting line, which stays in the stream: a worker's question is
-   * withdrawn on its owner (`/lifecycle` ask-clear), with no undo since nothing
-   * writes a question back; a post stops waiting, with an undo for a few
-   * seconds. A refused write says so and gives the ✓ back.
-   */
-  private async clearLine(item: Item, done: HTMLButtonElement): Promise<void> {
-    const ctx = this.ctx, board = ctx?.workspace?.board
-    if (!ctx || !board) return
-    if (withdraws(item)) {
-      try {
-        await withdrawQuestion(ctx.shuttleBase, item.card, 'Clear failed')
-      } catch {
-        done.disabled = false
-        this.status(`${item.card.name}'s question could not be withdrawn; it still waits.`)
-        return
-      }
-      showToast(`Withdrew ${slug(item.card)}'s question.`)
-      ctx.requestRefresh()
-      return
-    }
-    if (!item.clears) return
-    this.markRead(item.card, item.clears, done)
-  }
-  /** Waiting posts stop waiting here at once, with one undo for the whole batch; any refused write says so. */
-  private markPostsRead(posts: readonly { card: KanbanCard; uid: string; done?: HTMLButtonElement }[]): void {
-    const board = this.ctx?.workspace?.board
-    if (!board || !posts.length) return
-    const started = posts.map(post => ({ ...post, clearing: board.clear(post.uid) }))
-    const label = started.length === 1 ? `Marked ${slug(started[0].card)}'s post read.` : `Marked ${started.length} posts read.`
-    clearToast(label, () => {
-      for (const { card, uid, clearing } of started) {
-        void clearing.then(at => at === undefined ? undefined : board.unclear(uid, at).catch(() => this.status(`${card.name}'s post could not be brought back; it stays read.`)), () => {})
-      }
-    })
-    for (const { card, done, clearing } of started) {
-      clearing.catch(() => {
-        if (done) done.disabled = false
-        this.status(`${card.name}'s post could not be marked read; it still waits.`)
-      })
-    }
-  }
-  /** A waiting post stops waiting here at once, with an undo for a few seconds that takes back what was written; a refused write says so. */
-  private markRead(card: KanbanCard, uid: string, done?: HTMLButtonElement): void {
-    this.markPostsRead([{ card, uid, done }])
-  }
+  /** Puts one waiting line down ({@link markRead}). */
+  private markLineRead(card: KanbanCard): void { this.markRead([], [card], `Marked ${slug(card)}'s line read.`) }
   /**
    * Gives a close for review its verdict, `tempered` or `composted`, through
    * its owner (`/transition`), asking first when that would stop a live
@@ -713,7 +691,7 @@ export class ChannelsView implements BoardViewPlugin {
   private seen({ upTo, files }: { upTo: number; files: Array<{ key: string; at: number }> }): void {
     const key = this.current
     if (!key || this.motion.active || (isMobileViewport() && this.phoneRail)) return
-    if (upTo > lastSeen(key)) { store(SEEN + key, String(upTo)); this.drawRail() }
+    this.ctx?.workspace?.board.readChannel(key, upTo, true)
     markSeen(files)
   }
   /** The sent files of a channel's constitutions, each as it stands, and whether it is unread. */
@@ -721,44 +699,40 @@ export class ChannelsView implements BoardViewPlugin {
     const feeds = this.ctx?.workspace?.feeds
     return feeds ? channel.everyone.flatMap(card => feeds.files(card)) : []
   }
-  /** The members whose post waits on the human with nothing to answer: what marking the channel read settles. */
-  private clearableIn(channel: Channel): KanbanCard[] {
-    const waits = this.ctx!.workspace!.board.waiting
-    return channel.members.filter(card => clearable(wantOf(card, waits)))
-  }
-  /** Whether marking a channel read would change anything: something arrived unseen, a file is unread, or a post waits with nothing to answer. */
+  /** Whether marking a channel read would change anything: a line or a file in it is unread. */
   private markable(channel: Channel): boolean {
-    return this.unread(channel) > 0 || this.sendsOf(channel).some(file => file.unread) || this.clearableIn(channel).length > 0
-  }
-  /** Advances one channel's seen mark and its sent files without settling waiting posts; returns the posts to settle. */
-  private markChannelSeen(channel: Channel): KanbanCard[] {
-    const maxArrived = this.streamOf(channel).reduce((max, entry) => entry.kind === 'station' ? max : Math.max(max, entry.arrived), 0)
-    store(SEEN + channel.key, String(Math.max(Date.now(), lastSeen(channel.key), maxArrived)))
-    markSeen(this.sendsOf(channel).map(({ key, at }) => ({ key, at })))
-    if (channel.key === this.current) this.streamView?.clearNewDivider()
-    return this.clearableIn(channel)
+    return this.unread(channel) > 0 || this.sendsOf(channel).some(file => file.unread)
   }
   /**
-   * Marks a channel read: everything in it now counts as seen, its sent files
-   * are read, and its posts that wait with nothing to answer stop waiting,
-   * with one undo; answers how many posts it settled. A question or a close
-   * for review still waits: those take an answer.
+   * Reads `channels` through, and puts down what waits in them and with
+   * `cards`, on every device: nothing of it counts again, and only a line not
+   * shown here yet can. Nothing is decided: a question stays unanswered and a
+   * close unjudged, here and on the Desk, which the toast counts. Its undo
+   * brings back what waited.
    */
-  private markChannelRead(channel: Channel): number {
-    if (!this.ctx?.workspace?.board) return 0
-    const posts = this.markChannelSeen(channel)
-    this.markPostsRead(posts.map(card => ({ card, uid: fiberOf(card) })))
-    this.drawRail()
-    return posts.length
+  private markRead(channels: readonly Channel[], cards: readonly KanbanCard[], said: string): void {
+    const board = this.ctx?.workspace?.board
+    if (!board) return
+    // Each channel is read up to its newest line as this page holds it, never up to now: a line on its way here stays new.
+    for (const channel of channels) {
+      const newest = this.streamOf(channel).reduce((max, entry) => entry.kind === 'station' ? max : Math.max(max, entry.arrived), 0)
+      if (newest) board.readChannel(channel.key, newest)
+      markSeen(this.sendsOf(channel).map(({ key, at }) => ({ key, at })))
+      if (channel.key === this.current) this.streamView?.clearNewDivider()
+    }
+    const waits = board.waiting
+    const wants = [...channels.flatMap(channel => channel.members), ...cards].flatMap(card => { const want = wantOf(card, waits); return want ? [{ card, want }] : [] })
+      .filter(({ card, want }) => unreadWant(wantReach(card, want, waits), board.readLine(fiberOf(card)), Date.now() - board.reachMs))
+    const open = wants.filter(({ want }) => want.kind !== 'post').length
+    const undo = wants.length ? board.putDown(wants.map(({ card, want }) => ({ uid: fiberOf(card), at: wantReach(card, want, waits), post: want.kind === 'post' }))) : undefined
+    const left = open ? ` ${open === 1 ? (wants.length === 1 ? 'It is' : '1 is') : `${open} are`} still open on the Desk.` : ''
+    showToast(said + left, 'success', undo ? CLEAR_UNDO_MS : undefined, undo)
+    this.draw()
   }
-  /** Marks every channel read ({@link markChannelRead}), batching any settled posts under one undo. */
-  private markAllChannelsRead(): void {
-    if (!this.ctx?.workspace?.board) return
-    const posts = this.channels.flatMap(channel => this.markChannelSeen(channel))
-    if (posts.length) this.markPostsRead(posts.map(card => ({ card, uid: fiberOf(card) })))
-    else showToast('Marked all channels read.')
-    this.drawRail()
-  }
+  /** Marks a channel read ({@link markRead}). */
+  private markChannelRead(channel: Channel): void { if (this.markable(channel)) this.markRead([channel], [], `Marked #${channel.name} read.`) }
+  /** Marks every channel read ({@link markRead}), under one undo. */
+  private markAllChannelsRead(): void { this.markRead(this.channels, [], 'Marked all channels read.') }
 
   /** Writes a channel's unpin, hide or show, counting at once here; a write that fails is taken back and said. */
   private async dismiss(channel: Channel, key: string): Promise<void> {

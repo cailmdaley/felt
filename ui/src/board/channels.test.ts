@@ -1,7 +1,7 @@
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { MISC, RECENT_MS, arranged, bygone, composeChannels, composeStream, hideKey, railOrder, reordered, runningIn, sendId, showKey, unpinKey, unreadIn, type Channel, type Entry, type Item } from './channels.js'
-import type { BoardRecord, Wait } from './boardFeed.js'
+import type { BoardRecord, ReadMark, Wait } from './boardFeed.js'
 import { card } from './testFixtures.js'
 import { ThreadIndex } from './threads.js'
 import type { KanbanCard } from './KanbanTypes.js'
@@ -356,15 +356,15 @@ describe('composeStream', () => {
     const ask = stream({ records: asked, waits: new Map([['M', { id: 'r9', at: now - 21 * minute }]]) }).find(entry => entry.card === mask)
     expect(ask && ask.kind !== 'station' && [ask.id, ask.waiting]).toStrictEqual(['r9', true])
     expect(stream({ files: [...files, send('M', 'mask.svg', 1)] }).find(entry => entry.card === mask)?.kind).toBe('ask')
-    // A post the daemon names waits, and only a post can be cleared by hand (the feed knows its kind once it holds the record).
+    // A post the daemon names waits.
     const posted = stream({ waits: new Map<string, Wait>([...waits, ['K', { id: 'r7', at: now - 30 * minute, kind: 'post' }]]) })
-    expect(posted.flatMap(entry => entry.kind === 'station' ? [] : [[entry.id, entry.waiting, entry.clears]])).toStrictEqual([
-      [expect.any(String), false, undefined], [expect.any(String), false, undefined], ['r1', false, undefined], ['r3', false, undefined], ['r3m', true, undefined], [expect.any(String), false, undefined], ['r7', true, 'K'], [expect.any(String), true, undefined],
+    expect(posted.flatMap(entry => entry.kind === 'station' ? [] : [[entry.id, entry.waiting]])).toStrictEqual([
+      [expect.any(String), false], [expect.any(String), false], ['r1', false], ['r3', false], ['r3m', true], [expect.any(String), false], ['r7', true], [expect.any(String), true],
     ])
-    // A line whose record is not read yet waits, and is not offered a clear until it is known to be a post.
+    // A line whose record is not read yet waits.
     const unread = stream({ records: records.filter(each => each.id !== 'r7'), waits: new Map([...waits, ['K', { id: 'r7', at: now - 30 * minute }]]) })
     const kappaItem = unread.find(entry => entry.kind === 'post' && entry.card === kappa && entry.waiting)
-    expect(kappaItem && kappaItem.kind !== 'station' && [kappaItem.waiting, kappaItem.clears]).toStrictEqual([true, undefined])
+    expect(kappaItem && kappaItem.kind !== 'station' && kappaItem.waiting).toBe(true)
   })
 
   it('keeps every line in scrollback: a post that stops waiting stays, calm', () => {
@@ -481,15 +481,26 @@ it('counts a channel\'s unread as its stream does, whatever arrived and whenever
     text: fc.constantFrom('', 'done', 'fits'), human: fc.boolean(), verdict: fc.constantFrom(undefined, 'tempered'), file: fc.constantFrom(undefined, '/a.png', '/b.png'),
   })
   const send = fc.record({ uid, ago: minutes, path: fc.constantFrom('/a.png', '/b.png') })
-  fc.assert(fc.property(fc.array(line, { maxLength: 8 }), fc.array(send, { maxLength: 8 }), fc.option(minutes), minutes, (lines, sent, waited, read) => {
+  fc.assert(fc.property(fc.array(line, { maxLength: 8 }), fc.array(send, { maxLength: 8 }), fc.option(minutes), fc.option(minutes), fc.option(minutes), fc.dictionary(uid, minutes), uid, (lines, sent, waited, here, elsewhere, put, next) => {
     const records = lines.map((each, n): BoardRecord => ({
       id: `r${n}`, kind: each.kind, fiber: each.fiber, by: { fiber: each.fiber }, originName: 'local', text: each.text, verdict: each.verdict,
       timestamp: now - (each.ago + each.lag) * minute, received_at: now - each.ago * minute, ...each.human ? { to: { label: 'human' } } : {}, ...each.file ? { files: [each.file] } : {},
     } as BoardRecord))
     const files = sent.map((each): SentFile => ({ fullPath: each.path, basename: each.path.slice(1), uid: each.uid, host: 'local', timestamp: now - each.ago * minute }))
     const waits = new Map<string, Wait>(waited === null ? [] : [['U', { id: 'w', at: now - waited * minute, kind: 'post' } as Wait]])
-    const seen = now - read * minute
-    const input = { channel: { ...compose([unions, east, modes])[0], everyone: members }, records, files, waits, launches: () => [], now, reachMs }
-    expect(unreadIn(input, seen)).toBe(composeStream(input).filter(entry => entry.kind !== 'station' && entry.arrived > seen).length)
+    const time = (ago: number | null) => ago === null ? undefined : now - ago * minute
+    const count = (lineRead: (uid: string) => number, channelRead: ReadMark) => {
+      const channel = { ...compose([unions, east, modes], { waits, readLine: lineRead, reachMs })[0], everyone: members }
+      const input = { channel, records, files, waits, read: { channel: channelRead, line: lineRead }, launches: () => [], now, reachMs }
+      const stream = composeStream(input).filter((entry): entry is Item => entry.kind !== 'station')
+      expect(unreadIn(input)).toBe(channel.owed + stream.filter(entry => !entry.read && !entry.waiting).length)
+      return [channel.owed, unreadIn(input) - channel.owed]
+    }
+    const readLine = (uid: string): number => time(put[uid] ?? null) ?? -Infinity, mark = { here: time(here), elsewhere: time(elsewhere) }
+    const before = count(readLine, mark)
+    // Putting one line down, or reading the channel through, never raises either count.
+    for (const after of [count(uid => uid === next ? now : readLine(uid), mark), count(readLine, { ...mark, here: now })]) after.forEach((each, kind) => expect(each).toBeLessThanOrEqual(before[kind]))
+    // Both together leave nothing.
+    expect(count(() => now, { here: now })).toStrictEqual([0, 0])
   }))
 })

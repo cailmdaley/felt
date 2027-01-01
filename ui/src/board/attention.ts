@@ -61,7 +61,7 @@ export function wantOf(card: KanbanCard, waits: Waits): Want | null {
     return { kind: 'ask', text: card.ask.text, at: instant(card.ask.at) || asked?.at || instant(card.lastActivityAt, card.dispatchedAt, card.modifiedAt) || 1, ...asked ? { line: asked } : {} }
   }
   if (turn.turn === 'blocked') {
-    return { kind: 'blocked', text: card.launchError ?? (card.runtimePhase === 'identity_failed' ? 'its session could not be identified' : card.unansweredSince ? 'never answered its last message' : 'could not start its turn'), at: instant(card.unansweredSince, card.lastActivityAt, card.modifiedAt) || 1 }
+    return { kind: 'blocked', text: card.launchError ?? (card.runtimePhase === 'identity_failed' ? 'its session could not be identified' : card.unansweredSince ? 'never answered its last message' : 'could not start its turn'), at: instant(card.unansweredSince, card.lastActivityAt, card.dispatchedAt, card.modifiedAt) || 1 }
   }
   const forReview = threadState(card) === 'to-review' || (card.column === 'orchestratorReview' && !!card.orphan)
   if (line?.kind === 'closed' || (line && !line.kind && forReview)) return review()
@@ -71,6 +71,27 @@ export function wantOf(card: KanbanCard, waits: Waits): Want | null {
   if (forReview) return review()
   return null
 }
+
+/** When a fiber's board line was said; an open question's own record, written just after the question, is no later line. */
+const lineAt = (want: Want, line: Wait | undefined): number => !line || (want.kind === 'ask' && line.kind === 'asked') ? 0 : line.at
+
+/**
+ * The time a mark must reach to put down what a constitution waits with now:
+ * the newest of everything it could wait with, so that settling one of them
+ * (a post over a close for review) leaves none behind it unread.
+ */
+export const wantReach = (card: KanbanCard, want: Want, waits: Waits): number =>
+  Math.max(want.at, lineAt(want, waits.get(fiber(card))), instant(card.ask?.at), instant(card.closedAt), instant(card.reviewMark?.at))
+
+/**
+ * Whether a want still counts as unread: not put down since its newest line
+ * (`reach`, {@link wantReach}; `readLine`, up to when its fiber's lines are
+ * read), so a post after a question put down counts again; and within the
+ * board's reach, which is as long as the daemon keeps what was put down. One
+ * that no longer counts waits all the same, here and on the Desk.
+ */
+export const unreadWant = (reach: number, readLine: number, reachSince: number): boolean =>
+  reach > readLine && (reach > reachSince || reach <= 1)
 
 /** The one state of a constitution (see {@link Attention}). */
 export function attentionOf(card: KanbanCard, waits: Waits): Attention {

@@ -159,7 +159,7 @@ Outside `/api/v1`, `GET /` serves the board shell (`index.html`), and `GET /thre
 | `GET /commits/composite` | local + remote caches | Cross-host commits and `--shortstat` counts |
 | `GET /sent-files/all/composite` | local + remote caches | Cross-host sent-file pushes |
 | `GET /channels/dismissed` | local + remote board feeds | `{dismissed, pinned, order, reach_ms}` over 14-day reach |
-| `POST /channels/dismiss` | local CLI write | Append a `dismissed` board record (`{key, fiber?}`) |
+| `POST /channels/dismiss` | local CLI write | Append a `dismissed` board record (`{key, fiber?}`), or one for each of `{keys}` in order |
 | `POST /channels/pin` | local CLI write | Append a `pinned` board record (`{key, fiber?}`) |
 | `POST /channels/order` | local CLI write | Append an `ordered` board record (`{keys}`) |
 | `GET /board/marks` | session + commit composites | Per-UID `{launches, commits}` over 14-day reach (filtering restart bursts/retries) |
@@ -217,10 +217,10 @@ Composites refresh remotes on demand (1-minute cache, 5s fetch timeout, disk fal
 | `GET /steps` | `visits.jsonl` | Sessions that went between two fibers, by week |
 | `GET /sent-files/all` | `events.jsonl` | All sent-file events on this host |
 | `GET /board` | `events.jsonl` | Host-local board records since `since_ms` (`ETag`/`304`) |
-| `GET /board/family` | local + remote board feeds | Family board (`fiber` or `session` or `all=true`, `since_ms`, `viewer`) returning `{family, viewer, records, reach_ms, waiting}` |
+| `GET /board/family` | local + remote board feeds | Family board (`fiber` or `session` or `all=true`, `since_ms`, `viewer`) returning `{family, viewer, records, reach_ms, waiting, read}` |
 | `GET /board/posts` | local + remote board feeds | Search and filter board posts across the fleet's retained board window (`q`, `person`, `channel`, `since`, `fiber`, `limit`) |
 
-`/board/family` computes `waiting` across the full 14-day reach (newest `post`/`asked`/`closed` addressed to a person, `no_reply` posts aside, without a subsequent reply/clear/rest/verdict/dismissal) and orders remote records by `received_at`. `records` start at `since_ms`; without it they reach back 24 hours for a family and only 6 hours for `all=true`. `since_ms=0` returns the full reach.
+`/board/family` computes `waiting` across the full 14-day reach (newest `post`/`asked`/`closed` addressed to a person, `no_reply` posts aside, without a subsequent reply/clear/rest/verdict/dismissal) and orders remote records by `received_at`. `records` start at `since_ms`; without it they reach back 24 hours for a family and only 6 hours for `all=true`. `since_ms=0` returns the full reach. `read` is what the human has read over the same reach, by channel key or fiber uid: `{here, elsewhere}`, the newest `read:<key>:<ms>` dismissal written on this host and on any other, less those an `unread:<key>:<ms>` reaches; a fiber's `read` leaves its line in `waiting`.
 
 #### Worker migration
 

@@ -300,6 +300,35 @@ defmodule Shuttle.BoardFamilyTest do
       end
     end
 
+    test "a read mark leaves its line waiting, keeps whose clock it is on, and an undo voids it from any host" do
+      post = line("1", 5, "post", "t", @cail)
+      mark = &%{"id" => &1, "timestamp" => 9, "kind" => "dismissed", "text" => &2}
+      far = &Map.put(mark.(&1, &2), "received_at", 11)
+
+      assert map_size(BoardFamily.waiting([post, mark.("r", "read:t:5")])) == 1
+
+      records = [
+        mark.("a", "read:channel:the mill:5"),
+        mark.("b", "read:channel:the mill:7"),
+        far.("c", "read:channel:the mill:6"),
+        mark.("d", "read:t:5"),
+        far.("e", "unread:t:5"),
+        mark.("f", "read:s:5"),
+        mark.("g", "unread:s:5"),
+        far.("h", "read:s:6"),
+        mark.("i", "clear:t:5"),
+        mark.("j", "read:u:5"),
+        mark.("k", "unread:u:5"),
+        mark.("l", "read:u:5")
+      ]
+
+      assert BoardFamily.read_marks(records) == %{
+               "channel:the mill" => %{"here" => 7, "elsewhere" => 6},
+               "s" => %{"elsewhere" => 6},
+               "u" => %{"here" => 5}
+             }
+    end
+
     test "the human's clear reaches a line up to its time, unless undone since" do
       clear = &%{"id" => &1, "timestamp" => 9, "kind" => "dismissed", "text" => &2}
       post = line("1", 5, "post", "t", @cail)

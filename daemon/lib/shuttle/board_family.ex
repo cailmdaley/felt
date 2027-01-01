@@ -168,8 +168,8 @@ defmodule Shuttle.BoardFamily do
   is addressed to a person (a `to` with a label and no fiber or session) and
   nothing has handled it since: a human line or answer to that fiber, a
   cleared question, a rest, a tempered run, or the human's clear of its line (a `dismissed`
-  `clear:<uid>:<ms>` reaching the line's time, not voided by a newer
-  `unclear:<uid>:<ms>`). Pass every record in the board's reach.
+  `clear:<uid>:<ms>` reaching the line's time, not voided by an
+  `unclear:<uid>:<ms>` made after it). Pass every record in the board's reach.
 
   A post to another person (`to.person`) is on their board and no line here.
   A post from one is that person's line: it supersedes nothing the fiber's own
@@ -216,6 +216,30 @@ defmodule Shuttle.BoardFamily do
         do: {uid, %{"id" => line["id"], "at" => line["timestamp"]}}
   end
 
+  @doc """
+  What the human has read, as `key => %{"here" => ms, "elsewhere" => ms}` from
+  the `dismissed` records `read:<key>:<ms>`. A key is a channel's
+  (`channel:<name>`, `misc`), read up to a line's arrival, or a fiber's uid,
+  whose line is read up to its time: it still waits (`waiting/1`), and no longer
+  counts as unread. `here` was marked through this daemon, so its time is on this
+  daemon's arrival clock; `elsewhere` came from another host's. An
+  `unread:<key>:<ms>` voids the marks up to its time made before it, wherever
+  either was written.
+
+  A mark lives as long as its record, which is never older than what it covers,
+  so nothing read comes back into the board's reach.
+  """
+  def read_marks(records) do
+    for {key, record, at} <- standing(records, "read"), reduce: %{} do
+      acc ->
+        slot = if is_integer(record["received_at"]), do: "elsewhere", else: "here"
+        Map.update(acc, key, %{slot => at}, &Map.update(&1, slot, at, fn was -> max(was, at) end))
+    end
+  end
+
+  @doc "Whether a dismissal's text is a read mark (`read_marks/1`)."
+  def read_mark?(text), do: is_binary(text) and text =~ ~r/^(read|unread):.+:\d+$/
+
   @stop_opening "The worker stopped at a prompt in its terminal"
 
   @doc "How the daemon's post for a worker stopped at a prompt opens (`Shuttle.Threads`)."
@@ -248,21 +272,34 @@ defmodule Shuttle.BoardFamily do
 
   defp person?(_), do: false
 
-  # Each fiber's line stands cleared up to its newest clear, unless an undo as new voids it.
+  # Each fiber's line stands cleared up to its newest clear.
   defp cleared_to(records) do
-    marks =
-      for %{"kind" => "dismissed", "text" => text} when is_binary(text) <- records,
-          [_, verb, uid, ms] <- [Regex.run(~r/^(clear|unclear):(.+):(\d+)$/, text)],
-          reduce: %{} do
-        acc ->
-          Map.update(acc, {verb, uid}, String.to_integer(ms), &max(&1, String.to_integer(ms)))
-      end
-
-    for {{"clear", uid}, at} <- marks,
-        at > Map.get(marks, {"unclear", uid}, -1),
-        into: %{},
-        do: {uid, at}
+    for {uid, _record, at} <- standing(records, "clear"), reduce: %{} do
+      acc -> Map.update(acc, uid, at, &max(&1, at))
+    end
   end
+
+  # The `<verb>:<key>:<ms>` dismissals in force, each `{key, record, ms}`. An
+  # `un<verb>` voids those made before it that reach no later than it does, so
+  # the same mark made again after its undo stands.
+  defp standing(records, verb) do
+    marks =
+      for %{"kind" => "dismissed", "text" => text} = record when is_binary(text) <- records,
+          [_, said, key, ms] <- [Regex.run(~r/^(#{verb}|un#{verb}):(.+):(\d+)$/, text)],
+          do: {said, key, record, String.to_integer(ms)}
+
+    undos =
+      for({"un" <> _, key, record, at} <- marks, do: {key, {made(record), at}})
+      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+
+    for {^verb, key, record, at} <- marks,
+        not Enum.any?(Map.get(undos, key, []), fn {undone, to} ->
+          undone > made(record) and to >= at
+        end),
+        do: {key, record, at}
+  end
+
+  defp made(record), do: {record["timestamp"], record["id"]}
 
   defp index(entries) do
     Enum.reduce(entries, %{}, fn entry, acc ->

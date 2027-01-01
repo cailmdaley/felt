@@ -76,6 +76,22 @@ let mapCache: ReturnType<typeof mapBundle> | null = null
 const mapFixture = (): ReturnType<typeof mapBundle> => (mapCache ??= mapBundle())
 if (example === 'channels' && search.has('illuminated')) illuminateChannelNames()
 /** Sets each chaired channel's head, as drawn, letter by letter in the board's illuminated capitals. */
+/** What is read, as the daemon folds it from the dismissals it holds. */
+function readOf(dismissed: readonly string[]): Record<string, { here: number }> {
+  const read: Record<string, { here: number }> = {}
+  for (const text of dismissed) {
+    const [, verb, key, at] = /^(read|unread):(.+):(\d+)$/.exec(text) ?? []
+    if (verb === 'read') read[key] = { here: Math.max(Number(at), read[key]?.here ?? 0) }
+    if (verb === 'unread') delete read[key]
+  }
+  return read
+}
+/** What waits on the human, less the lines they cleared. */
+function waitingOf({ waiting, dismissed }: { waiting: Record<string, { id: string; at: number }>; dismissed: readonly string[] }): Record<string, { id: string; at: number }> {
+  const reach = (verb: string, uid: string): number => Math.max(-1, ...dismissed.flatMap(text => text.startsWith(`${verb}:${uid}:`) ? [Number(text.split(':').at(-1))] : []))
+  return Object.fromEntries(Object.entries(waiting).filter(([uid, line]) => { const at = reach('clear', uid); return !(at >= line.at && at > reach('unclear', uid)) }))
+}
+
 function illuminateChannelNames(): void {
   const style = document.createElement('style')
   style.textContent = '.kbn-ch-name[data-illuminated] { font-family: var(--font-serif); letter-spacing: 0.02em; } .kbn-ch-name[data-illuminated] .kbn-cap { font-size: 1.45em; margin-right: 0.03em; }'
@@ -1529,7 +1545,7 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     return json({ ok: true })
   }
   if (url.includes('/api/v1/channels/dismiss')) {
-    channelsFixture?.dismissed.push(String(body().key))
+    for (const key of (body().keys ?? [body().key]) as string[]) channelsFixture?.dismissed.push(String(key))
     return json({ ok: true })
   }
   if (url.includes('/api/v1/channels/pin')) {
@@ -1538,7 +1554,7 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   }
   if (url.includes('/api/v1/board/family')) {
     const params = new URL(url, 'http://harness').searchParams, since = Number(params.get('since_ms') ?? 0), all = params.get('all') === 'true'
-    return json({ family: all ? null : { uid: params.get('fiber') }, records: (channelsFixture?.board ?? []).filter(record => (all || record.root === params.get('fiber')) && record.timestamp >= since), reach_ms: 14 * 86_400_000, waiting: channelsFixture?.waiting ?? {} })
+    return json({ family: all ? null : { uid: params.get('fiber') }, records: (channelsFixture?.board ?? []).filter(record => (all || record.root === params.get('fiber')) && record.timestamp >= since), reach_ms: 14 * 86_400_000, waiting: channelsFixture ? waitingOf(channelsFixture) : {}, read: readOf(channelsFixture?.dismissed ?? []) })
   }
 
   if (url.includes('/api/v1/board/marks')) {
