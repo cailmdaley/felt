@@ -730,7 +730,7 @@ export function layout(
   const links = bundle.domainLinks || []
   const land = new Map(
     territories(
-      inputs.map((c) => ({ id: c.id, uid: c.uid || c.id, born: birth(c), tiles: tilesFor(c.total) })),
+      inputs.map((c) => ({ id: c.id, uid: c.uid || c.id, born: birth(c), tiles: tilesFor(c.total), kind: c.kind })),
       links,
     ).map((t) => [t.id, t]),
   )

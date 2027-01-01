@@ -392,7 +392,7 @@ defmodule Shuttle.MapTerrainTest do
       cont_by_id = Map.new(terrain["continents"], &{&1["id"], &1})
       assert Map.keys(cont_by_id) |> Enum.sort() == ["alpha", "beta", "guild", "shoals"]
       assert cont_by_id["guild"]["kind"] == "guild"
-      assert cont_by_id["guild"]["name"] == "Guild & Commons"
+      assert cont_by_id["guild"]["name"] == "Practices & Roles"
       assert cont_by_id["guild"]["total"] == 2
       assert cont_by_id["shoals"]["kind"] == "shoals"
       assert cont_by_id["shoals"]["name"] == "Unfiled Shoals"

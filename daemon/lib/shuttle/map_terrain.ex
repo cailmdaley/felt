@@ -29,13 +29,13 @@ defmodule Shuttle.MapTerrain do
   @table :shuttle_map_terrain_cache
   @slots [:payload, :index, :body, :names, :findings]
   # Bump when the payload or index changes shape: an older file is then ignored.
-  @snapshot_version 3
+  @snapshot_version 4
   @ttl_ms 120_000
   @day_ms 86_400_000
   @ulid_re ~r/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/i
   @ulid_alphabet "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
-  @base_guild MapSet.new(["roles", "practices", "commons"])
-  @default_display %{"guild" => "Guild & Commons", "shoals" => "Unfiled Shoals"}
+  @base_guild MapSet.new(["roles", "practices"])
+  @default_display %{"guild" => "Practices & Roles", "shoals" => "Unfiled Shoals"}
   @flag_fiber 1
   @flag_thread 2
   @flag_decision 4

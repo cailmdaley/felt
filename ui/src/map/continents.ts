@@ -14,6 +14,8 @@ export interface Country {
   born: number
   /** Land it needs, in tiles. */
   tiles: number
+  /** Country kind: `guild` is cross-cutting craft (`practices`/`roles`) that should not bridge unrelated projects. */
+  kind?: string
 }
 export interface Tie {
   a: string
@@ -94,30 +96,74 @@ function ties(countries: readonly Country[], links: readonly Tie[]): Float64Arra
   return w.map((s) => s / (1 + s))
 }
 
-/** Join countries by their ties until none may join without swallowing the world. */
+/** Minimum modularity gain required for two groups of projects to share a continent. */
+const MIN_MODULARITY = 0.01
+
+/**
+ * Join project countries by citation modularity until no pair gains enough over
+ * chance without swallowing the world. Cross-cutting guild countries (`practices`
+ * and `roles`) stay out of project merging so they never bridge unrelated work,
+ * then join the continent whose members tie to them most strongly.
+ */
 function gather(countries: readonly Country[], w: Float64Array): number[][] {
   const n = countries.length
   const total = countries.reduce((s, c) => s + c.tiles, 0)
-  const groups = countries.map((_, i) => [i])
-  const mass = (g: number[]): number => g.reduce((s, i) => s + countries[i]!.tiles, 0)
-  for (;;) {
-    let best = 0.015
-    let pair: [number, number] | null = null
-    for (let a = 0; a < groups.length; a++)
-      for (let b = a + 1; b < groups.length; b++) {
-        if (mass(groups[a]!) + mass(groups[b]!) > total * SHARE) continue
-        let s = 0
-        for (const i of groups[a]!) for (const j of groups[b]!) s += w[i * n + j]!
-        s /= Math.pow(groups[a]!.length * groups[b]!.length, 0.75)
-        if (s > best) {
-          best = s
-          pair = [a, b]
-        }
-      }
-    if (!pair) return groups
-    groups[pair[0]]!.push(...groups[pair[1]]!)
-    groups.splice(pair[1], 1)
+  const mass = (g: readonly number[]): number => g.reduce((s, i) => s + countries[i]!.tiles, 0)
+  const projects = countries.map((_, i) => i).filter((i) => countries[i]!.kind !== 'guild')
+  const guilds = countries.map((_, i) => i).filter((i) => countries[i]!.kind === 'guild')
+
+  const deg = new Float64Array(n)
+  let twoM = 0
+  for (const i of projects) {
+    let d = 0
+    for (const j of projects) d += w[i * n + j]!
+    deg[i] = d
+    twoM += d
   }
+
+  const groups: number[][] = projects.map((i) => [i])
+  if (twoM > 0) {
+    for (;;) {
+      let best = MIN_MODULARITY
+      let pair: [number, number] | null = null
+      for (let a = 0; a < groups.length; a++)
+        for (let b = a + 1; b < groups.length; b++) {
+          if (mass(groups[a]!) + mass(groups[b]!) > total * SHARE) continue
+          let eab = 0
+          for (const i of groups[a]!) for (const j of groups[b]!) eab += w[i * n + j]!
+          let da = 0
+          for (const i of groups[a]!) da += deg[i]!
+          let db = 0
+          for (const j of groups[b]!) db += deg[j]!
+          const dq = (2 * eab) / twoM - (2 * da * db) / (twoM * twoM)
+          if (dq > best) {
+            best = dq
+            pair = [a, b]
+          }
+        }
+      if (!pair) break
+      groups[pair[0]]!.push(...groups[pair[1]]!)
+      groups.splice(pair[1], 1)
+    }
+  }
+
+  for (const gIdx of guilds) {
+    let best = 0
+    let target = -1
+    for (let a = 0; a < groups.length; a++) {
+      if (mass(groups[a]!) + countries[gIdx]!.tiles > total * SHARE) continue
+      let tieSum = 0
+      for (const i of groups[a]!) tieSum += w[gIdx * n + i]!
+      if (tieSum > best) {
+        best = tieSum
+        target = a
+      }
+    }
+    if (target >= 0) groups[target]!.push(gIdx)
+    else groups.push([gIdx])
+  }
+
+  return groups
 }
 
 /** The members' middles, close where they are tied and apart where they aren't. The longest way leans off north, some to one side and some to the other. */

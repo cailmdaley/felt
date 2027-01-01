@@ -85,6 +85,34 @@ describe('laying out continents', () => {
     expect(out.get('c0')!.continent).not.toBe(out.get('c1')!.continent)
   })
 
+  it('keeps a guild hub from bridging unrelated projects and places it with the continent tied to it most broadly', () => {
+    const countries: Country[] = [
+      { id: 'big', uid: 'u0', born: 0, tiles: 400, kind: 'project' },
+      { id: 'sciA', uid: 'u1', born: 1, tiles: 180, kind: 'project' },
+      { id: 'sciB', uid: 'u2', born: 2, tiles: 120, kind: 'project' },
+      { id: 'mill', uid: 'u3', born: 3, tiles: 90, kind: 'project' },
+      { id: 'loom', uid: 'u4', born: 4, tiles: 90, kind: 'project' },
+      { id: 'life', uid: 'u5', born: 5, tiles: 90, kind: 'project' },
+      { id: 'guild', uid: 'u6', born: 6, tiles: 40, kind: 'guild' },
+    ]
+    const links: Tie[] = [
+      tie('mill', 'loom', 40),
+      tie('mill', 'life', 35),
+      tie('loom', 'life', 30),
+      tie('big', 'guild', 140),
+      tie('sciA', 'guild', 50),
+      tie('sciB', 'guild', 40),
+      tie('mill', 'guild', 35),
+      tie('loom', 'guild', 30),
+      tie('life', 'guild', 25),
+    ]
+    const out = new Map(territories(countries, links).map((t) => [t.id, t]))
+    expect(out.get('sciA')!.continent).not.toBe(out.get('sciB')!.continent)
+    expect(out.get('mill')!.continent).toBe(out.get('loom')!.continent)
+    expect(out.get('mill')!.continent).toBe(out.get('life')!.continent)
+    expect(out.get('guild')!.continent).toBe(out.get('mill')!.continent)
+  })
+
   it('lays several continents about as wide as they are tall, with land on both sides of the equator', () => {
     for (let n = 0; n < 12; n++) {
       const countries = [200, 170, 150, 90, 20].map((tiles, i) => ({ id: `c${i}`, uid: `${n}-${i}`, born: i, tiles }))
