@@ -286,6 +286,54 @@ defmodule Shuttle.DispatchIntegrationIdleWakeTest do
     assert length(posts.()) == 1
   end
 
+  # 9151f630@lensing, 27 Dec 2026: an unanswered repeat counted as the next
+  # unanswered message, and five of them quoted each other within 80 minutes. On
+  # a Mac that slept (31 Dec) each one was also posted to the human.
+  test "Shuttle's own reminders are never put again", %{host: host, events: events} do
+    minute = 60_000
+    silent = [{"stop", 20 * minute, %{}}, {"user_prompt_submit", 8 * minute, %{machine: true}}]
+    worker = stalled!(host, events, promised(20 * minute))
+
+    meets_silence = fn words ->
+      harness_hook!(worker.harness, worker.uuid, "Stop")
+      harness_hook!(worker.harness, worker.uuid, "UserPromptSubmit", %{prompt: words})
+      report!(events, worker.stream, worker.uuid, silent)
+      poll!(worker.poller)
+      Shuttle.EventStream.session_activity(worker.stream)[worker.uuid].asked
+    end
+
+    wake =
+      "[from shuttle]\nThe last turn on tests/fit ended at 10:16 UTC on 31 December and left " <>
+        "nothing running. Shuttle sends this at most once a day."
+
+    meets_silence.(wake)
+    refute_receive {:wake, _}, 100
+
+    repeat =
+      "Another Claude session sent a message:\n[from shuttle]\nPossible repeat: an earlier " <>
+        "delivery had an unknown outcome.\n\nA message sent to you at 05:16 UTC on 27 December got"
+
+    asked = meets_silence.(repeat)
+    refute_receive {:wake, _}, 100
+
+    # The card still says so, after seven minutes in which the host was awake.
+    now = System.system_time(:millisecond)
+    Shuttle.IdleWake.asked_again(worker.uuid, asked, now - 9 * minute, now - 5 * minute)
+    assert runtime(worker)[:unanswered_since] == nil
+    poll!(worker.poller)
+    assert runtime(worker)[:unanswered_since] == nil
+    Shuttle.IdleWake.asked_again(worker.uuid, asked, now - 9 * minute)
+    poll!(worker.poller)
+    assert runtime(worker)[:unanswered_since] == asked
+
+    # What the human typed behind an unanswered wake is put again.
+    meets_silence.(wake)
+    refute_receive {:wake, _}, 100
+    meets_silence.(wake <> "\n\nWhich kernel?")
+    assert_receive {:wake, text}, 35_000
+    assert text =~ "Which kernel?"
+  end
+
   defp runtime(worker) do
     {:ok, %{fibers: rows}} = Poller.cached_fiber_documents(worker.poller)
     Enum.find_value(rows, &(&1.runtime[:session_uuid] == worker.uuid && &1.runtime))

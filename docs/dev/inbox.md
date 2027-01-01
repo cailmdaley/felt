@@ -355,7 +355,8 @@ After seven minutes `Shuttle.IdleWake` puts the message to the live worker again
 This holds for every kind of constitution, seats, standing runs and open asks included.
 The entry is `turn: force` from `shuttle`, in the same conversation whatever its size, because someone may be waiting there.
 Its id is `unanswered-<session>-<when it was sent>`, so one message is put again once.
-When seven silent minutes follow that wake, the worker's `runtime` carries `unanswered_since`, its turn reads `blocked`, and the card waits on the human.
+Shuttle's own reminders are never put again: an unanswered repeat goes straight to the card, and an unanswered wake of an idle worker waits for the next day's.
+When seven silent minutes with the host awake follow that wake (a gap of three minutes between passes means it slept, and starts them over), the worker's `runtime` carries `unanswered_since`, its turn reads `blocked`, and the card waits on the human.
 It is then also reported as a [stop](#a-worker-stopped-at-a-prompt) is: to an active orchestrator, else in a post to the human.
 
 Seven minutes comes from replaying the event streams of four hosts (7,756 messages, October to December 2026) through the tracker.
