@@ -105,7 +105,7 @@ import { sign } from '../map/signs.js'
 import { notesView, readTend, tidyWords, untendedSection, worthTidying, type Carried, type Tend } from '../map/tend.js'
 import { buildFiberTree, type TreeNode } from '../map/tree.js'
 import { WorkDock } from '../map/WorkDock.js'
-import { homeOf, needsYou, nextNeed, nowView, startPrompt, thinkingWords, visitOf, type StartedWork, type StartPlace, type Visit } from '../map/work.js'
+import { homeOf, needsYou, nextNeed, nowView, startPrompt, thinkingNote, visitOf, type StartedWork, type StartPlace, type Visit } from '../map/work.js'
 import type { Current, Light, LightKind } from '../map/land/engine.js'
 import { dayOfYear } from '../map/land/climate.js'
 import { dwellers } from '../map/land/people.js'
@@ -4042,7 +4042,7 @@ export class MapPage {
     const about = item.isPlainFiber
       ? [item.isDirectory ? 'hall' : item.status, item.citers ? `${item.citers} cited` : '']
       : [stateWord(item), item.origin || item.host]
-    return { name: item.name, places: lies, about: about.filter(Boolean).join(' · '), says: item.isPlainFiber ? [] : thinkingWords(item, Date.now()) }
+    return { name: item.name, places: lies, about: about.filter(Boolean).join(' · '), thinking: item.isPlainFiber ? null : thinkingNote(item, Date.now()) }
   }
 
   /** The middle of the open map. */

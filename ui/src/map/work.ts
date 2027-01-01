@@ -67,11 +67,21 @@ export function needWords(city: Pick<PlacedCity, 'askText' | 'phase' | 'turn' | 
   return city.outcome || (city.turn === 'blocked' ? 'Blocked, and gave no reason.' : 'Waiting on you.')
 }
 
-/** What a thread's worker says it is working out, a sentence each, then how long ago it said so. */
-export function thinkingWords({ thinking }: Pick<PlacedCity, 'thinking'>, now: number): string[] {
-  if (!thinking) return []
-  const said = [`“${thinking.text}”`, ...(thinking.unsure ? [`Least sure of: “${thinking.unsure}”`] : [])]
-  return [...said, `Said ${relativeAge(thinking.at, now)}`]
+/** What a thread's worker says it is working out, structured for a card or dock. */
+export interface ThinkingNote {
+  text: string
+  unsure?: string
+  age: string
+}
+
+/** What a thread's worker says it is working out, with how long ago it said so. */
+export function thinkingNote({ thinking }: Pick<PlacedCity, 'thinking'>, now: number): ThinkingNote | null {
+  if (!thinking) return null
+  return {
+    text: thinking.text,
+    ...(thinking.unsure ? { unsure: thinking.unsure } : {}),
+    age: relativeAge(thinking.at, now),
+  }
 }
 
 /** What goes to a worker with words written under its light, so that its answer comes back there. */
@@ -157,7 +167,7 @@ export function nowView(
       ...rowsOf(
         running,
         RUNNING_SHOWN,
-        c => ({ ...threadRow(c, ctx, meta(place(c), hostOf(c), c.phase === 'waiting' ? 'quiet' : '', since(c.phaseSince))), ...(c.thinking ? { quote: `“${c.thinking.text}” (${relativeAge(c.thinking.at, now)})` } : {}) }),
+        c => ({ ...threadRow(c, ctx, meta(place(c), hostOf(c), c.phase === 'waiting' ? 'quiet' : '', since(c.phaseSince))), ...(c.thinking ? { quote: `${c.thinking.text} · ${relativeAge(c.thinking.at, now)}` } : {}) }),
         'thread',
       ),
     })

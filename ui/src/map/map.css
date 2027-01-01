@@ -555,7 +555,7 @@ html.map-page body {
   box-sizing: border-box;
   width: max-content;
   pointer-events: none;
-  padding: 9px 15px 11px 13px;
+  padding: 10px 14px 12px;
   border: 1px solid #ffffff2e;
   border-radius: 15px;
   background: linear-gradient(165deg, #ffffff26, #ffffff08 45%, #ffffff12), color-mix(in srgb, var(--slab) 58%, transparent);
@@ -613,16 +613,63 @@ html.map-page body {
   color: var(--hud-gold);
 }
 
-.pg-map .map-tooltip .says {
-  margin-top: 6px;
-  font-size: var(--type-label);
-  line-height: var(--leading-ui);
+.pg-map .map-tooltip .map-thought {
+  margin-top: 9px;
+  padding-top: 8px;
+  border-top: 1px solid var(--hud-line);
+  max-width: 340px;
 }
 
-.pg-map .map-tooltip .says:last-child:not(:first-child) {
-  margin-top: 3px;
+.pg-map .map-thought-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 3px;
+}
+
+.pg-map .map-thought-kicker {
   font-size: var(--type-note);
+  font-weight: 500;
+  line-height: var(--leading-tight);
+  font-variant-caps: all-small-caps;
+  letter-spacing: var(--track-kicker);
   color: var(--hud-muted);
+}
+
+.pg-map .map-thought-age {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: var(--type-meta);
+  line-height: var(--leading-tight);
+  color: var(--hud-muted);
+  opacity: 0.85;
+}
+
+.pg-map .map-thought-body {
+  margin: 0;
+  font-size: var(--type-label);
+  line-height: var(--leading-ui);
+  color: var(--hud);
+}
+
+.pg-map .map-thought-unsure {
+  margin-top: 8px;
+  padding: 6px 10px 7px;
+  border-left: 2px solid var(--hud-gold);
+  border-radius: 0 8px 8px 0;
+  background: color-mix(in srgb, var(--hud-gold) 10%, transparent);
+}
+
+.pg-map .map-thought-unsure .map-thought-kicker {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--hud-gold);
+}
+
+.pg-map .map-thought-unsure .map-thought-body {
+  font-size: var(--type-note);
+  color: color-mix(in srgb, var(--hud) 92%, transparent);
 }
 
 @media (prefers-reduced-transparency: reduce) {
@@ -1737,16 +1784,38 @@ html.map-page body {
 }
 
 .pg-map .map-work-quote.thinking {
-  font-size: var(--type-row);
+  max-height: 42vh;
+  padding-left: 0;
+  border-left: 0;
+  white-space: normal;
+  font: 400 var(--type-row)/var(--leading-ui) var(--font-serif);
 }
 
-.pg-map .map-work-quote.thinking p + p {
-  margin-top: 6px;
-}
-
-.pg-map .map-work-quote.thinking p:last-child {
-  font-size: var(--type-note);
+.pg-map .map-work-quote .map-thought-kicker {
   color: var(--map-muted);
+}
+
+.pg-map .map-work-quote .map-thought-age {
+  color: var(--map-muted);
+}
+
+.pg-map .map-work-quote .map-thought-body {
+  font-size: var(--type-row);
+  color: var(--map-ink);
+}
+
+.pg-map .map-work-quote .map-thought-unsure {
+  border-left-color: var(--map-gold);
+  background: color-mix(in srgb, var(--map-gold) 8%, transparent);
+}
+
+.pg-map .map-work-quote .map-thought-unsure .map-thought-kicker {
+  color: var(--map-gold);
+}
+
+.pg-map .map-work-quote .map-thought-unsure .map-thought-body {
+  font-size: var(--type-label);
+  color: var(--map-ink);
 }
 
 .pg-map .map-work-foot,

@@ -775,8 +775,11 @@ describe('MapPage', () => {
     pin(city.id)
     const quote = () => dock().querySelector('.map-work-quote')!.textContent
     const foot = () => dock().querySelector('.map-work-foot')!.textContent
+    expect(quote()).toContain('Working on')
     expect(quote()).toContain('Why the two fits differ.')
+    expect(quote()).toContain('Least sure of')
     expect(quote()).toContain('the narrow mask')
+    expect(dock().querySelector('.map-thought-unsure .map-thought-body')!.textContent).toBe('the narrow mask')
     type('Is it the mask?')
     await settle()
     expect((calls.find(c => c.path === '/api/v1/dispatch')!.body as { user_message: string }).user_message).toMatch(/^Is it the mask\?\n[^]*shuttle thinking/)

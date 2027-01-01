@@ -9,9 +9,10 @@ import { postDaemonJson } from '../board/daemonApi.js'
 import { repeatNotice } from '../board/humanMessageId.js'
 import { showToast } from '../board/utils.js'
 import { MessageBox } from './messageBox.js'
+import { renderThinking } from './NameCard.js'
 import { hostOf, threadKey } from './selection.js'
 import type { PlacedCity } from './types.js'
-import { needWords, thinkingWords, toLight } from './work.js'
+import { needWords, thinkingNote, toLight } from './work.js'
 
 export interface WorkDockHooks {
   base: string
@@ -37,6 +38,7 @@ export class WorkDock {
   private readonly slot = document.createElement('div')
   private readonly foot = document.createElement('p')
   private shown = ''
+  private quoteSig = ''
   /** The thread whose answer just went, until the surface leaves it. */
   private sentTo = ''
   /** The thread shown, as last read, and when words last went to its light. */
@@ -85,12 +87,18 @@ export class WorkDock {
     if (asking) this.sentTo = ''
     // A prompt in the terminal takes keys, not a message.
     const atPrompt = asking && !city.askText && city.phase === 'attention'
-    const words = asking ? [needWords(city)] : thinkingWords(city, Date.now())
+    const note = asking ? null : thinkingNote(city, Date.now())
+    const askText = asking ? needWords(city) : ''
+    const sig = asking ? `ask:${askText}` : note ? `think:${note.text}\0${note.unsure ?? ''}\0${note.age}` : ''
     // Words that stand are left alone, with what is selected in them.
-    if (words.join('\n') !== [...this.quote.children].map(p => p.textContent).join('\n'))
-      this.quote.replaceChildren(...words.map(text => Object.assign(document.createElement('p'), { textContent: text })))
+    if (sig !== this.quoteSig) {
+      this.quoteSig = sig
+      if (asking) this.quote.replaceChildren(Object.assign(document.createElement('p'), { textContent: askText }))
+      else if (note) this.quote.replaceChildren(renderThinking(note))
+      else this.quote.replaceChildren()
+    }
     this.quote.classList.toggle('thinking', !asking)
-    this.quote.hidden = !words.length
+    this.quote.hidden = !sig
     const kind = asking ? 'answer' : 'say'
     this.show(
       atPrompt ? `prompt:${key}` : `${kind}:${key}`,
