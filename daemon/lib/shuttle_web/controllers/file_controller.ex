@@ -7,7 +7,8 @@ defmodule ShuttleWeb.FileController do
   Owner-routed via `Shuttle.OriginRouter`: local paths are resolved and served
   by `ShuttleWeb.FileServe` (including `OpenProbe` hang protection, sent-copy
   fallback, conditional `ETag`/304, and byte ranges); remote paths relay bytes,
-  validators, and range metadata from the owning daemon. Every response passes
+  validators, and range metadata from the owning daemon, a whole file through
+  this host's copy of it (`ShuttleWeb.FileCopies`). Every response passes
   through `ShuttleWeb.FileSecurityPlug`. HTML pages loaded into a frame
   (`Sec-Fetch-Dest: iframe`) receive `framed-runtime.js` at their head, and one
   asked for with `drawn=1` also the script that hands its frame a drawing of it
@@ -20,7 +21,7 @@ defmodule ShuttleWeb.FileController do
     only: [relay_bytes: 2, relay_file_bytes: 2, route_origin: 4]
 
   alias Shuttle.OriginRouter
-  alias ShuttleWeb.FileServe
+  alias ShuttleWeb.{FileCopies, FileServe}
 
   def show(conn, %{"path" => path} = params) when is_binary(path) and path != "" do
     if framed_page?(conn, path) do
@@ -44,19 +45,37 @@ defmodule ShuttleWeb.FileController do
       conn,
       origin,
       fn -> FileServe.serve_local(conn, path) end,
-      fn remote ->
-        relay_file_bytes(
-          conn,
-          OriginRouter.forward_file_get(
-            remote,
-            "/api/v1/file",
-            %{"path" => path},
-            FileServe.conditional_headers(conn),
-            method: if(FileServe.head_request?(conn), do: :head, else: :get)
-          )
-        )
-      end
+      fn remote -> relay_remote(conn, remote, path) end
     )
+  end
+
+  # A whole file comes through this host's copies; the browser's own validator is
+  # answered from what they give.
+  defp relay_remote(conn, remote, path) do
+    if FileServe.head_request?(conn) or get_req_header(conn, "range") != [] do
+      relay_file_bytes(
+        conn,
+        OriginRouter.forward_file_get(
+          remote,
+          "/api/v1/file",
+          %{"path" => path},
+          FileServe.conditional_headers(conn),
+          method: if(FileServe.head_request?(conn), do: :head, else: :get)
+        )
+      )
+    else
+      case FileCopies.get(remote, path, FileServe.conditional_headers(conn)) do
+        {:forwarded, 200, headers, type, _body} = answer ->
+          etag = Enum.find_value(headers, fn {k, v} -> if String.downcase(k) == "etag", do: v end)
+
+          if FileServe.not_modified?(conn, etag, nil),
+            do: relay_file_bytes(conn, {:forwarded, 304, headers, type, ""}),
+            else: relay_file_bytes(conn, answer)
+
+        answer ->
+          relay_file_bytes(conn, answer)
+      end
+    end
   end
 
   defp framed_page?(conn, path) do
@@ -120,7 +139,7 @@ defmodule ShuttleWeb.FileController do
 
     case OriginRouter.route(origin) do
       {:remote, remote} ->
-        case OriginRouter.forward_file_get(remote, "/api/v1/file", %{"path" => path}, []) do
+        case FileCopies.get(remote, path) do
           {:forwarded, 200, _headers, _content_type, body}
           when is_binary(body) and byte_size(body) <= hash_limit ->
             {:ok, body}
