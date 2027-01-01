@@ -22,10 +22,10 @@
     "wrapper": "agy"
   },
   "expect": {
-    "launch": "agy --model 'gemini-4-neon-medium' --dangerously-skip-permissions --settings '{\"altScreenMode\":\"never\",\"trustedWorkspaces\":[\"/work/sky'\\''s project\"],\"artifactReviewPolicy\":\"always-proceed\"}' -i 'Fiber: demo/task\nIt'\\''s your turn.'",
-    "launch_headless": "agy --model 'gemini-4-neon-medium' --dangerously-skip-permissions --settings '{\"altScreenMode\":\"never\",\"trustedWorkspaces\":[\"/work/sky'\\''s project\"],\"artifactReviewPolicy\":\"always-proceed\"}' -i 'Fiber: demo/task\nIt'\\''s your turn.'",
-    "resume": "agy --model 'gemini-4-neon-medium' --dangerously-skip-permissions --settings '{\"altScreenMode\":\"never\",\"trustedWorkspaces\":[\"/work/sky'\\''s project\"],\"artifactReviewPolicy\":\"always-proceed\"}' --conversation '0a1b2c3d-1111-4222-8333-444455556666' -i 'Fiber: demo/task\nIt'\\''s your turn.'",
-    "resume_quiet": "agy --model 'gemini-4-neon-medium' --dangerously-skip-permissions --settings '{\"altScreenMode\":\"never\",\"trustedWorkspaces\":[\"/work/sky'\\''s project\"],\"artifactReviewPolicy\":\"always-proceed\"}' --conversation '0a1b2c3d-1111-4222-8333-444455556666'"
+    "launch": "agy --model 'gemini-4-neon-medium' --dangerously-skip-permissions --settings '{\"altScreenMode\":\"never\",\"trustedWorkspaces\":[\"/work/sky'\\''s project\"],\"artifactReviewPolicy\":\"always-proceed\",\"showFeedbackSurvey\":false}' -i 'Fiber: demo/task\nIt'\\''s your turn.'",
+    "launch_headless": "agy --model 'gemini-4-neon-medium' --dangerously-skip-permissions --settings '{\"altScreenMode\":\"never\",\"trustedWorkspaces\":[\"/work/sky'\\''s project\"],\"artifactReviewPolicy\":\"always-proceed\",\"showFeedbackSurvey\":false}' -i 'Fiber: demo/task\nIt'\\''s your turn.'",
+    "resume": "agy --model 'gemini-4-neon-medium' --dangerously-skip-permissions --settings '{\"altScreenMode\":\"never\",\"trustedWorkspaces\":[\"/work/sky'\\''s project\"],\"artifactReviewPolicy\":\"always-proceed\",\"showFeedbackSurvey\":false}' --conversation '0a1b2c3d-1111-4222-8333-444455556666' -i 'Fiber: demo/task\nIt'\\''s your turn.'",
+    "resume_quiet": "agy --model 'gemini-4-neon-medium' --dangerously-skip-permissions --settings '{\"altScreenMode\":\"never\",\"trustedWorkspaces\":[\"/work/sky'\\''s project\"],\"artifactReviewPolicy\":\"always-proceed\",\"showFeedbackSurvey\":false}' --conversation '0a1b2c3d-1111-4222-8333-444455556666'"
   },
   "prompt": "Fiber: demo/task\nIt's your turn.",
   "session": "0a1b2c3d-1111-4222-8333-444455556666",

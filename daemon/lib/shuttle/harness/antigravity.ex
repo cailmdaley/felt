@@ -119,14 +119,16 @@ defmodule Shuttle.Harness.Antigravity do
 
   # Per-session settings, never written to agy's own settings file: no
   # alternate screen (the terminal backend keeps scrollback), the working
-  # directory trusted, and artifacts never held for review.
+  # directory trusted, artifacts never held for review, and no feedback survey,
+  # which draws over the prompt and reads as text the human has typed.
   defp settings(opts) do
     trusted = for dir <- [Keyword.get(opts, :work_dir)], is_binary(dir), do: dir
 
     Jason.OrderedObject.new([
       {"altScreenMode", "never"},
       {"trustedWorkspaces", trusted},
-      {"artifactReviewPolicy", "always-proceed"}
+      {"artifactReviewPolicy", "always-proceed"},
+      {"showFeedbackSurvey", false}
     ])
   end
 
