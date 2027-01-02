@@ -206,8 +206,18 @@ func (s *Storage) resumeMove(journal *moveJournal) (*MoveResult, error) {
 	oldRoot := filepath.Join(s.root, filepath.FromSlash(oldID))
 	newRoot := filepath.Join(dest.root, filepath.FromSlash(newID))
 	if _, err := os.Lstat(oldRoot); err == nil {
-		if err := os.Rename(oldRoot, newRoot); err != nil {
-			return nil, err
+		if _, dstErr := os.Lstat(newRoot); dstErr == nil {
+			// A cross-device move can finish renaming into newRoot and be
+			// interrupted before removing oldRoot.
+			if err := os.RemoveAll(oldRoot); err != nil {
+				return nil, err
+			}
+		} else if os.IsNotExist(dstErr) {
+			if err := movePath(oldRoot, newRoot); err != nil {
+				return nil, err
+			}
+		} else {
+			return nil, dstErr
 		}
 	} else if !os.IsNotExist(err) {
 		return nil, err

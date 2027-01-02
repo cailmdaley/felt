@@ -306,11 +306,16 @@ func (s *Storage) MoveAcross(oldID string, dest *Storage, newID string) (*MoveRe
 	if err := s.writeMoveJournal(journal); err != nil {
 		return nil, err
 	}
-	// Until the subtree itself has moved nothing has happened, and a failure
-	// (two filesystems, say) leaves nothing to finish.
-	if err := os.Rename(oldRoot, newRoot); err != nil {
-		_ = dest.pruneEmptyDirs(filepath.Dir(newRoot))
-		return nil, errors.Join(err, s.finishMove())
+	// Until the subtree itself has moved nothing has happened; a failure
+	// before newRoot exists leaves nothing to finish. If a cross-device move
+	// already placed newRoot and failed removing oldRoot, keep the journal so
+	// recoverMove can finish cleanly.
+	if err := movePath(oldRoot, newRoot); err != nil {
+		if _, statErr := os.Lstat(newRoot); os.IsNotExist(statErr) {
+			_ = dest.pruneEmptyDirs(filepath.Dir(newRoot))
+			return nil, errors.Join(err, s.finishMove())
+		}
+		return nil, fmt.Errorf("%w: %w", (&PendingMove{oldID, newID, journal.DestinationStore}).refusal(), err)
 	}
 	result, err := s.resumeMove(journal)
 	if result != nil {
