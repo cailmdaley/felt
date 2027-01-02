@@ -13,8 +13,10 @@ defmodule Shuttle.Dispatcher.Prompt do
   @doc "Renders the skill entrypoint and launch-specific data for a worker."
   @spec render_prompt(String.t(), keyword()) :: String.t()
   def render_prompt(fiber_id, opts \\ []) do
+    prefix = if Keyword.get(opts, :swarm) == true, do: "/swarm ", else: ""
+
     compose_prompt(
-      "You are a Shuttle worker. Activate the felt and shuttle skills.\nFiber: #{fiber_id}",
+      "#{prefix}You are a Shuttle worker. Activate the felt and shuttle skills.\nFiber: #{fiber_id}",
       opts,
       fiber_id
     )
@@ -45,9 +47,10 @@ defmodule Shuttle.Dispatcher.Prompt do
   def render_standing_run_prompt(fiber_id, run_id, opts \\ []) do
     ad_hoc? = Keyword.get(opts, :ad_hoc, false)
     mode = if ad_hoc?, do: "ad-hoc", else: "scheduled"
+    prefix = if Keyword.get(opts, :swarm) == true, do: "/swarm ", else: ""
 
     header =
-      "You are a Shuttle worker. Activate the felt and shuttle skills.\nFiber: #{fiber_id}\nRun: #{run_id}\nRun mode: #{mode}"
+      "#{prefix}You are a Shuttle worker. Activate the felt and shuttle skills.\nFiber: #{fiber_id}\nRun: #{run_id}\nRun mode: #{mode}"
 
     compose_prompt(header, opts, fiber_id)
   end

@@ -68,6 +68,7 @@ defmodule Shuttle.Delivery do
           [
             force: Keyword.get(opts, :force, true),
             ad_hoc: Keyword.get(opts, :ad_hoc, true),
+            swarm: Keyword.get(opts, :swarm, false),
             existing_only: Keyword.get(opts, :existing_only, false),
             project_dir: opts[:project_dir],
             resume_mode: mode,

@@ -88,6 +88,7 @@ defmodule ShuttleWeb.DispatchController do
           resume_mode: normalize_resume_mode(Map.get(params, "resume_mode")),
           force: force or ad_hoc,
           ad_hoc: ad_hoc,
+          swarm: truthy?(Map.get(params, "swarm", false)),
           existing_only: truthy?(Map.get(params, "existing_only", false)),
           project_dir: normalize_text(Map.get(params, "project_dir"))
         )

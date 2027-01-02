@@ -24,6 +24,7 @@ The stable Core contract lives in `contract/shuttle-api.json` and is served by e
 | `GET /fibers/*id` | owner-routed | One fiber by canonical id with body from its owner |
 | `GET /find` | local + fleet index | Unified fiber (bodies included), transcript, and board-post search (`shuttle find`): `q`, `scope`, `limit`, `since`, `host`, `fiber`, `project`, `harness`, `backend`, `tag`, `status`, `no_body`, `person`, `channel` |
 | `GET /sent-files` | owner-routed | One fiber's sent-files trail from `events.jsonl` (`uid` required; capped at 50) |
+| `GET /swarm` | owner-routed | Live Antigravity native `/swarm` state (`fiber` or `session`, `origin?`, `since?`, `limit?`, `collect?`) |
 | `GET /file` | owner-routed | Raw file bytes by absolute path (`ETag` / `Last-Modified`; CSP sandbox on HTML/XHTML/SVG) |
 | `POST /capture` | owner-routed | Launch a worker from `{prompt, project_dir, agent?, effort?, chrome?, ultracode?, message_id?, origin?}` to file and claim its own constitution; sent again under the same `message_id` it starts nothing and answers the first launch with `duplicate: true`; `focus: true` shows it in the Mac's Rex app, or in the app that `client_id` or `platform` names |
 | `POST /fiber/create` | owner-routed | Create a fiber on the owning host (`{id, name, body?, frontmatter?, origin?, uid?}`) |
@@ -65,7 +66,7 @@ With `~/.config/shuttle/people.json` active ([Who may call the daemon](../shuttl
 
 ### Worker delivery
 
-- **`POST /dispatch`** takes `{fiber_id, force?, ad_hoc?, resume_mode?, user_message?, from?, reply_to?, images?, project_dir?, existing_only?, document?, carry?, fiber_path?, origin?}`.
+- **`POST /dispatch`** takes `{fiber_id, force?, ad_hoc?, swarm?, resume_mode?, user_message?, from?, reply_to?, images?, project_dir?, existing_only?, document?, carry?, fiber_path?, origin?}`.
   - `images`: up to 8 base64 PNG/JPEG/GIF/WebP objects (20 MiB total; 32 MiB request cap), stored under `<data dir>/images/<sha256>.<ext>` for 30 days after the last send and appended as `[Image: <path>]`.
   - `resume_mode`: `previous`, `fresh`, `continue` (live → paste; clean handoff → fresh; otherwise resume/cold start), or omitted (autonomous rule). `existing_only: true` requires a live worker (`422 no_live_worker`).
   - Forced starts validate `project_dir` and arm/reopen before spawning (`422 {reason: "arm_refused", host, message, needs?}`; `needs: "project_dir"` prompts resend with confirmed `project_dir`). Poller call timeouts (30s) answer `202 {queued: true, reason: "poller_busy"}`.

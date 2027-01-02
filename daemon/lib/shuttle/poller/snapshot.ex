@@ -273,7 +273,7 @@ defmodule Shuttle.Poller.Snapshot do
             payload
           end
 
-        Map.put(entry, :runtime, put_session_link(payload, fiber))
+        Map.put(entry, :runtime, payload |> put_session_link(fiber) |> put_swarm(fiber))
     end
   end
 
@@ -319,6 +319,23 @@ defmodule Shuttle.Poller.Snapshot do
       uuid when is_binary(uuid) and uuid != "" ->
         case Shuttle.SessionLink.cached_url(uuid) do
           url when is_binary(url) -> Map.put(payload, :session_link, url)
+          nil -> payload
+        end
+
+      _ ->
+        payload
+    end
+  end
+
+  # Compact Antigravity native /swarm summary for a live coordinator session.
+  # Non-swarm sessions hit a single raw stat and return nil immediately.
+  defp put_swarm(payload, fiber) do
+    uuid = payload.session_uuid || get_in(fiber, ["shuttle", "runtime", "session_uuid"])
+
+    case uuid do
+      uuid when is_binary(uuid) and uuid != "" ->
+        case Shuttle.Swarm.summary(uuid) do
+          summary when is_map(summary) -> Map.put(payload, :swarm, summary)
           nil -> payload
         end
 

@@ -225,6 +225,8 @@ defmodule ShuttleWeb.Router do
     get("/transcript", TranscriptController, :show)
     # The session's latest context and cache facts, read from the native tail.
     get("/transcript/usage", TranscriptController, :usage)
+    # Live Antigravity native /swarm state (plan, roster, board posts), owner-routed.
+    get("/swarm", SwarmController, :show)
   end
 
   # File/asset bytes by absolute path (owner-routed). Unlocks `:::{embed}` +

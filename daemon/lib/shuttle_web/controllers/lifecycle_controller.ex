@@ -284,7 +284,9 @@ defmodule ShuttleWeb.LifecycleController do
 
     args =
       args ++
-        for key <- ["chrome", "ultracode"], is_boolean(params[key]), do: "--#{key}=#{params[key]}"
+        for key <- ["chrome", "ultracode", "swarm"],
+            is_boolean(params[key]),
+            do: "--#{key}=#{params[key]}"
 
     {:ok, add_string_flag(args, "--project-dir", params["project_dir"])}
   end

@@ -16,6 +16,7 @@ defmodule Shuttle.Poller.Launch do
     :resume_mode,
     :inbox,
     :ad_hoc,
+    :swarm,
     :second_try,
     :avoid_agent
   ]
@@ -495,6 +496,7 @@ defmodule Shuttle.Poller.Launch do
            felt_store: felt_store,
            force: Keyword.get(opts, :force, false),
            inbox: Keyword.get(opts, :inbox, false),
+           swarm: Keyword.get(opts, :swarm, false),
            user_message: Keyword.get(opts, :user_message),
            user_message_from: Keyword.get(opts, :user_message_from),
            resume_mode: Keyword.get(opts, :resume_mode),

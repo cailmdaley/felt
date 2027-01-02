@@ -59,7 +59,8 @@ defmodule Shuttle.Dispatcher do
                   :tmux_server_unavailable,
                   :session_open_in_resume,
                   :transcript_held,
-                  :never_began
+                  :never_began,
+                  :invalid_axes
                 ] and is_binary(message)
 
   @doc """
@@ -132,15 +133,21 @@ defmodule Shuttle.Dispatcher do
          :ok <- Shuttle.Terminal.require_config(),
          :ok <- check_worker(fiber, runner),
          {:ok, agent} <- resolve_agent(fiber, fiber_id),
+         swarm? = Keyword.get(opts, :swarm, false) == true or get_in(fiber, ["shuttle", "swarm"]) == true,
+         {:ok, agent} <- resolve_swarm_agent(fiber, agent, swarm?, runner),
          :ok <- check_work_dir(work_dir),
          resume_intent = launch_intent(fiber, restoration?, prompt_context, opts),
          {:ok, agent} <-
-           fiber
-           |> Shuttle.AgentChoice.candidates(
-             agent,
-             resume_intent,
-             Keyword.put(opts, :runner, runner)
-           )
+           (if swarm? do
+              [agent]
+            else
+              Shuttle.AgentChoice.candidates(
+                fiber,
+                agent,
+                resume_intent,
+                Keyword.put(opts, :runner, runner)
+              )
+            end)
            |> first_ready(work_dir, runner) do
       previous_session = previous_session_info(fiber, uid)
 
@@ -181,6 +188,7 @@ defmodule Shuttle.Dispatcher do
             role: get_in(fiber, ["shuttle", "role"]),
             agent: agent.id,
             model: agent.model,
+            swarm: swarm?,
             body_bytes: fiber_body_bytes(fiber)
           )
       end
@@ -668,6 +676,49 @@ defmodule Shuttle.Dispatcher do
         {:error,
          "agent #{inspect(get_in(fiber, ["shuttle", "agent"]))} did not resolve; " <>
            "`shuttle status #{fiber_id}` says why and `shuttle agents` lists the ids"}
+    end
+  end
+
+  defp resolve_swarm_agent(_fiber, agent, false, _runner), do: {:ok, agent}
+
+  defp resolve_swarm_agent(fiber, agent, true, runner) do
+    declared_agent = get_in(fiber, ["shuttle", "agent"])
+    unset_agent? = declared_agent in [nil, ""]
+    block_swarm? = get_in(fiber, ["shuttle", "swarm"]) == true
+
+    cond do
+      unset_agent? and not block_swarm? ->
+        effort =
+          case get_in(fiber, ["shuttle", "effort"]) do
+            e when is_binary(e) and e != "" -> e
+            _ -> "xhigh"
+          end
+
+        case resolve_agent_axes("agy-neon", [effort: effort], runner) do
+          {:ok, %{cli: "antigravity"} = swarm_agent} ->
+            {:ok, swarm_agent}
+
+          _ when agent.cli == "antigravity" ->
+            {:ok, agent}
+
+          {:error, reason} ->
+            {:error, reason}
+
+          {:ok, other} ->
+            dispatch_refused(
+              :invalid_axes,
+              "swarm mode requires an antigravity agent (e.g. agy-neon), got #{inspect(other.id)} (#{other.cli})"
+            )
+        end
+
+      agent.cli == "antigravity" ->
+        {:ok, agent}
+
+      true ->
+        dispatch_refused(
+          :invalid_axes,
+          "swarm mode requires an antigravity agent (e.g. agy-neon), got #{inspect(agent.id)} (#{agent.cli})"
+        )
     end
   end
 
