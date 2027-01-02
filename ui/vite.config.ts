@@ -89,8 +89,12 @@ export function pagePreloads(): Plugin {
         const entry = files(chunk.fileName)
         const pages: Record<string, string[]> = {}
         for (const each of Object.values(bundle)) {
-          const name = each.type === 'chunk' && each.isDynamicEntry ? /\/src\/pages\/(\w+)Page\.ts$/.exec(each.facadeModuleId ?? '')?.[1] : undefined
-          if (name) pages[name.toLowerCase()] = [...files(each.fileName)].filter(file => !entry.has(file)).map(file => `./${file}`)
+          if (each.type !== 'chunk') continue
+          // By what the chunk holds: a small page is merged into a chunk it is always loaded with.
+          for (const module of each.moduleIds) {
+            const name = /\/src\/pages\/(\w+)Page\.ts$/.exec(module)?.[1]
+            if (name) pages[name.toLowerCase()] = [...files(each.fileName)].filter(file => !entry.has(file)).map(file => `./${file}`)
+          }
         }
         const ask = `(function (pages) {
   (pages[location.pathname.split('/')[1]] || []).forEach(function (href) {
