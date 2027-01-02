@@ -118,6 +118,13 @@ defmodule Shuttle.Terminal.ComposerTest do
     assert read("antigravity", typed_with_subagents) == :typed
     assert read("antigravity", stacked_panels) == :empty
     assert read("antigravity", pasted_full_rule_with_subagent_footer) == :unreadable
+
+    swarm_panel =
+      "#{rule}\n\e[0m\e[38;5;12m>\e[0m\n#{rule}\n" <>
+        "  ● Swarm(Window 1)  worker: done · 4 posts · alt+s board\n#{rule}\n" <>
+        "? for shortcuts  accept-edits · Gemini Neon · xhigh\n"
+
+    assert read("antigravity", swarm_panel) == :empty
   end
 
   defp read(harness, screen), do: Shuttle.Harness.module(harness).composer(screen)

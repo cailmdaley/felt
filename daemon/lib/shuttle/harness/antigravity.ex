@@ -42,17 +42,17 @@ defmodule Shuttle.Harness.Antigravity do
   @impl true
   def composer(screen), do: Shuttle.Terminal.Composer.ruled(screen, ">", below_box?: &status_panel?/2)
 
-  # When background commands, timers, or subagents are running, agy renders a
-  # ruled panel between the input box and the footer (`● [HH:MM:SS] ... running`
-  # or `● Agent(...) · ...`) and adds `N task(s) · /tasks` or
-  # `N subagent(s) · /agents` to the footer.
+  # When background commands, timers, subagents, or a swarm are running, agy
+  # renders a ruled panel between the input box and the footer
+  # (`● [HH:MM:SS] ... running`, `● Agent(...) · ...`, or `● Swarm(...) ...`)
+  # and adds `N task(s) · /tasks`, `N subagent(s) · /agents`, or `alt+s board`.
   defp status_panel?(panel, footer) do
     case Enum.find(panel, fn {text, _} -> String.trim(text) != "" end) do
       {first, _} ->
-        first =~ ~r/^\s*●\s+(?:\[\d{2}:\d{2}:\d{2}\]\s|Agent\()/u or
+        first =~ ~r/^\s*●\s+(?:\[\d{2}:\d{2}:\d{2}\]\s|(?:Agent|Swarm)\()/u or
           (first =~ ~r/^\s*[●○✓✗]\s/u and
              Enum.any?(footer, fn {text, _} ->
-               text =~ ~r/\btask\(s\)|\/tasks\b|\bsubagents?\b|\/agents\b/
+               text =~ ~r/\btask\(s\)|\/tasks\b|\bsubagents?\b|\/agents\b|\balt\+s\s+board\b/i
              end))
 
       nil ->
@@ -74,13 +74,18 @@ defmodule Shuttle.Harness.Antigravity do
   end
 
   # Closing the menu leaves the notice as the last thing said, above the prompt
-  # and the footer.
+  # (and any status or swarm panel) and the footer.
   defp quota_notice(screen) do
     lines = screen |> Shuttle.Terminal.screen_tail() |> Enum.reject(&(&1 =~ ~r/^─+$/u))
-    {said, prompt} = Enum.split(lines, -2)
 
-    if List.last(said, "") =~ ~r/^Error ID: / and
-         said |> Enum.take(-8) |> Enum.any?(&(&1 =~ ~r/^⚠ You've reached your .*quota limit/u)),
+    {said, prompt} =
+      case Enum.find_index(Enum.reverse(lines), &(&1 =~ ~r/^>(?:\s|$)/)) do
+        nil -> Enum.split(lines, -2)
+        rev_idx -> Enum.split(lines, length(lines) - rev_idx - 1)
+      end
+
+    if List.last(said, "") =~ ~r/^Error ID: /i and
+         said |> Enum.take(-8) |> Enum.any?(&(&1 =~ ~r/You've reached your .*quota limit/iu)),
        do: List.last(prompt)
   end
 
@@ -88,8 +93,9 @@ defmodule Shuttle.Harness.Antigravity do
     lines = Shuttle.Terminal.screen_tail(screen)
     footer = lines |> Enum.take(-3) |> Enum.join(" ")
 
-    if Enum.any?(lines, &(&1 =~ ~r/^(>\s*)?Add AI credits$/)) and footer =~ ~r/\besc\s+Close\b/,
-      do: footer
+    if Enum.any?(lines, &(&1 =~ ~r/^(?:>\s*)?(?:Add|Use) AI credits$|^Quota limit reached\b/i)) and
+         footer =~ ~r/\besc\s+close\b/i,
+       do: footer
   end
 
   @impl true

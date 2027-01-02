@@ -340,4 +340,54 @@ defmodule Shuttle.HarnessConformanceTest do
     assert hit_share ==
              Float.round((11_212 + 11_348 + 11_435) / (13_261 + 13_393 + 13_476 + 13_687), 3)
   end
+
+  test "Antigravity quota_dialog and quota_notice match lowercase esc close and status panels" do
+    agy = Shuttle.Harness.Antigravity
+
+    lowercase_menu = """
+      Antigravity CLI  quota limit reached
+      Quota limit reached  (Google AI Ultra)
+      You are subscribed to the best Google AI plan.
+      > Add AI credits
+        Purchase top-up credits in your browser
+        Switch model
+        Continue with another available model (/model)
+        Not now
+        Wait until quota resets 5:05 AM
+      Keyboard: ↑/↓ navigate  enter select  esc close
+    """
+
+    assert agy.dialog_answer(lowercase_menu) == [:escape]
+    assert agy.quota_stop(lowercase_menu) == "gemini"
+
+    claude_menu = lowercase_menu <> "  accept-edits · Claude Opus · high\n"
+    assert agy.dialog_answer(claude_menu) == [:escape]
+    assert agy.quota_stop(claude_menu) == "claude_gpt"
+
+    # Quoted menu inside a live conversation must not trigger :escape or quota_stop.
+    quoted = lowercase_menu <> "\nQuoted menu text.\n────\n> \n────\n  accept-edits · Gemini Neon\n"
+    assert agy.dialog_answer(quoted) == []
+    assert agy.quota_stop(quoted) == nil
+
+    # Unrelated dialog with lowercase `esc close` (e.g. model picker) is not a quota dialog.
+    model_picker = "Select model\n> Gemini Neon\n  Claude Opus\nKeyboard: ↑/↓ navigate  enter select  esc close\n"
+    assert agy.dialog_answer(model_picker) == []
+    assert agy.quota_stop(model_picker) == nil
+
+    # Closed quota notice stays detected even when a swarm panel sits below the prompt.
+    closed_with_swarm = """
+    > Continue the run.
+    ⚠ You've reached your quota limit. Resets 5:05 AM.
+    Error ID: 00000000-0000-4000-8000-000000000000-9
+    ────────────────────────────────────────────────────────────────────────────────
+    >
+    ────────────────────────────────────────────────────────────────────────────────
+      ● Swarm(Window 1)  worker: waiting · 2 posts · alt+s board
+    ────────────────────────────────────────────────────────────────────────────────
+    ? for shortcuts                                         accept-edits · Gemini Neon · xhigh
+    """
+
+    assert agy.dialog_answer(closed_with_swarm) == []
+    assert agy.quota_stop(closed_with_swarm) == "gemini"
+  end
 end

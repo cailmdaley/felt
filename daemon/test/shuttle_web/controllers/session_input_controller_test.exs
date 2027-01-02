@@ -215,6 +215,10 @@ defmodule ShuttleWeb.SessionInputControllerTest do
     end
 
     assert keys_sent.(dialog) == ["Escape", :text_and_enter]
+
+    lowercase_dialog = String.replace(dialog, "Navigate  enter Select  esc Close", "navigate  enter select  esc close")
+    assert keys_sent.(lowercase_dialog) == ["Escape", :text_and_enter]
+
     assert keys_sent.(quoted) == [:text_and_enter]
     assert keys_sent.("> \n") == [:text_and_enter]
   end
