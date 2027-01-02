@@ -204,7 +204,7 @@ committed ids rather than minting their own.`,
 func (a *app) retryMove(storage *felt.Storage, args []string, rename bool) (bool, error) {
 	stores := []*felt.Storage{storage}
 	if ext := storage.ExternalRefs(); ext != nil {
-		stores = append(stores, felt.NewStorage(filepath.Dir(ext.Root())))
+		stores = append(stores, felt.NewStorageWithEnv(a.env, filepath.Dir(ext.Root())))
 	}
 	for _, candidate := range stores {
 		pending, err := candidate.PendingMove()
@@ -518,7 +518,7 @@ func (a *app) resolveMigrationStorage(dir string) (*felt.Storage, error) {
 		projectRoot = filepath.Dir(clean)
 	}
 
-	storage := felt.NewStorage(projectRoot)
+	storage := felt.NewStorageWithEnv(a.env, projectRoot)
 	if !storage.Exists() {
 		return nil, fmt.Errorf("no %s directory found in %s", felt.DirName, projectRoot)
 	}

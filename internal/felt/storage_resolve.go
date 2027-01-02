@@ -105,6 +105,9 @@ func (s *Storage) findByUIDWithMode(files []fiberFile, query string, mode ParseM
 // exactly (case-insensitively). More than one match is a duplicated identity
 // for the caller to refuse.
 func (s *Storage) ListMetadataByUID(uid string) ([]*Felt, error) {
+	if s.cacheDir != "" {
+		return s.listMetadataByUIDIndexed(uid)
+	}
 	files, err := s.listFiberFiles()
 	if err != nil {
 		return nil, err

@@ -221,8 +221,7 @@ func writeLines(sb *strings.Builder, f *felt.Felt, homes answerHomes) {
 }
 
 func writeExtraFrontmatter(sb *strings.Builder, f *felt.Felt) {
-	rest := *f
-	rest.ExtraFields = maps.Clone(f.ExtraFields)
+	rest := felt.Felt{ExtraFields: maps.Clone(f.ExtraFields)}
 	// writeLines has printed these, unless an entry of theirs doesn't read.
 	if node := rest.ExtraFields[felt.TriedKey]; node != nil && len(node.Content) == len(f.Tried()) {
 		delete(rest.ExtraFields, felt.TriedKey)

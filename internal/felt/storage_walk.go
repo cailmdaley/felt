@@ -43,6 +43,16 @@ func hiddenPath(rel string) bool {
 // walkStore walks the store once, returning the fiber files and the loose
 // markdown files beside them.
 func (s *Storage) walkStore() ([]fiberFile, []looseFile, error) {
+	if s.cacheDir != "" {
+		snap, err := s.loadStoreSnapshot(false)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !s.memoWalk {
+			defer snap.close()
+		}
+		return snap.fiberFiles(), snap.loose, nil
+	}
 	if !s.memoWalk {
 		return s.walkStoreOnce()
 	}
@@ -94,6 +104,14 @@ func readTierDirectories(root string) map[string]tierDirectory {
 }
 
 func (s *Storage) walkStoreOnce() ([]fiberFile, []looseFile, error) {
+	if s.cacheDir != "" {
+		snap, err := s.loadStoreSnapshotOnce(false)
+		if err != nil {
+			return nil, nil, err
+		}
+		defer snap.close()
+		return snap.fiberFiles(), snap.loose, nil
+	}
 	// Resolve symlinks on the root so WalkDir descends into symlinked .felt/ dirs.
 	rootResolved, err := filepath.EvalSymlinks(s.root)
 	if err != nil {

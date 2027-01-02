@@ -62,9 +62,16 @@ func strayFibersIn(loose []looseFile) []StrayFiber {
 		}
 	}
 
+	isFiber := make([]bool, len(loose))
+	parallelChunkWork(len(loose), func(start, end int) {
+		for i := start; i < end; i++ {
+			isFiber[i] = hasFiberFrontmatter(loose[i].path)
+		}
+	})
+
 	var strays []StrayFiber
-	for _, file := range loose {
-		if !hasFiberFrontmatter(file.path) {
+	for i, file := range loose {
+		if !isFiber[i] {
 			continue
 		}
 		id, slug := file.id(), path.Base(file.id())

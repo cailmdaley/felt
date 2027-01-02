@@ -14,7 +14,7 @@ import (
 // store when s is a view of one, else s itself.
 func (s *Storage) RoleStorage() *Storage {
 	if external := s.ExternalRefs(); external != nil {
-		return NewStorage(external.ProjectDir())
+		return s.openProject(external.ProjectDir())
 	}
 	return s
 }

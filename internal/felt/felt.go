@@ -114,6 +114,10 @@ type Felt struct {
 	// jsonOverrides replaces selected top-level fields in JSON output without
 	// changing frontmatter or the persisted fiber.
 	jsonOverrides map[string]any
+	// cachedExtraYAML holds the precomputed ExtraFieldsYAML output populated by
+	// the store index for read-only search paths, cleared on ExtraFields mutation.
+	cachedExtraYAML string
+	hasExtraYAML    bool
 }
 
 // SetJSONField replaces one top-level field in the JSON representation without
@@ -485,7 +489,13 @@ func (f *Felt) MatchesUID(query string) bool {
 
 // SearchText returns searchable metadata content beyond the title.
 func (f *Felt) SearchText() string {
-	parts := []string{f.UID, f.Outcome, f.Description, f.Role, f.ExtraFieldsYAML()}
+	extra := ""
+	if f.hasExtraYAML {
+		extra = f.cachedExtraYAML
+	} else {
+		extra = f.ExtraFieldsYAML()
+	}
+	parts := []string{f.UID, f.Outcome, f.Description, f.Role, extra}
 	return strings.Join(parts, "\n")
 }
 

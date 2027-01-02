@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cailmdaley/felt/internal/felt"
@@ -24,13 +25,15 @@ func listForOutput(storage *felt.Storage, hasFields []string, jsonMode bool) ([]
 
 // listForSearch reads the fibers search may match, and names the files it ruled
 // out without parsing.
-func listForSearch(storage *felt.Storage, hasFields []string, jsonMode bool, search lsSearch) (felts []*felt.Felt, ruledOut []string, err error) {
+func listForSearch(storage *felt.Storage, hasFields []string, jsonMode, includeBody bool, search lsSearch) (felts []*felt.Felt, ruledOut []string, err error) {
 	mode := felt.ParseMetadataOnly
 	if search.readsBodies() {
 		mode = felt.ParseFull
 	}
 	if len(search.terms) > 0 && !search.regex && !search.parseAll {
-		return storage.ListMentioning(search.terms, mode, jsonMode)
+		needExtra := jsonMode || len(search.hasFields) > 0 || len(search.anyFilters) > 0
+		needAllBodies := jsonMode && includeBody
+		return storage.ListMentioningWithOptions(search.terms, mode, jsonMode, needExtra, needAllBodies)
 	}
 	if mode == felt.ParseFull {
 		felts, err = storage.ListHavingFrontmatterFields(frontmatterPrefilterFields(hasFields), jsonMode)
@@ -157,6 +160,7 @@ felt find searches the rest of it.`,
 			search.person = lsPerson
 			search.parseAll = lsUnreadable
 			var felts []*felt.Felt
+			totalFelts := 0
 			bodiesLoaded := false
 			idOrder := map[string]int(nil)
 			if lsIDsFrom == "" {
@@ -165,7 +169,20 @@ felt find searches the rest of it.`,
 					prefilterFields = nil
 				}
 				bodiesLoaded = search.readsBodies()
-				felts, _, err = listForSearch(storage, prefilterFields, view.jsonOutput(), search)
+				if !bodiesLoaded && len(search.terms) == 0 && !search.regex && !search.parseAll {
+					var statuses []string
+					switch search.effectiveStatus {
+					case "":
+						statuses = []string{felt.StatusOpen, felt.StatusActive}
+					case "all":
+					default:
+						statuses = []string{search.effectiveStatus}
+					}
+					felts, totalFelts, err = storage.ListMetadataMatching(frontmatterPrefilterFields(prefilterFields), statuses, view.jsonOutput())
+				} else {
+					felts, _, err = listForSearch(storage, prefilterFields, view.jsonOutput(), lsBody, search)
+					totalFelts = len(felts)
+				}
 			} else {
 				data, readErr := os.ReadFile(lsIDsFrom)
 				if readErr != nil {
@@ -182,6 +199,7 @@ felt find searches the rest of it.`,
 					}
 				}
 				felts, err = storage.ListMetadataByIDs(ids, frontmatterPrefilterFields(hasFields), view.jsonOutput())
+				totalFelts = len(felts)
 			}
 			if err != nil {
 				return err
@@ -343,7 +361,7 @@ felt find searches the rest of it.`,
 
 			// Show count of hidden fibers when the default filter is active
 			if !statusExplicit && !hasFilters {
-				hidden := len(felts) - len(filtered)
+				hidden := totalFelts - len(filtered)
 				if hidden > 0 {
 					fmt.Fprintf(out, "\n(%d more — use -s all to see everything)\n", hidden)
 				}
@@ -395,6 +413,7 @@ type lsSearch struct {
 	query           string
 	queryLower      string
 	terms           []string
+	matchers        []felt.FoldMatcher
 	re              *regexp.Regexp
 	effectiveStatus string
 	hasFields       []string
@@ -435,10 +454,19 @@ func compileSearch(query string, status string, widen bool, tags, hasFields, any
 	if widen {
 		effectiveStatus = "all"
 	}
+	terms := strings.Fields(strings.ToLower(query))
+	var matchers []felt.FoldMatcher
+	if !regex && len(terms) > 0 {
+		matchers = make([]felt.FoldMatcher, len(terms))
+		for i, term := range terms {
+			matchers[i] = felt.NewFoldMatcher(term)
+		}
+	}
 	return lsSearch{
 		query:           query,
 		queryLower:      strings.ToLower(query),
-		terms:           strings.Fields(strings.ToLower(query)),
+		terms:           terms,
+		matchers:        matchers,
 		re:              re,
 		effectiveStatus: effectiveStatus,
 		hasFields:       hasFields,
@@ -470,7 +498,7 @@ func (search lsSearch) match(storage *felt.Storage, felts []*felt.Felt, bodiesLo
 	exact, names, metadata, bodyCandidates := search.apply(felts)
 	rest = append(names, metadata...)
 	if search.readsBodies() && len(bodyCandidates) > 0 {
-		bodyMatches, scanErr := scanBodyMatches(storage, bodyCandidates, search.re, search.terms, search.regex, bodiesLoaded)
+		bodyMatches, scanErr := scanBodyMatches(storage, bodyCandidates, search.re, search.terms, search.matchers, search.regex, bodiesLoaded)
 		if scanErr != nil {
 			return nil, nil, nil, scanErr
 		}
@@ -595,12 +623,12 @@ func (search lsSearch) apply(felts []*felt.Felt) (exactMatches, nameMatches, met
 				continue
 			}
 
-			if matchesNameOrSlugQuery(f, terms, re, regex) {
+			if matchesNameOrSlugQuery(f, terms, search.matchers, re, regex) {
 				nameMatches = append(nameMatches, f)
 				continue
 			}
 
-			if matchesQuery(f, terms, re, regex) {
+			if matchesQuery(f, terms, search.matchers, re, regex) {
 				metadataMatches = append(metadataMatches, f)
 				continue
 			}
@@ -836,18 +864,47 @@ func plainQuery(arg string, regex bool) string {
 // matchesQuery reports whether f matches the query. A regex matches any of the
 // fiber's display name, id (slug), or SearchText; plain terms (the lowercased
 // words of the query) must each occur somewhere across those three.
-func matchesQuery(f *felt.Felt, terms []string, re *regexp.Regexp, useRegex bool) bool {
+func matchesQuery(f *felt.Felt, terms []string, matchers []felt.FoldMatcher, re *regexp.Regexp, useRegex bool) bool {
 	if useRegex {
 		return re.MatchString(f.DisplayName()) ||
 			re.MatchString(f.ID) ||
 			re.MatchString(f.SearchText())
 	}
+	if len(matchers) > 0 {
+		name := f.DisplayName()
+		var searchText string
+		searchLoaded := false
+		for i := range matchers {
+			m := &matchers[i]
+			if m.MatchString(name) || m.MatchString(f.ID) {
+				continue
+			}
+			if !searchLoaded {
+				searchText = f.SearchText()
+				searchLoaded = true
+			}
+			if !m.MatchString(searchText) {
+				return false
+			}
+		}
+		return true
+	}
 	return containsAllTerms(metadataText(f), terms)
 }
 
-func matchesNameOrSlugQuery(f *felt.Felt, terms []string, re *regexp.Regexp, useRegex bool) bool {
+func matchesNameOrSlugQuery(f *felt.Felt, terms []string, matchers []felt.FoldMatcher, re *regexp.Regexp, useRegex bool) bool {
 	if useRegex {
 		return re.MatchString(f.DisplayName()) || re.MatchString(f.ID)
+	}
+	if len(matchers) > 0 {
+		name := f.DisplayName()
+		for i := range matchers {
+			m := &matchers[i]
+			if !m.MatchString(name) && !m.MatchString(f.ID) {
+				return false
+			}
+		}
+		return true
 	}
 	return containsAllTerms(strings.ToLower(f.DisplayName()+"\n"+f.ID), terms)
 }
@@ -878,7 +935,7 @@ func containsAllTermsAcross(first, second string, terms []string) bool {
 
 // scanBodyMatches returns candidates whose bodies complete the query. Plain
 // terms may be split between metadata and body; regex queries match the body.
-func scanBodyMatches(storage *felt.Storage, candidates []*felt.Felt, re *regexp.Regexp, terms []string, useRegex, bodiesLoaded bool) ([]*felt.Felt, error) {
+func scanBodyMatches(storage *felt.Storage, candidates []*felt.Felt, re *regexp.Regexp, terms []string, matchers []felt.FoldMatcher, useRegex, bodiesLoaded bool) ([]*felt.Felt, error) {
 	fullCandidates := candidates
 	if !bodiesLoaded {
 		var err error
@@ -888,19 +945,69 @@ func scanBodyMatches(storage *felt.Storage, candidates []*felt.Felt, re *regexp.
 		}
 	}
 
-	var matches []*felt.Felt
-	for _, f := range fullCandidates {
-		var matched bool
+	checkOne := func(f *felt.Felt) bool {
 		if useRegex {
-			matched = re.MatchString(f.Body)
-		} else {
-			matched = containsAllTermsAcross(metadataText(f), strings.ToLower(f.Body), terms)
+			return re.MatchString(f.Body)
 		}
-		if matched {
+		if len(matchers) == 1 {
+			// Single-term candidates already failed matchesQuery on metadata, so
+			// only the body can satisfy the term.
+			return matchers[0].MatchString(f.Body)
+		}
+		if len(matchers) > 1 {
+			name := f.DisplayName()
+			var searchText string
+			searchLoaded := false
+			for i := range matchers {
+				m := &matchers[i]
+				if m.MatchString(name) || m.MatchString(f.ID) || m.MatchString(f.Body) {
+					continue
+				}
+				if !searchLoaded {
+					searchText = f.SearchText()
+					searchLoaded = true
+				}
+				if !m.MatchString(searchText) {
+					return false
+				}
+			}
+			return true
+		}
+		return containsAllTermsAcross(metadataText(f), strings.ToLower(f.Body), terms)
+	}
+
+	if len(fullCandidates) < 64 {
+		var matches []*felt.Felt
+		for _, f := range fullCandidates {
+			if checkOne(f) {
+				matches = append(matches, f)
+			}
+		}
+		return matches, nil
+	}
+
+	keep := make([]bool, len(fullCandidates))
+	const workers = 4
+	chunk := (len(fullCandidates) + workers - 1) / workers
+	var wg sync.WaitGroup
+	for start := 0; start < len(fullCandidates); start += chunk {
+		end := min(start+chunk, len(fullCandidates))
+		wg.Add(1)
+		go func(lo, hi int) {
+			defer wg.Done()
+			for i := lo; i < hi; i++ {
+				keep[i] = checkOne(fullCandidates[i])
+			}
+		}(start, end)
+	}
+	wg.Wait()
+
+	var matches []*felt.Felt
+	for i, f := range fullCandidates {
+		if keep[i] {
 			matches = append(matches, f)
 		}
 	}
-
 	return matches, nil
 }
 

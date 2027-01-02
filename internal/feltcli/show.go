@@ -259,7 +259,7 @@ func graphForRefs(storage *felt.Storage, f *felt.Felt) *Graph {
 	absent, _ := storage.AbsentNeighbors()
 	g := &Graph{Nodes: map[string]*felt.Felt{f.ID: f}, AbsentNeighbors: absent}
 	for _, ref := range refs {
-		target, ok, err := storage.FindExistingMetadataInScope(f.ID, ref.Target)
+		target, ok, err := storage.FindExistingMetadataInScopeWithAbsent(f.ID, ref.Target, absent)
 		if err != nil || !ok {
 			continue
 		}

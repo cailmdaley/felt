@@ -2,6 +2,7 @@ package felt
 
 import (
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -75,13 +76,49 @@ func (s *Storage) dropReferredTo(ids map[string]bool, files []fiberFile) error {
 	if err != nil {
 		return err
 	}
-	s.iterReferences(files, newScopedIDResolverIn(sortedFileIDs(files), s.ExternalRefs(), absent), func(r resolvedRef) {
-		if r.ResolvedID != r.Source.ID {
-			delete(ids, r.ResolvedID)
+	if s.cacheDir != "" {
+		snap, err := s.loadStoreSnapshot(false)
+		if err != nil {
+			return err
 		}
-	})
-	if err := s.iterOuterReferences(func(r resolvedRef, id string) { delete(ids, id) }); err != nil {
-		return err
+		if !s.memoWalk {
+			defer snap.close()
+		}
+		resolver := newScopedIDResolverIn(sortedFileIDs(files), s.ExternalRefs(), absent)
+		s.iterAllIndexedReferences(snap, "", resolver, func(sourceID, resolvedID string) {
+			if resolvedID != sourceID {
+				delete(ids, resolvedID)
+			}
+		})
+		if external := s.ExternalRefs(); external != nil {
+			prefix := external.Prefix()
+			outer := s.openRoot(external.root)
+			outerSnap, err := outer.loadStoreSnapshot(false)
+			if err != nil {
+				return err
+			}
+			defer outerSnap.close()
+			outerAbsent, err := outer.AbsentNeighbors()
+			if err != nil {
+				return err
+			}
+			outerFiles := outerSnap.fiberFiles()
+			outerResolver := newScopedIDResolverIn(sortedFileIDs(outerFiles), nil, outerAbsent)
+			outer.iterAllIndexedReferences(outerSnap, prefix, outerResolver, func(_, resolvedID string) {
+				if id, inside := strings.CutPrefix(resolvedID, prefix+"/"); inside {
+					delete(ids, id)
+				}
+			})
+		}
+	} else {
+		s.iterReferences(files, newScopedIDResolverIn(sortedFileIDs(files), s.ExternalRefs(), absent), func(r resolvedRef) {
+			if r.ResolvedID != r.Source.ID {
+				delete(ids, r.ResolvedID)
+			}
+		})
+		if err := s.iterOuterReferences(func(r resolvedRef, id string) { delete(ids, id) }); err != nil {
+			return err
+		}
 	}
 
 	byStore := map[string]map[string]string{}

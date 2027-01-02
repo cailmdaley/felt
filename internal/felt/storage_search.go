@@ -21,12 +21,21 @@ const minSearchRun = 3
 // ruledOut holds the paths of the other files, for a caller that visits several
 // stores and must not meet one of them again under another id.
 func (s *Storage) ListMentioning(terms []string, mode ParseMode, includeModTime bool) (felts []*Felt, ruledOut []string, err error) {
+	return s.ListMentioningWithOptions(terms, mode, includeModTime, true, true)
+}
+
+// ListMentioningWithOptions is ListMentioning with fine-grained control over
+// decoding ExtraFields and hydrating bodies for metadata-matched fibers.
+func (s *Storage) ListMentioningWithOptions(terms []string, mode ParseMode, includeModTime, needExtraFields, needAllBodies bool) (felts []*Felt, ruledOut []string, err error) {
+	if s.cacheDir != "" {
+		return s.listMentioningIndexed(terms, mode, includeModTime, needExtraFields, needAllBodies)
+	}
 	files, err := s.listFiberFiles()
 	if err != nil {
 		return nil, nil, err
 	}
 	runs := searchRuns(terms)
-	felts, err = s.listFilesWith(files, includeModTime, func(file fiberFile) (*Felt, error) {
+	felts, err = s.listFilesWith(files, includeModTime, func(_ int, file fiberFile) (*Felt, error) {
 		return readMentioning(file, runs, mode)
 	})
 	if err != nil {
@@ -136,6 +145,9 @@ type Holding struct {
 // their id or their bytes. It parses nothing, so an escaped letter in YAML hides
 // a run from it. A mode of ParseMetadataOnly looks at the frontmatter alone.
 func (s *Storage) FilesHolding(runs []string, mode ParseMode) ([]Holding, error) {
+	if s.cacheDir != "" {
+		return s.filesHoldingIndexed(runs, mode)
+	}
 	files, err := s.listFiberFiles()
 	if err != nil {
 		return nil, err

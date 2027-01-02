@@ -36,6 +36,31 @@ func (s *Storage) ListMetadataHavingFrontmatterFields(fields []string, includeMo
 	return s.listWithModeHavingFrontmatterFields(ParseMetadataOnly, includeModTime, fields)
 }
 
+// ListMetadataMatching returns frontmatter-only fibers whose frontmatter holds
+// every key in fields and whose status is in statuses (all statuses when
+// statuses is empty), along with the total count of matching-field fibers
+// before status filtering.
+func (s *Storage) ListMetadataMatching(fields, statuses []string, includeModTime bool) ([]*Felt, int, error) {
+	if s.cacheDir != "" {
+		return s.listIndexedMatching(ParseMetadataOnly, includeModTime, fields, statuses)
+	}
+	felts, err := s.listWithModeHavingFrontmatterFields(ParseMetadataOnly, includeModTime, fields)
+	if err != nil {
+		return nil, 0, err
+	}
+	total := len(felts)
+	if len(statuses) == 0 {
+		return felts, total, nil
+	}
+	filtered := make([]*Felt, 0, len(felts))
+	for _, f := range felts {
+		if slices.Contains(statuses, f.Status) {
+			filtered = append(filtered, f)
+		}
+	}
+	return filtered, total, nil
+}
+
 // ListMetadataByIDs reads named fibers directly, without walking the store.
 // Results retain first appearance in ids; duplicate ids are read once.
 func (s *Storage) ListMetadataByIDs(ids, fields []string, includeModTime bool) ([]*Felt, error) {
@@ -70,7 +95,7 @@ func (s *Storage) listMetadataByIDs(ids, fields []string, includeModTime bool, r
 			files = append(files, file)
 		}
 	}
-	return s.listFilesWith(files, includeModTime, func(file fiberFile) (*Felt, error) {
+	return s.listFilesWith(files, includeModTime, func(_ int, file fiberFile) (*Felt, error) {
 		return s.readFileHavingFields(file, ParseMetadataOnly, fields)
 	})
 }
@@ -217,37 +242,41 @@ func exactPathFrom(root, rel string, cache *directoryEntriesCache) bool {
 }
 
 func (s *Storage) listWithModeHavingFrontmatterFields(mode ParseMode, includeModTime bool, fields []string) ([]*Felt, error) {
+	if s.cacheDir != "" {
+		return s.listIndexed(mode, includeModTime, fields)
+	}
 	files, err := s.listFiberFiles()
 	if err != nil {
 		return nil, err
 	}
-	return s.listFilesWith(files, includeModTime, func(file fiberFile) (*Felt, error) {
+	return s.listFilesWith(files, includeModTime, func(_ int, file fiberFile) (*Felt, error) {
 		return s.readFileHavingFields(file, mode, fields)
 	})
 }
 
 // listFilesWith reads files concurrently, keeping their order and leaving out
 // those read returns nil for or cannot read.
-func (s *Storage) listFilesWith(files []fiberFile, includeModTime bool, read func(fiberFile) (*Felt, error)) ([]*Felt, error) {
+func (s *Storage) listFilesWith(files []fiberFile, includeModTime bool, read func(int, fiberFile) (*Felt, error)) ([]*Felt, error) {
 	results := make([]*Felt, len(files))
 	issues := make([]error, len(files))
-	process := func(i int) {
-		file := files[i]
-		f, err := read(file)
-		if err != nil || f == nil {
-			issues[i] = err
-			return
-		}
-		if includeModTime {
-			if info, err := os.Stat(file.path); err == nil {
-				f.ModifiedAt = info.ModTime()
+	parallelChunkWork(len(files), func(start, end int) {
+		for i := start; i < end; i++ {
+			file := files[i]
+			f, err := read(i, file)
+			if err != nil || f == nil {
+				issues[i] = err
+				continue
 			}
+			if includeModTime && f.ModifiedAt.IsZero() {
+				if info, err := os.Stat(file.path); err == nil {
+					f.ModifiedAt = info.ModTime()
+				}
+			}
+			f.EntryPoint = file.entryPoint
+			f.ReportPath = file.reportPath
+			results[i] = f
 		}
-		f.EntryPoint = file.entryPoint
-		f.ReportPath = file.reportPath
-		results[i] = f
-	}
-	parallelFileWork(len(files), process)
+	})
 
 	var felts []*Felt
 	var skipped []Unreadable

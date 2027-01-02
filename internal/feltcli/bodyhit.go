@@ -38,19 +38,47 @@ func (hit bodyHit) line() string {
 		}
 		return ""
 	}
-	metadata := metadataText(hit.f)
-	var words, quoted []string
-	for _, term := range hit.search.terms {
-		if !strings.Contains(metadata, term) {
+	name := hit.f.DisplayName()
+	searchText := hit.f.SearchText()
+	var words []string
+	var wordMatchers []felt.FoldMatcher
+	allASCII := true
+	for i, term := range hit.search.terms {
+		var m felt.FoldMatcher
+		if i < len(hit.search.matchers) {
+			m = hit.search.matchers[i]
+		} else {
+			m = felt.NewFoldMatcher(term)
+		}
+		if !m.MatchString(name) && !m.MatchString(hit.f.ID) && !m.MatchString(searchText) {
 			words = append(words, term)
-			quoted = append(quoted, regexp.QuoteMeta(term))
+			wordMatchers = append(wordMatchers, m)
+			if !felt.IsASCII(term) {
+				allASCII = false
+			}
+		}
+	}
+	if len(words) == 0 {
+		return ""
+	}
+	// Fast path for a single ASCII word: find the first match directly in body
+	// instead of scanning every preceding line separately.
+	if len(words) == 1 && allASCII {
+		if idx := wordMatchers[0].IndexStringASCII(body); idx >= 0 &&
+			!strings.Contains(body[:idx], "\u0130") && !strings.Contains(body[:idx], "\u212a") {
+			lineStart := strings.LastIndexByte(body[:idx], '\n') + 1
+			lineEnd := len(body)
+			if nl := strings.IndexByte(body[idx:], '\n'); nl >= 0 {
+				lineEnd = idx + nl + 1
+			}
+			return clipBodyLine(body[lineStart:lineEnd], idx-lineStart)
 		}
 	}
 	best, bestHeld := "", 0
 	for line := range strings.Lines(body) {
-		lower, held := strings.ToLower(line), 0
-		for _, word := range words {
-			if strings.Contains(lower, word) {
+		held := 0
+		for i := range wordMatchers {
+			if wordMatchers[i].MatchString(line) {
 				held++
 			}
 		}
@@ -61,7 +89,26 @@ func (hit bodyHit) line() string {
 			}
 		}
 	}
+	if best == "" {
+		return ""
+	}
+	if allASCII && felt.IsASCII(best) {
+		minAt := -1
+		for i := range wordMatchers {
+			if idx := wordMatchers[i].IndexStringASCII(best); idx >= 0 && (minAt < 0 || idx < minAt) {
+				minAt = idx
+			}
+		}
+		if minAt < 0 {
+			return clipBodyLine(best, 0)
+		}
+		return clipBodyLine(best, minAt)
+	}
 	// Lowercasing can change a line's length, so find the word in the line itself.
+	quoted := make([]string, len(words))
+	for i, w := range words {
+		quoted[i] = regexp.QuoteMeta(w)
+	}
 	at := regexp.MustCompile("(?i)" + strings.Join(quoted, "|")).FindStringIndex(best)
 	if at == nil {
 		return clipBodyLine(best, 0)

@@ -90,7 +90,7 @@ func (s *Storage) EnclosingStore() (root string, prefix string, ok bool) {
 			s.enclosingWarnings = warnings
 		}
 		if ok {
-			s.external = &ExternalRefs{root: root, prefix: prefix, cache: map[string]string{}, via: map[string]resolution{}}
+			s.external = &ExternalRefs{root: root, prefix: prefix, cacheDir: s.cacheDir, cache: map[string]string{}, via: map[string]resolution{}}
 		}
 	})
 	return s.external.Root(), s.external.Prefix(), s.external != nil
@@ -226,8 +226,9 @@ func looksLikeStore(dir string) bool {
 //     store's prefix is genuinely elsewhere, and must not be salvaged by the
 //     basename fallback into whatever local fiber shares its slug.
 type ExternalRefs struct {
-	root   string
-	prefix string
+	root     string
+	prefix   string
+	cacheDir string
 
 	once     sync.Once
 	resolver *scopedIDResolver
@@ -340,7 +341,7 @@ func (x *ExternalRefs) Lookup(scopeID, query string) (string, resolution, bool) 
 	}
 
 	x.once.Do(func() {
-		outer := &Storage{root: x.root}
+		outer := &Storage{root: x.root, cacheDir: x.cacheDir}
 		files, err := outer.listFiberFiles()
 		if err != nil {
 			x.resolver = newScopedIDResolverIn(nil, nil)

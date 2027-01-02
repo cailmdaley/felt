@@ -78,7 +78,7 @@ func (a *app) printRemainingPaths(storage *felt.Storage, oldID string) error {
 	// Search the same enclosing namespace that participated in link rewriting.
 	fullOld := oldID
 	if ext := storage.ExternalRefs(); ext != nil {
-		storage = felt.NewStorage(filepath.Dir(ext.Root()))
+		storage = felt.NewStorageWithEnv(a.env, filepath.Dir(ext.Root()))
 		fullOld = path.Join(ext.Prefix(), oldID)
 	}
 	spellings := []string{oldID}

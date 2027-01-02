@@ -32,6 +32,9 @@ type DataFlowConsumer struct {
 // kinds. Callers needing only one side discard the other — the walk cost is
 // the same either way.
 func (s *Storage) ScanRelationships(targetID string) ([]Citation, []DataFlowConsumer, error) {
+	if s.cacheDir != "" {
+		return s.scanRelationshipsIndexed(targetID)
+	}
 	files, err := s.listFiberFiles()
 	if err != nil {
 		return nil, nil, err
@@ -85,6 +88,9 @@ func (s *Storage) ScanRelationshipsAcrossStore(targetID string) ([]Citation, []D
 
 // outerRelationships collects back-references from the enclosing store.
 func (s *Storage) outerRelationships(targetID string) (citations []Citation, consumers []DataFlowConsumer, err error) {
+	if s.cacheDir != "" {
+		return s.scanOuterRelationshipsIndexed(targetID)
+	}
 	collect := newRelationshipCollector(s, targetID)
 	err = s.iterOuterReferences(func(r resolvedRef, id string) {
 		if id == targetID {
@@ -104,7 +110,7 @@ func (s *Storage) iterOuterReferences(yield func(r resolvedRef, id string)) erro
 		return nil
 	}
 	prefix := external.Prefix()
-	outer := &Storage{root: external.root}
+	outer := s.openRoot(external.root)
 	files, err := outer.listFiberFiles()
 	if err != nil {
 		return err

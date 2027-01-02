@@ -85,6 +85,8 @@ func (f *Felt) Try(a Attempt) (corrected bool, err error) {
 				setMappingScalar(item, field[0], field[1])
 			}
 		}
+		f.hasExtraYAML = false
+		f.cachedExtraYAML = ""
 		return true, nil
 	}
 	a.At = cmp.Or(a.At, time.Now().Format(time.DateOnly))
@@ -116,6 +118,8 @@ func (f *Felt) appendToList(key string, value any) error {
 	}
 	node.Content = append(node.Content, &item)
 	node.Style = 0
+	f.hasExtraYAML = false
+	f.cachedExtraYAML = ""
 	return nil
 }
 
@@ -142,6 +146,8 @@ func (f *Felt) RenameQuestion(old, question string) {
 			return repeat
 		})
 	}
+	f.hasExtraYAML = false
+	f.cachedExtraYAML = ""
 }
 
 // CheckLines reports entries of `tried` and `asks` that say nothing readable.
@@ -245,7 +251,7 @@ func (s *Storage) Questions() ([]*Question, error) {
 	}
 	stores := []Peer{{Storage: s}}
 	if external := s.ExternalRefs(); external != nil {
-		stores = append(stores, Peer{Storage: NewStorage(external.ProjectDir())})
+		stores = append(stores, Peer{Storage: s.openProject(external.ProjectDir())})
 	}
 	seen := map[string]bool{}
 	for _, store := range append(stores, s.Peers()...) {
@@ -285,11 +291,14 @@ func (s *Storage) Questions() ([]*Question, error) {
 // only. It looks for the keys in the raw frontmatter, so every other fiber
 // costs a read and no parse, and one that cannot be read is check's to report.
 func (s *Storage) listWithLines() ([]*Felt, error) {
+	if s.cacheDir != "" {
+		return s.listWithLinesIndexed()
+	}
 	files, err := s.listFiberFiles()
 	if err != nil {
 		return nil, err
 	}
-	return s.listFilesWith(files, false, func(file fiberFile) (*Felt, error) {
+	return s.listFilesWith(files, false, func(_ int, file fiberFile) (*Felt, error) {
 		frontmatter, err := readFrontmatterFile(file.path)
 		if err != nil || !linesKey.Match(frontmatter) {
 			return nil, nil

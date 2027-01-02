@@ -38,7 +38,7 @@ func RequireStore(env *sysenv.Env, dir string) (*Storage, string, error) {
 	if err != nil {
 		return nil, "", fmt.Errorf("not in a felt repository")
 	}
-	return NewStorage(root), root, nil
+	return NewStorageWithEnv(env, root), root, nil
 }
 
 // CommandScope returns the nearest fiber containing startDir, relative to
@@ -158,7 +158,7 @@ func resolveRefWith(storage *Storage, scopeID, query string, find func(st *Stora
 	if !ok {
 		return Ref{}, hintElsewhere(storage, query, err)
 	}
-	outer := NewStorage(external.ProjectDir)
+	outer := storage.openProject(external.ProjectDir)
 	outerFelt, outerErr := outer.FindMetadataInScope("", external.ID)
 	if outerErr != nil {
 		return Ref{}, err
@@ -189,7 +189,7 @@ func resolveStoreRef(storage *Storage, store, id string, resolve func(*Storage) 
 // Paths exchanged outside a view are relative to this namespace.
 func NamespaceStorage(storage *Storage) *Storage {
 	if root, _, ok := storage.EnclosingStore(); ok {
-		return NewStorage(filepath.Dir(root))
+		return storage.openProject(filepath.Dir(root))
 	}
 	return storage
 }
@@ -317,7 +317,7 @@ func resolveNamespaceUIDRef(storage *Storage, uid string) (Ref, error) {
 	root, prefix, enclosing := storage.EnclosingStore()
 	if enclosing {
 		external := storage.ExternalRefs()
-		search = NewStorage(external.ProjectDir())
+		search = storage.openProject(external.ProjectDir())
 	}
 	matches, err := search.ListMetadataByUID(uid)
 	if err != nil {

@@ -170,7 +170,7 @@ func (a *app) buildSessionContext() string {
 		return sb.String()
 	}
 
-	storage := felt.NewStorage(root)
+	storage := felt.NewStorageWithEnv(a.env, root)
 	// The listing and the layout inspection below share one walk.
 	storage.MemoizeWalk()
 	felts, err := storage.ListMetadata()

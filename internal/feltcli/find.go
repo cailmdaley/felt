@@ -174,7 +174,7 @@ func Find(env *sysenv.Env, dir string, q FindQuery, jsonMode bool) (*FindResult,
 		return nil, err
 	}
 	if external := storage.ExternalRefs(); external != nil {
-		block, err := run(felt.NewStorage(external.ProjectDir()), "")
+		block, err := run(felt.NewStorageWithEnv(env, external.ProjectDir()), "")
 		if err != nil {
 			return nil, err
 		}
@@ -200,7 +200,7 @@ func Find(env *sysenv.Env, dir string, q FindQuery, jsonMode bool) (*FindResult,
 func findIn(storage *felt.Storage, name string, search lsSearch, seen map[string]bool, jsonMode, includeBody bool) (findBlock, error) {
 	block := findBlock{store: storage.Root(), name: name}
 	bodiesLoaded := search.readsBodies()
-	felts, ruledOut, err := listForSearch(storage, nil, jsonMode, search)
+	felts, ruledOut, err := listForSearch(storage, nil, jsonMode, includeBody, search)
 	if err != nil {
 		return block, err
 	}

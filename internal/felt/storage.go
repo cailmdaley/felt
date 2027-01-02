@@ -76,7 +76,8 @@ func parallelFileWork(count int, process func(int)) {
 
 // Storage handles reading and writing felt files.
 type Storage struct {
-	root string // Path to .felt directory
+	root     string // Path to .felt directory
+	cacheDir string // Store index cache directory, empty when caching is disabled
 
 	// quietWalk silences the per-file "failed to parse" and iCloud-eviction
 	// warnings the listing walk prints to stderr. Those warnings exist because
@@ -87,10 +88,11 @@ type Storage struct {
 	quietWalk bool
 
 	// memoWalk keeps the first store walk and reuses it (see MemoizeWalk);
-	// walk is that snapshot, dropped by every write through this Storage.
+	// walk/snap hold that snapshot, dropped by every write through this Storage.
 	memoWalk bool
 	walkMu   sync.Mutex
 	walk     *storeWalk
+	snap     *storeSnapshot
 
 	enclosingOnce     sync.Once
 	external          *ExternalRefs
@@ -178,6 +180,44 @@ func NewStorage(projectRoot string) *Storage {
 	}
 }
 
+// NewStorageWithEnv creates a storage instance whose rebuildable store index
+// lives under env's cache directory.
+func NewStorageWithEnv(env *sysenv.Env, projectRoot string) *Storage {
+	return NewStorage(projectRoot).WithEnv(env)
+}
+
+// WithEnv configures the store index cache directory from env. Setting
+// FELT_NO_CACHE=1 in env disables the disk cache.
+func (s *Storage) WithEnv(env *sysenv.Env) *Storage {
+	if env == nil || env.Getenv("FELT_NO_CACHE") == "1" {
+		return s
+	}
+	if base, err := env.CacheDir(); err == nil && base != "" {
+		s.cacheDir = filepath.Join(base, "felt", "store-index")
+	}
+	return s
+}
+
+// WithCacheDir configures an explicit directory for the store index cache.
+func (s *Storage) WithCacheDir(dir string) *Storage {
+	s.cacheDir = dir
+	return s
+}
+
+func (s *Storage) openProject(projectRoot string) *Storage {
+	return &Storage{
+		root:     filepath.Join(projectRoot, DirName),
+		cacheDir: s.cacheDir,
+	}
+}
+
+func (s *Storage) openRoot(feltRoot string) *Storage {
+	return &Storage{
+		root:     feltRoot,
+		cacheDir: s.cacheDir,
+	}
+}
+
 // Root is this store's `.felt` directory — the path that identifies the store
 // a fiber was found in, which a cross-store result has to name.
 func (s *Storage) Root() string { return s.root }
@@ -220,6 +260,10 @@ func (s *Storage) MemoizeWalk() {
 func (s *Storage) forgetWalk() {
 	s.walkMu.Lock()
 	s.walk = nil
+	if s.snap != nil {
+		s.snap.close()
+		s.snap = nil
+	}
 	s.walkMu.Unlock()
 	s.linksMu.Lock()
 	s.links = nil
@@ -554,6 +598,13 @@ func (s *Storage) FindExistingMetadataInScope(scopeID, query string) (*Felt, boo
 	if err != nil {
 		return nil, false, err
 	}
+	return s.FindExistingMetadataInScopeWithAbsent(scopeID, query, absent)
+}
+
+// FindExistingMetadataInScopeWithAbsent is FindExistingMetadataInScope using a
+// caller-supplied AbsentNeighbors map so a batch of ref lookups avoids
+// re-reading the root fiber on every ref.
+func (s *Storage) FindExistingMetadataInScopeWithAbsent(scopeID, query string, absent map[string]int) (*Felt, bool, error) {
 	if err := absentNeighborError(query, absent); err != nil {
 		return nil, false, err
 	}

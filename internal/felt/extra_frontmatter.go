@@ -21,6 +21,8 @@ func (f *Felt) SetExtraField(key string, value any) error {
 			delete(f.ExtraFields, key)
 		}
 		f.removeExtraFieldOrder(key)
+		f.hasExtraYAML = false
+		f.cachedExtraYAML = ""
 		return nil
 	}
 
@@ -43,6 +45,8 @@ func (f *Felt) SetExtraField(key string, value any) error {
 	if !existed {
 		f.ExtraFieldOrder = append(f.ExtraFieldOrder, key)
 	}
+	f.hasExtraYAML = false
+	f.cachedExtraYAML = ""
 	return nil
 }
 
@@ -182,6 +186,10 @@ func (f *Felt) RewriteDataFlowRefs(rewrite func(string) (string, bool)) bool {
 		}
 		fromNode.Value = next
 		changed = true
+	}
+	if changed {
+		f.hasExtraYAML = false
+		f.cachedExtraYAML = ""
 	}
 	return changed
 }

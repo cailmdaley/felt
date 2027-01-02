@@ -95,6 +95,9 @@ var storeRefPattern = regexp.MustCompile(`^([a-z][a-z0-9-]*):([^/].*)$`)
 // SplitStoreRef splits store:path into the store's name and the fiber's id
 // there. ok is false for a reference inside the store that holds it.
 func SplitStoreRef(ref string) (store, id string, ok bool) {
+	if strings.IndexByte(ref, ':') < 0 {
+		return "", "", false
+	}
 	m := storeRefPattern.FindStringSubmatch(strings.TrimSpace(ref))
 	if m == nil {
 		return "", "", false
@@ -142,6 +145,7 @@ func (s *Storage) NamedStore(name string) (*Storage, error) {
 			break
 		}
 		st := store.Storage()
+		st.cacheDir = s.cacheDir
 		if top := NamespaceStorage(s); top.resolvedRoot() == store.root {
 			st = top
 		}

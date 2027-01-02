@@ -2,6 +2,7 @@
 package felt
 
 import (
+	"bytes"
 	"path"
 	"regexp"
 	"slices"
@@ -142,12 +143,6 @@ func isLineEnd(c byte) bool { return c == '\n' || c == '\r' }
 // wikiLinkRe matches [[slug]], [[slug#fragment]], and [[slug#fragment|label]] wikilinks.
 var wikiLinkRe = regexp.MustCompile(`\[\[([^\]|#]+)(?:#([^\]|]+))?(?:\|[^\]]+)?\]\]`)
 
-// codeBlockRe matches fenced code blocks (``` or ~~~).
-var codeBlockRe = regexp.MustCompile("(?s)```[^`]*```|~~~[^~]*~~~")
-
-// codeSpanRe matches inline code spans (`...`).
-var codeSpanRe = regexp.MustCompile("`[^`]+`")
-
 // codeMask stands in for every byte of code in a masked body.
 const codeMask = '\x00'
 
@@ -161,16 +156,111 @@ func maskCode(body string) string {
 		return body
 	}
 	masked := []byte(body)
-	blank := func(text string, re *regexp.Regexp) {
-		for _, m := range re.FindAllStringIndex(text, -1) {
-			for i := m[0]; i < m[1]; i++ {
-				masked[i] = codeMask
-			}
-		}
-	}
-	blank(body, codeBlockRe)
-	blank(string(masked), codeSpanRe)
+	maskFencedBlocks(body, masked)
+	maskInlineCode(masked)
 	return string(masked)
+}
+
+// maskFencedBlocks blanks every non-overlapping ```...``` (without backticks
+// inside) or ~~~...~~~ (without tildes inside) span in body, scanning linearly
+// left to right.
+func maskFencedBlocks(body string, masked []byte) {
+	n := len(body)
+	i := 0
+	nextTick := strings.IndexByte(body, '`')
+	nextTilde := strings.IndexByte(body, '~')
+	advance := func(pos int, ch byte, cached int) int {
+		if cached >= pos || cached < 0 {
+			return cached
+		}
+		rel := strings.IndexByte(body[pos:], ch)
+		if rel < 0 {
+			return -1
+		}
+		return pos + rel
+	}
+	for {
+		nextTick = advance(i, '`', nextTick)
+		nextTilde = advance(i, '~', nextTilde)
+		var pos int
+		var ch byte
+		switch {
+		case nextTick < 0 && nextTilde < 0:
+			return
+		case nextTick < 0:
+			pos, ch = nextTilde, '~'
+		case nextTilde < 0:
+			pos, ch = nextTick, '`'
+		case nextTick < nextTilde:
+			pos, ch = nextTick, '`'
+		default:
+			pos, ch = nextTilde, '~'
+		}
+		runEnd := pos + 1
+		for runEnd < n && body[runEnd] == ch {
+			runEnd++
+		}
+		runLen := runEnd - pos
+		if runLen < 3 {
+			i = runEnd
+			continue
+		}
+		if runLen >= 6 {
+			clear(masked[pos : pos+6])
+			i = pos + 6
+			continue
+		}
+		start := runEnd - 3
+		rel := strings.IndexByte(body[runEnd:], ch)
+		if rel < 0 {
+			if ch == '`' {
+				nextTick = -1
+			} else {
+				nextTilde = -1
+			}
+			i = runEnd
+			continue
+		}
+		closePos := runEnd + rel
+		if closePos+2 < n && body[closePos+1] == ch && body[closePos+2] == ch {
+			clear(masked[start : closePos+3])
+			i = closePos + 3
+			continue
+		}
+		if ch == '`' {
+			nextTick = closePos
+		} else {
+			nextTilde = closePos
+		}
+		i = runEnd
+	}
+}
+
+// maskInlineCode blanks every non-overlapping `...` span (at least one
+// non-backtick byte between backticks) in masked, scanning linearly.
+func maskInlineCode(masked []byte) {
+	n := len(masked)
+	i := 0
+	for i < n {
+		rel := bytes.IndexByte(masked[i:], '`')
+		if rel < 0 {
+			return
+		}
+		pos := i + rel
+		for pos+1 < n && masked[pos+1] == '`' {
+			pos++
+		}
+		if pos+1 >= n {
+			return
+		}
+		rel2 := bytes.IndexByte(masked[pos+1:], '`')
+		if rel2 < 0 {
+			return
+		}
+		end := pos + 1 + rel2 + 1
+		clear(masked[pos:end])
+		i = end
+	}
 }
 
 // bodyRefSite is one reference as it sits in a body: the parsed ref plus the
@@ -200,8 +290,14 @@ func bodyRefSites(body string) []bodyRefSite {
 	for _, markdown := range []bool{true, false} {
 		var matches [][]int
 		if markdown {
+			if !strings.Contains(masked, "](") {
+				continue
+			}
 			matches = markdownLinks(masked)
 		} else {
+			if !strings.Contains(masked, "[[") {
+				continue
+			}
 			matches = wikiLinkRe.FindAllStringSubmatchIndex(masked, -1)
 		}
 		for _, m := range matches {
