@@ -65,6 +65,86 @@
 /* An unfolded file's bar pins below the band of pinned line names, the band's own offset taken back. */
 .kbn-ch-previews .uf-bar { top: -12px; }
 
+/* Corrections and superseded claims stay legible while signaling that a newer line overrides this one. */
+.kbn-ch-correction-badge {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--kbn-you) 14%, transparent);
+  color: var(--kbn-you);
+  font-variant-caps: all-small-caps;
+  letter-spacing: var(--track-kicker);
+  font-weight: 600;
+}
+.kbn-ch-item[data-superseded] .kbn-ch-item-text {
+  opacity: 0.62;
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--kbn-ink-muted) 65%, transparent);
+}
+.kbn-ch-superseded {
+  appearance: none;
+  margin: 3px 0 2px;
+  padding: 1px 7px;
+  border: 1px solid color-mix(in srgb, var(--kbn-you) 35%, transparent);
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--kbn-you) 7%, transparent);
+  color: var(--kbn-you);
+  font: var(--type-meta)/var(--leading-ui) var(--font-serif);
+  cursor: pointer;
+}
+.kbn-ch-superseded:hover {
+  background: color-mix(in srgb, var(--kbn-you) 15%, transparent);
+}
+.kbn-ch-superseded:focus-visible {
+  background: color-mix(in srgb, var(--kbn-you) 15%, transparent);
+  outline: none;
+}
+
+/* Inline choice chips (default-go bends, explicit gates, and Challenge premise). */
+.kbn-ch-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.kbn-ch-opt {
+  appearance: none;
+  padding: 3px 9px;
+  border: 1px solid var(--kbn-rule-strong);
+  border-radius: 3px;
+  background: var(--kbn-sheet);
+  color: var(--kbn-ink);
+  font: var(--type-meta)/var(--leading-ui) var(--font-serif);
+  cursor: pointer;
+}
+.kbn-ch-opt[data-default] {
+  border-style: dashed;
+  color: var(--kbn-ink-soft);
+}
+.kbn-ch-opt[data-mode='hold'] {
+  border-color: var(--kbn-owed-deep);
+}
+.kbn-ch-opt[data-selected] {
+  border-style: solid;
+  border-color: var(--kbn-tempered);
+  background: color-mix(in srgb, var(--kbn-tempered) 14%, var(--kbn-paper));
+  color: var(--kbn-tempered-ink);
+  font-weight: 600;
+}
+.kbn-ch-opt-challenge {
+  border-color: color-mix(in srgb, var(--kbn-you) 40%, transparent);
+  background: transparent;
+  color: var(--kbn-you);
+}
+.kbn-ch-opt:hover {
+  background: var(--ws-hover);
+}
+.kbn-ch-opt:focus-visible {
+  background: var(--ws-hover);
+  outline: none;
+}
+.kbn-ch-opt:disabled { opacity: 0.5; cursor: default; }
+
 @media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   .kbn-ch-item { padding-right: 16px; }
 }

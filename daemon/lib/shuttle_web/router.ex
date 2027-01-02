@@ -58,6 +58,12 @@ defmodule ShuttleWeb.Router do
     get("/palette", PaletteController, :show)
     # What waits on the human, what runs and what just ended, for Rex's Now list.
     get("/now", NowController, :show)
+    # Compact four-line fleet pulse: hosts, workers, attention signal, and cached fuel.
+    get("/pulse", PulseController, :show)
+    # Reversible structured human decisions (persisted in events.jsonl, optional delivery).
+    post("/decide", DecideController, :create)
+    # On-demand cross-family hostile cold-read (owner-routed).
+    post("/skeptic", SkepticController, :create)
     # A global page in Rex reports the thread its lifecycle keys act on.
     post("/palette/focus", PaletteController, :focus)
     get("/map/terrain", MapTerrainController, :show)
@@ -265,5 +271,6 @@ defmodule ShuttleWeb.Router do
     get("/desk", SpaController, :pages)
     get("/map", SpaController, :pages)
     get("/channels", SpaController, :pages)
+    get("/decide", SpaController, :pages)
   end
 end

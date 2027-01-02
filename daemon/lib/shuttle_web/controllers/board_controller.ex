@@ -102,14 +102,24 @@ defmodule ShuttleWeb.BoardController do
                  records: [],
                  reach_ms: Board.retention_ms(),
                  waiting: %{},
-                 read: %{}
+                 read: %{},
+                 decisions: %{},
+                 skeptic: %{},
+                 superseded_by: %{}
                }}
 
             context ->
               reach = now - Board.retention_ms()
               since_ms = max(since_ms, reach)
-              %{records: all_records, waiting: waiting, read: read} =
-                family_board_data(versions, reach)
+
+              %{
+                records: all_records,
+                waiting: waiting,
+                read: read,
+                decisions: decisions,
+                skeptic: skeptic,
+                superseded_by: superseded_by
+              } = family_board_data(versions, reach)
 
               records = Enum.filter(all_records, &in_window?(&1, since_ms, since_by))
 
@@ -122,7 +132,10 @@ defmodule ShuttleWeb.BoardController do
                |> BoardFamily.compose_prepared(records, order: since_by)
                |> Map.put(:reach_ms, Board.retention_ms())
                |> Map.put(:waiting, waiting)
-               |> Map.put(:read, read)}
+               |> Map.put(:read, read)
+               |> Map.put(:decisions, decisions)
+               |> Map.put(:skeptic, skeptic)
+               |> Map.put(:superseded_by, superseded_by)}
           end
         end
     end
@@ -192,7 +205,10 @@ defmodule ShuttleWeb.BoardController do
               built = %{
                 records: all_records,
                 waiting: BoardFamily.waiting(all_records),
-                read: BoardFamily.read_marks(all_records)
+                read: BoardFamily.read_marks(all_records),
+                decisions: BoardFamily.decisions(all_records),
+                skeptic: BoardFamily.skeptic(all_records),
+                superseded_by: BoardFamily.superseded_by(all_records)
               }
 
               RuntimeCache.put(key, built, @family_cache_ms)

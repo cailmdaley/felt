@@ -3,6 +3,7 @@ import { ATTENTION_ORDER, attentionOf, lastActive, type Waits } from '../attenti
 import { readBy, type BoardRecord, type ReadMark } from '../boardFeed.js'
 import { fiberOf, groups, kindWord, type Entry, type Item, type Station } from '../channels.js'
 import { openActionMenu } from '../conversationMenu.js'
+import type { BoardOption, DecisionBridgeHost, SkepticVerdict, StoredDecision } from '../decisions.js'
 import { CARD_PX, foldPx, PageCard, PREVIEW_GAP, previewsHeight, Unfold, type UnfoldFile } from '../elements/filePreview.js'
 import { post } from '../elements/post.js'
 import { doing, threadRow } from '../elements/threadRow.js'
@@ -108,6 +109,16 @@ export interface ChannelStreamHost {
   onRedraw(): void
   /** Optional status announcer for Find match counts. */
   onFoundSay?(words: string): void
+  /** Latest recorded decision for an item's inline choices, if any. */
+  decisionFor?(item: Item): StoredDecision | undefined
+  /** Invoked when the human selects an inline choice or challenges the premise. */
+  onChoose?(item: Item, option: BoardOption | 'challenge'): Promise<void> | void
+  /** Latest cross-family skeptic verdict for a fiber, if any. */
+  skepticFor?(card: KanbanCard): SkepticVerdict | undefined
+  /** Invoked when the human clicks ⚡ Skeptic on a close/item. */
+  onRunSkeptic?(card: KanbanCard, force?: boolean): Promise<void>
+  /** Decision bridge host when HTML tapestries unfold inline inside Posts. */
+  decisionsFor?(card: KanbanCard): DecisionBridgeHost | undefined
 }
 
 export interface ChannelStreamInput {
@@ -259,7 +270,7 @@ export class ChannelStream {
     const last = whole.filter(entry => entry.kind === 'close').at(-1)
     const leading = new Map<Entry, 'page' | 'card'>([...newest.values()].filter(close => this.tapestries.get(tapestryKey(close.card)) !== false).map(close => [close, close === last ? 'page' : 'card']))
     const ready = input.ready ?? true
-    const said = entries.map((entry, row) => [entry.id, entry.kind, entry.at, entry.card.name, slug(entry.card), entry.card.shuttleRole, entry.line, entry.kind === 'station' ? [entry.what, entry.end] : [entry.text, entry.waiting, entry.waiting && entry.read, kindWord(entry), grouped[row], leading.get(entry), !!this.host.verdictBusy?.(entry.card), entry.files.map(file => [file.host, file.fullPath, file.timestamp])]])
+    const said = entries.map((entry, row) => [entry.id, entry.kind, entry.at, entry.card.name, slug(entry.card), entry.card.shuttleRole, entry.line, entry.kind === 'station' ? [entry.what, entry.end] : [entry.text, entry.waiting, entry.waiting && entry.read, kindWord(entry), grouped[row], leading.get(entry), !!this.host.verdictBusy?.(entry.card), entry.supersededBy, entry.corrects, entry.options, this.host.decisionFor?.(entry)?.choice, this.host.skepticFor?.(entry.card)?.at, entry.files.map(file => [file.host, file.fullPath, file.timestamp])]])
     const margin = this.el.clientWidth && this.el.clientWidth < MARGIN.below ? MARGIN.narrow : MARGIN.wide
     const fold = foldPx()
     const runs = this.runs(input, now)
@@ -701,9 +712,21 @@ export class ChannelStream {
   private itemRow(item: Item, now: number, waits: Waits, grouped: boolean, lead?: 'page' | 'card'): HTMLLIElement {
     const id = `item:${item.id}`
     const open = (): void => this.host.openCard(item.card, id)
+    const skeptic = (item.kind === 'close' || item.kind === 'ask') ? this.host.skepticFor?.(item.card) : undefined
     return post(item, {
       now, dot: this.dot(item, waits), open, grouped, actions: this.actions(item),
       previews: lead || item.files.length ? this.previews(item, id, lead) : undefined,
+      chosen: this.host.decisionFor?.(item),
+      onChoose: this.host.onChoose ? option => this.host.onChoose!(item, option) : undefined,
+      onJumpCorrection: recordId => {
+        const target = this.rows.get(recordId)?.node
+        if (!target) return
+        target.scrollIntoView({ block: 'center', behavior: 'smooth' })
+        target.setAttribute('data-marked', '')
+        window.setTimeout(() => target.removeAttribute('data-marked'), 2_400)
+      },
+      skeptic,
+      onRunSkeptic: this.host.onRunSkeptic ? (force?: boolean) => this.host.onRunSkeptic!(item.card, force) : undefined,
     })
   }
 
@@ -754,7 +777,7 @@ export class ChannelStream {
     const { card } = item
     const shown = { shuttleBase: this.host.shuttleBase, awake: () => this.host.awake() && this.el.isConnected }
     const unfoldOpts = this.host.inPlace
-      ? { ...shown, full: (key: DocKey) => this.host.openFile(id, card, key), openFigure: (key: DocKey) => this.host.openFile(id, card, key), link: (key: DocKey, href: string) => this.host.openLink?.(card, key, href) }
+      ? { ...shown, full: (key: DocKey) => this.host.openFile(id, card, key), openFigure: (key: DocKey) => this.host.openFile(id, card, key), link: (key: DocKey, href: string) => this.host.openLink?.(card, key, href), decisions: () => this.host.decisionsFor?.(card) }
       : { ...shown, open: (key: DocKey) => this.host.openFile(id, card, key) }
     const unfold = this.unfolds.get(id) ?? this.unfolds.set(id, new Unfold(unfoldOpts)).get(id)!
     const files: UnfoldFile[] = item.files.map((file): UnfoldFile => {

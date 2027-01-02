@@ -17,6 +17,7 @@ import { documentActivity, familyKey, fiberKey, isBaked, isDrawn, isPageHref, le
 import { buildFiberProse } from './FiberProse.js'
 import { bindConstitutionMentions } from './bodyLinks.js'
 import { frameBridge, onFramePopped } from './DocumentBridge.js'
+import { createDecisionHost } from '../decisions.js'
 import './mentions.css'
 import { Reader } from './Reader.js'
 import { WorkspaceDepth } from './Depth.js'
@@ -180,6 +181,7 @@ export class Workspace {
       view: card => this.openFromDesk(card),
       seen: file => markSeen([file]),
       waits: () => this.board.waiting,
+      decisions: card => createDecisionHost({ base: opts.shuttleBase, card, board: this.board, cards: opts.cards, refresh: () => this.refreshFamilyFeeds() }),
       shuttleBase: opts.shuttleBase,
     }
     this.mentions = bindConstitutionMentions(root, opts.cards, (id, origin) => { void this.openFiber(id, origin) }, {
@@ -251,6 +253,9 @@ export class Workspace {
         if (!target) throw new Error('The fiber holding this bundle is no longer available. Your draft is saved.')
         await this.dock.sendReview(target.card, message)
       },
+      decisions: () => this.current
+        ? createDecisionHost({ base: opts.shuttleBase, card: this.current.card, board: this.board, cards: opts.cards, refresh: () => this.refreshFamilyFeeds() })
+        : undefined,
       onCrossing: travel => this.depth.cross(travel),
       onReturn: () => this.history.back(),
       onSwipe: signal => this.swipeBeneath?.(signal) ?? false,

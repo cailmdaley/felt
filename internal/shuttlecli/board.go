@@ -31,6 +31,33 @@ type boardParty struct {
 	Name   string `json:"name,omitempty"`
 }
 
+type boardOption struct {
+	ID      string `json:"id"`
+	Label   string `json:"label"`
+	Default bool   `json:"default,omitempty"`
+	Mode    string `json:"mode,omitempty"`
+}
+
+type boardDecision struct {
+	ID        string `json:"id"`
+	Choice    string `json:"choice"`
+	Label     string `json:"label,omitempty"`
+	Value     string `json:"value,omitempty"`
+	Default   bool   `json:"default,omitempty"`
+	Note      string `json:"note,omitempty"`
+	Kind      string `json:"kind,omitempty"`
+	Mode      string `json:"mode,omitempty"`
+	Delivered bool   `json:"delivered,omitempty"`
+}
+
+type boardSkeptic struct {
+	Verdict     string   `json:"verdict"`
+	Holes       []string `json:"holes,omitempty"`
+	Alternative string   `json:"alternative,omitempty"`
+	Challenger  string   `json:"challenger,omitempty"`
+	ContentHash string   `json:"content_hash,omitempty"`
+}
+
 type boardRecord struct {
 	ID        string `json:"id,omitempty"`
 	Type      string `json:"type,omitempty"`
@@ -51,6 +78,84 @@ type boardRecord struct {
 	Files []string `json:"files,omitempty"`
 	// Keys are the channel keys an `ordered` record lists, in the human's order.
 	Keys []string `json:"keys,omitempty"`
+	// Options are structured choices offered alongside a post, question, or close.
+	Options []boardOption `json:"options,omitempty"`
+	// Corrects names a prior board record ID that this record corrects or supersedes.
+	Corrects string `json:"corrects,omitempty"`
+	// Decision carries one human decision/bend/hold/challenge on a fiber.
+	Decision *boardDecision `json:"decision,omitempty"`
+	// Skeptic carries an on-demand cross-family cold-read verdict for a fiber.
+	Skeptic *boardSkeptic `json:"skeptic,omitempty"`
+}
+
+func parseBoardOptions(raw []string, defaultID, mode string) ([]boardOption, error) {
+	mode = strings.TrimSpace(mode)
+	if mode != "" && mode != "default-go" && mode != "hold" {
+		return nil, fmt.Errorf("--mode must be \"default-go\" or \"hold\", got %q", mode)
+	}
+	if len(raw) == 0 {
+		if strings.TrimSpace(defaultID) != "" {
+			return nil, fmt.Errorf("--default requires at least one --option")
+		}
+		if mode != "" {
+			return nil, fmt.Errorf("--mode requires at least one --option")
+		}
+		return nil, nil
+	}
+	seen := make(map[string]bool, len(raw))
+	options := make([]boardOption, 0, len(raw))
+	for _, spec := range raw {
+		spec = strings.TrimSpace(spec)
+		if spec == "" {
+			return nil, fmt.Errorf("--option cannot be empty")
+		}
+		var id, label string
+		if left, right, ok := strings.Cut(spec, ":"); ok {
+			id = strings.TrimSpace(left)
+			label = strings.TrimSpace(right)
+		} else {
+			label = spec
+			id = optionSlug(label)
+		}
+		if id == "" || label == "" {
+			return nil, fmt.Errorf("--option %q needs a non-empty id and label (id:Label)", spec)
+		}
+		if seen[id] {
+			return nil, fmt.Errorf("duplicate --option id %q", id)
+		}
+		seen[id] = true
+		options = append(options, boardOption{ID: id, Label: label, Mode: mode})
+	}
+	if def := strings.TrimSpace(defaultID); def != "" {
+		matched := false
+		for i := range options {
+			if options[i].ID == def {
+				options[i].Default = true
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return nil, fmt.Errorf("--default %q does not match any --option id", def)
+		}
+	}
+	return options, nil
+}
+
+func optionSlug(label string) string {
+	var b strings.Builder
+	prevDash := false
+	for _, r := range strings.ToLower(label) {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
+			b.WriteRune(r)
+			prevDash = false
+		case !prevDash && b.Len() > 0:
+			b.WriteByte('-')
+			prevDash = true
+		}
+	}
+	return strings.Trim(b.String(), "-")
 }
 
 // label is the person a party names, "you" for none.
@@ -338,6 +443,13 @@ func boardPhrase(r boardRow) string {
 		return actor + " tempered " + member + "'s run"
 	case "unblocked":
 		return member + " unblocked"
+	case "decision":
+		return actor + " decided on " + member
+	case "skeptic":
+		if r.Skeptic != nil && r.Skeptic.Verdict != "" {
+			return member + " skeptic (" + r.Skeptic.Verdict + ")"
+		}
+		return member + " skeptic"
 	default:
 		return actor + " " + r.Kind + " " + member
 	}
@@ -509,8 +621,8 @@ func (a *app) boardAddress(to string, st *felt.Storage, f *felt.Felt) (*boardPar
 }
 
 func (a *app) postCmd() *cobra.Command {
-	var fiber, to string
-	var attach []string
+	var fiber, to, defaultOpt, mode, corrects string
+	var attach, rawOptions []string
 	var wake, noReply bool
 	cmd := &cobra.Command{
 		Use:   "post <text|->",
@@ -585,7 +697,21 @@ waiting in place.`,
 			if strings.TrimSpace(text) == "" {
 				return fmt.Errorf("post text is empty")
 			}
-			record := boardRecord{Kind: "post", Fiber: f.UID, By: &boardParty{Fiber: f.UID}, To: address, Text: text, Wake: wake, NoReply: noReply}
+			options, err := parseBoardOptions(rawOptions, defaultOpt, mode)
+			if err != nil {
+				return err
+			}
+			record := boardRecord{
+				Kind:     "post",
+				Fiber:    f.UID,
+				By:       &boardParty{Fiber: f.UID},
+				To:       address,
+				Text:     text,
+				Wake:     wake,
+				NoReply:  noReply,
+				Options:  options,
+				Corrects: strings.TrimSpace(corrects),
+			}
 			if shared != nil {
 				return a.postToPerson(shared, st, f, record, attach)
 			}
@@ -618,6 +744,10 @@ waiting in place.`,
 	cmd.Flags().StringArrayVar(&attach, "file", nil, "Attach a file to the post (repeatable); it is also recorded as a sent file")
 	cmd.Flags().BoolVar(&wake, "wake", false, "Ask for the post to reach the human now rather than in their digest (needs --to the human)")
 	cmd.Flags().BoolVar(&noReply, "no-reply", false, "The post asks nothing back, so it never waits on the human (needs --to the human)")
+	cmd.Flags().StringArrayVar(&rawOptions, "option", nil, "Structured choice offered with the post (id:Label, repeatable)")
+	cmd.Flags().StringVar(&defaultOpt, "default", "", "Option id already running as the default choice (needs --option)")
+	cmd.Flags().StringVar(&mode, "mode", "", "Decision mode for options: default-go or hold (needs --option)")
+	cmd.Flags().StringVar(&corrects, "corrects", "", "Prior board record id that this post corrects or supersedes")
 	return cmd
 }
 

@@ -1,6 +1,7 @@
 import { announce } from '@ui-sdk/core'
 import type { KanbanCard } from '../KanbanTypes.js'
 import { attentionOf, lastActive, quietReason, quietWord, wantOf, type Want, type Waits } from '../attention.js'
+import type { DecisionBridgeHost } from '../decisions.js'
 import type { MapFeeds, MapFile } from '../family/model.js'
 import { htmlEl as el } from '../family/drawing.js'
 import { bindDrawnPage } from '../FileViewerPanel.js'
@@ -36,6 +37,8 @@ export interface ViewFeeds extends MapFeeds, DocFeeds {
   page?(card: KanbanCard, doc: DocKey): MapFile | undefined
   /** A file unfolded here, sent full screen: shown over this view, whose back returns here. Without it, full screen opens the file as `open` does. */
   full?(card: KanbanCard, doc: DocKey): void
+  /** Bidirectional decision bridge host for interactive HTML tapestries. */
+  decisions?(card: KanbanCard): DecisionBridgeHost | undefined
 }
 
 /** How far the page must be pulled down past its top before its orchestrator's view opens, in px. */
@@ -153,6 +156,7 @@ export class FamilyPage {
       full: key => { if (this.card) (feeds.full ?? feeds.open)(this.card, key) },
       link: (key, href) => { if (this.card) feeds.link(this.card, key, href) },
       pinned: key => this.pinLead && key === this.leadKey,
+      decisions: () => (this.card ? feeds.decisions?.(this.card) : undefined),
     })
     this.unfold.el.classList.add('ov-unfold')
     this.threads.setAttribute('aria-label', 'Threads')

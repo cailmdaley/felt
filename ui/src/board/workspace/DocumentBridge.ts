@@ -38,19 +38,37 @@ export function envelope(type: string, payload: Record<string, unknown> = {}): D
 }
 const REFERENCE_LIMIT = 500
 const ANCHOR_LIMIT = 3000
+const DECISION_LIMIT = 200
 const REFERENCE_LENGTH = 256
 const REFERENCE_RATE = 4
 const KEY_FLAGS = ['altKey', 'ctrlKey', 'metaKey', 'shiftKey', 'repeat']
 const SCROLL_INTENTS = ['scrollDown', 'scrollUp', 'halfDown', 'halfUp', 'pageDown', 'pageUp']
+const DECISION_KINDS = ['choice', 'taste', 'challenge', 'hold']
+const DECISION_MODES = ['default-go', 'hold']
 function fields(value: unknown, allowed: readonly string[]): value is Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   for (const key in value) if (!Object.hasOwn(value, key) || !allowed.includes(key)) return false
   return true
 }
 const shortString = (value: unknown, max = REFERENCE_LENGTH): value is string => typeof value === 'string' && value.length <= max
+const scalarValue = (value: unknown): boolean => (typeof value === 'number' && Number.isFinite(value)) || shortString(value)
 const coordinate = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 0x7fffffff
 const travel = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 8192
-const boundedArray = (value: unknown, valid: (item: unknown) => boolean): boolean => Array.isArray(value) && value.length <= REFERENCE_LIMIT && Array.from(value).every(valid)
+const boundedArray = (value: unknown, valid: (item: unknown) => boolean, limit = REFERENCE_LIMIT): boolean => Array.isArray(value) && value.length <= limit && Array.from(value).every(valid)
+
+function validDecisionFields(p: unknown, extra: readonly string[] = []): boolean {
+  if (!fields(p, ['id', 'choice', 'label', 'value', 'note', 'kind', 'mode', 'default', 'fiber', ...extra])) return false
+  if (!shortString(p.id, 128) || !p.id.length) return false
+  if (!shortString(p.choice, 256)) return false
+  if (p.label !== undefined && !shortString(p.label, 256)) return false
+  if (p.value !== undefined && !scalarValue(p.value)) return false
+  if (p.note !== undefined && !shortString(p.note, 2048)) return false
+  if (p.kind !== undefined && (typeof p.kind !== 'string' || !DECISION_KINDS.includes(p.kind))) return false
+  if (p.mode !== undefined && (typeof p.mode !== 'string' || !DECISION_MODES.includes(p.mode))) return false
+  if (p.default !== undefined && typeof p.default !== 'boolean') return false
+  if (p.fiber !== undefined && !shortString(p.fiber, 256)) return false
+  return true
+}
 
 /** Fixed schemas bound work in both directions; unknown types and extra data are refused. */
 export function documentMessage(data: unknown): data is DocumentMessage {
@@ -93,6 +111,17 @@ export function documentMessage(data: unknown): data is DocumentMessage {
       fields(item, ['id', 'src', 'x', 'y', 'width', 'height']) && shortString(item.id, 64) && shortString(item.src, 4096)
       && coordinate(item.x) && coordinate(item.y) && travel(item.width) && travel(item.height)
       && (item.width as number) > 0 && (item.height as number) > 0)
+    case 'decision:set': return validDecisionFields(p)
+    case 'decision:clear': return fields(p, ['id', 'fiber']) && shortString(p.id, 128) && p.id.length > 0 && (p.fiber === undefined || shortString(p.fiber, 256))
+    case 'decision:submit': return fields(p, ['note']) && (p.note === undefined || shortString(p.note, 2048))
+    case 'decision:hydrate': return fields(p, ['items', 'ownFiber'])
+      && (p.ownFiber === undefined || shortString(p.ownFiber, 256))
+      && boundedArray(p.items, item =>
+        !!item && typeof item === 'object' && !Array.isArray(item)
+        && validDecisionFields(item as Record<string, unknown>, ['delivered', 'at'])
+        && ((item as Record<string, unknown>).delivered === undefined || typeof (item as Record<string, unknown>).delivered === 'boolean')
+        && ((item as Record<string, unknown>).at === undefined || (typeof (item as Record<string, unknown>).at === 'number' && Number.isFinite((item as Record<string, unknown>).at as number))),
+        DECISION_LIMIT)
     default: return false
   }
 }
@@ -212,7 +241,195 @@ function installEmbeddedPdfEmbeds(send: (type: string, payload?: Record<string, 
   }, { once: true })
 }
 
-function documentRuntime(intent: typeof keyIntent, forward: typeof shouldForwardDocumentKey, bindings: typeof surfaceBindings, allowed: readonly KeyIntent[], limits: { count: number; length: number; interval: number }, references: typeof referenceRuntime, css: string, protocol: string, version: number, swipe: typeof installPageSwipe, swipeLimits: typeof SWIPE, mentions: typeof mentionRuntime, mentionCss: string, reportMentions: typeof reportMentionRuntime, embeddedPdfs: typeof installEmbeddedPdfEmbeds, boardOrigin: string, parseBoardRoute: typeof parseRoute, anchors: typeof readingAnchors, anchorLimit: number, uncached: typeof keepQueriesUncached, isPage: typeof isPageHref, isRest: typeof restChord): void {
+/**
+ * Installs `window.shuttle` and declarative `[data-shuttle-decide]` /
+ * `[data-shuttle-challenge]` / `[data-shuttle-note]` bindings inside framed
+ * HTML pages, synced with the trusted host over `shuttle-document` messages.
+ * Serialized into srcdoc, so every dependency arrives as an argument.
+ */
+function installDecisionBridge(send: (type: string, payload?: Record<string, unknown>) => void): (items: Array<Record<string, unknown>>, ownFiber?: string) => void {
+  const style = document.createElement('style')
+  style.setAttribute('data-shuttle-decision-style', '')
+  style.textContent = '@layer shuttle-decisions { [data-shuttle-decide][data-shuttle-selected="true"] { outline: 2px solid currentColor; outline-offset: 2px; background: color-mix(in srgb, currentColor 11%, transparent); } [data-shuttle-decide][data-shuttle-delivered="true"]::after { content: " ✓"; opacity: 0.75; } }'
+  ;(document.head ?? document.documentElement).append(style)
+
+  const state: Record<string, Record<string, unknown>> = {}
+  const listeners = new Set<(snapshot: Record<string, Record<string, unknown>>) => void>()
+  let hostFiber = ''
+  const esc = (s: string): string => (typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(s) : s.replace(/["\\]/g, '\\$&'))
+  const keyOf = (id: string, fiber?: string): string => (fiber ? `${fiber}::${id}` : id)
+  const isOwnFiber = (fiber?: string): boolean => !fiber || (!!hostFiber && fiber === hostFiber)
+  const lookup = (id: string, fiber?: string): Record<string, unknown> | undefined =>
+    state[keyOf(id, fiber)] ?? (isOwnFiber(fiber) ? (state[id] ?? (hostFiber ? state[keyOf(id, hostFiber)] : undefined)) : undefined)
+  const snapshot = (): Record<string, Record<string, unknown>> => {
+    const out: Record<string, Record<string, unknown>> = {}
+    for (const key in state) out[key] = { ...state[key] }
+    return out
+  }
+  const notify = (): void => {
+    const snap = snapshot()
+    for (const cb of listeners) { try { cb(snap) } catch { /* Listener errors stay local to the page. */ } }
+    try { window.dispatchEvent(new CustomEvent('shuttle:state', { detail: snap })) } catch { /* Older environments without CustomEvent. */ }
+  }
+  const inheritedFiber = (el: Element): string | undefined =>
+    el.getAttribute('data-fiber')?.trim() || el.closest('[data-shuttle-fiber]')?.getAttribute('data-shuttle-fiber')?.trim() || undefined
+  const inheritedMode = (el: Element): string | undefined =>
+    el.getAttribute('data-mode')?.trim() || el.closest('[data-shuttle-mode]')?.getAttribute('data-shuttle-mode')?.trim() || undefined
+
+  const reflectDom = (): void => {
+    for (const el of document.querySelectorAll<HTMLElement>('[data-shuttle-decide]')) {
+      const id = el.getAttribute('data-shuttle-decide')?.trim()
+      if (!id) continue
+      const fiber = inheritedFiber(el)
+      const entry = lookup(id, fiber)
+      if (el instanceof HTMLInputElement && el.type === 'range') {
+        if (entry && entry.value !== undefined) {
+          el.value = String(entry.value)
+          for (const readout of document.querySelectorAll(`[data-shuttle-value-for="${esc(id)}"]`)) readout.textContent = `${el.value}${el.getAttribute('data-unit') ?? ''}`
+        }
+        el.setAttribute('data-shuttle-selected', entry ? 'true' : 'false')
+        if (entry?.delivered) el.setAttribute('data-shuttle-delivered', 'true')
+        else el.removeAttribute('data-shuttle-delivered')
+        continue
+      }
+      const val = el.getAttribute('data-value') ?? el.textContent?.trim().slice(0, 256) ?? ''
+      const chosen = !!entry && String(entry.choice ?? '') === val && val !== ''
+      el.setAttribute('data-shuttle-selected', chosen ? 'true' : 'false')
+      el.setAttribute('aria-pressed', chosen ? 'true' : 'false')
+      if (chosen && entry?.delivered) el.setAttribute('data-shuttle-delivered', 'true')
+      else el.removeAttribute('data-shuttle-delivered')
+    }
+    for (const el of document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('[data-shuttle-note]')) {
+      const id = el.getAttribute('data-shuttle-note')?.trim()
+      if (!id || document.activeElement === el) continue
+      const fiber = inheritedFiber(el)
+      const entry = lookup(id, fiber)
+      if (typeof entry?.note === 'string' && el.value !== entry.note) el.value = entry.note
+    }
+  }
+
+  const cleanPayload = (id: string, pick: Record<string, unknown>): Record<string, unknown> => {
+    const out: Record<string, unknown> = { id: String(id).slice(0, 128), choice: String(pick.choice ?? '').slice(0, 256) }
+    if (typeof pick.label === 'string' && pick.label) out.label = pick.label.slice(0, 256)
+    if (typeof pick.value === 'number' && Number.isFinite(pick.value)) out.value = pick.value
+    else if (typeof pick.value === 'string' && pick.value) out.value = pick.value.slice(0, 256)
+    if (typeof pick.note === 'string' && pick.note) out.note = pick.note.slice(0, 2048)
+    if (typeof pick.kind === 'string' && ['choice', 'taste', 'challenge', 'hold'].includes(pick.kind)) out.kind = pick.kind
+    if (typeof pick.mode === 'string' && ['default-go', 'hold'].includes(pick.mode)) out.mode = pick.mode
+    if (typeof pick.default === 'boolean') out.default = pick.default
+    if (typeof pick.fiber === 'string' && pick.fiber.trim()) out.fiber = pick.fiber.trim().slice(0, 256)
+    return out
+  }
+
+  const api = {
+    decide(id: string, pick: Record<string, unknown> | string): void {
+      if (!id) return
+      const data = typeof pick === 'string' ? { choice: pick } : (pick ?? {})
+      const payload = cleanPayload(id, data)
+      const rawFiber = payload.fiber as string | undefined
+      const key = isOwnFiber(rawFiber) ? (payload.id as string) : keyOf(payload.id as string, rawFiber)
+      state[key] = { ...lookup(payload.id as string, rawFiber), ...payload, delivered: false }
+      if (isOwnFiber(rawFiber) && hostFiber) delete state[keyOf(payload.id as string, hostFiber)]
+      reflectDom()
+      notify()
+      send('decision:set', payload)
+    },
+    clear(id: string, fiber?: string): void {
+      if (!id) return
+      const cleanId = String(id).slice(0, 128)
+      const cleanFiber = typeof fiber === 'string' && fiber.trim() ? fiber.trim().slice(0, 256) : undefined
+      delete state[keyOf(cleanId, cleanFiber)]
+      if (isOwnFiber(cleanFiber)) {
+        delete state[cleanId]
+        if (hostFiber) delete state[keyOf(cleanId, hostFiber)]
+      }
+      reflectDom()
+      notify()
+      send('decision:clear', cleanFiber ? { id: cleanId, fiber: cleanFiber } : { id: cleanId })
+    },
+    challenge(id: string, claim: string, fiber?: string): void {
+      api.decide(id, { choice: 'challenge', label: claim, note: claim, kind: 'challenge', ...(fiber ? { fiber } : {}) })
+    },
+    submit(note?: string): void {
+      send('decision:submit', typeof note === 'string' && note.trim() ? { note: note.trim().slice(0, 2048) } : {})
+    },
+    state: snapshot,
+    onState(cb: (snap: Record<string, Record<string, unknown>>) => void): () => void {
+      listeners.add(cb)
+      try { cb(snapshot()) } catch { /* ignore */ }
+      return () => { listeners.delete(cb) }
+    },
+  }
+  Object.defineProperty(window, 'shuttle', { configurable: true, value: api })
+
+  document.addEventListener('click', event => {
+    const challengeEl = (event.target as Element)?.closest?.('[data-shuttle-challenge]') as HTMLElement | null
+    if (challengeEl) {
+      const id = challengeEl.getAttribute('data-shuttle-challenge')?.trim()
+      if (!id) return
+      const claim = challengeEl.getAttribute('data-claim')?.trim() || challengeEl.textContent?.trim() || id
+      api.challenge(id, claim, inheritedFiber(challengeEl))
+      return
+    }
+    const el = (event.target as Element)?.closest?.('[data-shuttle-decide]') as HTMLElement | null
+    if (!el || (el instanceof HTMLInputElement && el.type === 'range')) return
+    const id = el.getAttribute('data-shuttle-decide')?.trim()
+    if (!id) return
+    const choice = (el.getAttribute('data-value') ?? el.textContent?.trim() ?? '').slice(0, 256)
+    const label = (el.getAttribute('data-label') ?? el.textContent?.trim() ?? choice).slice(0, 256)
+    const kind = el.getAttribute('data-kind')?.trim() || (el.closest('[data-shuttle-ab]') ? 'taste' : 'choice')
+    const mode = inheritedMode(el)
+    const fiber = inheritedFiber(el)
+    const isDefault = el.getAttribute('data-default') === 'true'
+    const noteEl = document.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[data-shuttle-note="${esc(id)}"]`)
+    const note = noteEl?.value?.trim() || undefined
+    api.decide(id, { choice, label, kind, ...(mode ? { mode } : {}), ...(isDefault ? { default: true } : {}), ...(fiber ? { fiber } : {}), ...(note ? { note } : {}) })
+  })
+
+  const onRange = (event: Event): void => {
+    const el = event.target
+    if (!(el instanceof HTMLInputElement) || el.type !== 'range' || !el.hasAttribute('data-shuttle-decide')) return
+    const id = el.getAttribute('data-shuttle-decide')?.trim()
+    if (!id) return
+    const unit = el.getAttribute('data-unit') ?? ''
+    for (const readout of document.querySelectorAll(`[data-shuttle-value-for="${esc(id)}"]`)) readout.textContent = `${el.value}${unit}`
+    if (event.type === 'input') return
+    const baseLabel = el.getAttribute('data-label')?.trim() || id
+    const kind = el.getAttribute('data-kind')?.trim() || 'taste'
+    const mode = inheritedMode(el)
+    const fiber = inheritedFiber(el)
+    api.decide(id, { choice: el.value, value: Number(el.value), label: `${baseLabel}: ${el.value}${unit}`, kind, ...(mode ? { mode } : {}), ...(fiber ? { fiber } : {}) })
+  }
+  document.addEventListener('input', onRange)
+  document.addEventListener('change', onRange)
+
+  document.addEventListener('change', event => {
+    const el = event.target
+    if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) || !el.hasAttribute('data-shuttle-note')) return
+    const id = el.getAttribute('data-shuttle-note')?.trim()
+    if (!id) return
+    const fiber = inheritedFiber(el)
+    const existing = lookup(id, fiber)
+    if (existing) api.decide(id, { ...existing, note: el.value.trim(), ...(fiber ? { fiber } : {}) })
+  })
+
+  window.addEventListener('DOMContentLoaded', reflectDom, { once: true })
+  return (items: Array<Record<string, unknown>>, ownFiber?: string): void => {
+    if (typeof ownFiber === 'string') hostFiber = ownFiber.trim()
+    for (const key in state) delete state[key]
+    for (const item of items) {
+      const id = typeof item.id === 'string' ? item.id : ''
+      if (!id) continue
+      const fiber = typeof item.fiber === 'string' && item.fiber ? item.fiber : undefined
+      const key = isOwnFiber(fiber) ? id : keyOf(id, fiber)
+      state[key] = { ...item }
+    }
+    reflectDom()
+    notify()
+  }
+}
+
+function documentRuntime(intent: typeof keyIntent, forward: typeof shouldForwardDocumentKey, bindings: typeof surfaceBindings, allowed: readonly KeyIntent[], limits: { count: number; length: number; interval: number }, references: typeof referenceRuntime, css: string, protocol: string, version: number, swipe: typeof installPageSwipe, swipeLimits: typeof SWIPE, mentions: typeof mentionRuntime, mentionCss: string, reportMentions: typeof reportMentionRuntime, embeddedPdfs: typeof installEmbeddedPdfEmbeds, decisions: typeof installDecisionBridge, boardOrigin: string, parseBoardRoute: typeof parseRoute, anchors: typeof readingAnchors, anchorLimit: number, uncached: typeof keepQueriesUncached, isPage: typeof isPageHref, isRest: typeof restChord): void {
   uncached()
   // Storage belongs to this document's lifetime, never the board's origin.
   // Decks and plotting libraries can keep preferences without escaping isolation.
@@ -266,6 +483,7 @@ function documentRuntime(intent: typeof keyIntent, forward: typeof shouldForward
     parent.postMessage({ protocol, version, type, payload }, '*')
   }
   embeddedPdfs(send)
+  const hydrateDecisions = decisions(send)
   // A page that keeps its own history (a deck's slides, a report's tabs) adds to the board's: a step back through it is reported,
   // so a back the board asked for goes on to the view beneath.
   window.addEventListener('popstate', () => send('popped'))
@@ -328,6 +546,9 @@ function documentRuntime(intent: typeof keyIntent, forward: typeof shouldForward
       }
     } else if (data.type === 'pause') pause()
     else if (data.type === 'anchors') reportAnchors()
+    else if (data.type === 'decision:hydrate' && Array.isArray(payload.items)) {
+      hydrateDecisions(payload.items as Array<Record<string, unknown>>, typeof payload.ownFiber === 'string' ? payload.ownFiber : undefined)
+    }
     else if (data.type === 'fit') {
       fitted = true
       // The host draws the page at its full height: report it whenever layout moves it.
@@ -505,7 +726,7 @@ function documentRuntime(intent: typeof keyIntent, forward: typeof shouldForward
 
 /** Inject after the doctype/base so standalone fragments keep standards mode. */
 export function withWorkspaceKeyBridge(html: string): string {
-  const bridge = `<script data-shuttle-workspace-bridge>(${documentRuntime.toString()})(${keyIntent.toString()},${shouldForwardDocumentKey.toString()},${JSON.stringify(surfaceBindings)},${JSON.stringify([...DOCUMENT_KEY_INTENTS, ...FOCUSED_DOCUMENT_KEY_INTENTS])},${JSON.stringify({ count: REFERENCE_LIMIT, length: REFERENCE_LENGTH, interval: Math.ceil(1000 / REFERENCE_RATE) + 10 })},${referenceRuntime.toString()},${JSON.stringify(referenceStyles)},${JSON.stringify(PROTOCOL)},${VERSION},${installPageSwipe.toString()},${JSON.stringify(SWIPE)},${mentionRuntime.toString()},${JSON.stringify(mentionStyles)},${reportMentionRuntime.toString()},${installEmbeddedPdfEmbeds.toString()},${JSON.stringify(window.location.origin)},${parseRoute.toString()},${readingAnchors.toString()},${ANCHOR_LIMIT},${keepQueriesUncached.toString()},${isPageHref.toString()},${restChord.toString()});</script>`
+  const bridge = `<script data-shuttle-workspace-bridge>(${documentRuntime.toString()})(${keyIntent.toString()},${shouldForwardDocumentKey.toString()},${JSON.stringify(surfaceBindings)},${JSON.stringify([...DOCUMENT_KEY_INTENTS, ...FOCUSED_DOCUMENT_KEY_INTENTS])},${JSON.stringify({ count: REFERENCE_LIMIT, length: REFERENCE_LENGTH, interval: Math.ceil(1000 / REFERENCE_RATE) + 10 })},${referenceRuntime.toString()},${JSON.stringify(referenceStyles)},${JSON.stringify(PROTOCOL)},${VERSION},${installPageSwipe.toString()},${JSON.stringify(SWIPE)},${mentionRuntime.toString()},${JSON.stringify(mentionStyles)},${reportMentionRuntime.toString()},${installEmbeddedPdfEmbeds.toString()},${installDecisionBridge.toString()},${JSON.stringify(window.location.origin)},${parseRoute.toString()},${readingAnchors.toString()},${ANCHOR_LIMIT},${keepQueriesUncached.toString()},${isPageHref.toString()},${restChord.toString()});</script>`
   let insertion = 0
   const doctype = /<!doctype\b[^>]*>/i.exec(html)
   if (doctype) insertion = doctype.index + doctype[0].length

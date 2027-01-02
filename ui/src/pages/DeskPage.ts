@@ -6,6 +6,7 @@ import { DeskMover, MOVE_UNDO_MS } from '../board/deskMover.js'
 import { deskDrops } from '../board/deskMoves.js'
 import { deskOrder } from '../board/deskOrdering.js'
 import '../board/elements/post.css'
+import { FleetPulse } from '../board/FleetPulse.js'
 import { KanbanSurfaceRenderer } from '../board/KanbanSurfaces.js'
 import { captureColumnScroll, restoreColumnScroll } from '../board/KanbanModalShared.js'
 import { hasLiveWorker, type KanbanCard } from '../board/KanbanTypes.js'
@@ -111,6 +112,8 @@ export class DeskPage {
   private readonly divider = document.createElement('div')
   private readonly threadPane = document.createElement('div')
   private readonly said = document.createElement('p')
+  private readonly pulse: FleetPulse
+  private readonly decideBtn = document.createElement('a')
   private readonly feed: PageFeed
   private readonly opts: DeskPageOptions
   private readonly surfaces: KanbanSurfaceRenderer
@@ -159,6 +162,7 @@ export class DeskPage {
     this.feed = feed
     this.opts = opts
     this.voice = new PageVoice(opts.base)
+    this.pulse = new FleetPulse(opts.base)
     this.el.className = 'pg-desk'
     this.status.className = 'pg-status'
     this.deskEl.className = 'kbn-desk'
@@ -209,12 +213,25 @@ export class DeskPage {
     // Beside a thread the row drawn selected is the thread's: a press that opens nothing (a row's act) leaves it there.
     this.deskEl.addEventListener('click', () => this.pin())
 
+    this.decideBtn.className = 'pg-desk-decide'
+    this.decideBtn.href = pageHref(window.location.href, 'decide')
+    this.decideBtn.textContent = 'Tasting Table'
+    this.decideBtn.title = 'Open the Tasting Table & Tension Wire (/decide)'
+    this.decideBtn.addEventListener('click', event => {
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+      event.preventDefault()
+      this.opts.navigate(pageHref(window.location.href, 'decide'))
+    })
+
     if (!this.opts.route.inRex) {
       this.buildSearch()
-      this.el.append(this.status, this.searchEl!, this.deskEl, this.divider, this.threadPane, this.said)
+      const bar = document.createElement('div')
+      bar.className = 'pg-desk-bar'
+      bar.append(this.searchEl!, this.decideBtn)
+      this.el.append(this.status, bar, this.deskEl, this.divider, this.threadPane, this.pulse.el, this.said)
       document.addEventListener('click', this.onDocumentClick)
     } else {
-      this.el.append(this.status, this.deskEl, this.divider, this.threadPane, this.said)
+      this.el.append(this.status, this.deskEl, this.divider, this.threadPane, this.pulse.el, this.said)
     }
 
     document.addEventListener('keydown', this.onKeydown)
@@ -266,7 +283,10 @@ export class DeskPage {
       if (own) own.push(record)
       else this.records.set(record.fiber!, [record])
     }
-    this.deskEl.replaceChildren(this.surfaces.renderDesk(deskOrder(this.index, this.waits)))
+    const ordered = deskOrder(this.index, this.waits)
+    const waitingCount = ordered.sections.waiting.length + ordered.sections.review.length
+    this.decideBtn.textContent = waitingCount ? `Tasting Table (${waitingCount})` : 'Tasting Table'
+    this.deskEl.replaceChildren(this.surfaces.renderDesk(ordered))
     this.drawn = { from, at: now }
     const arrived = this.narrow()
     this.restoreScroll(scroll)
@@ -289,6 +309,7 @@ export class DeskPage {
     this.acts.dispose()
     this.beside?.page.dispose()
     for (const { page } of this.kept) page.dispose()
+    this.pulse.dispose()
     this.voice.dispose()
   }
 

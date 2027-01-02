@@ -82,7 +82,7 @@ export function normalizeAbsolutePath(path: string, base = '/'): string {
 }
 
 /** One of the board's own pages, by its address from the root. The document bridge serializes it into each document's runtime. */
-export const isPageHref = (href: string): boolean => /^\/(?:thread|desk|map|channels)(?:[?#]|$)/.test(href)
+export const isPageHref = (href: string): boolean => /^\/(?:thread|desk|map|channels|decide)(?:[?#]|$)/.test(href)
 
 /** An href with a scheme or a host, or one of the board's pages: the browser's to open, not a file's. */
 export const isExternalHref = (href: string): boolean => isPageHref(href) || /^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(href)

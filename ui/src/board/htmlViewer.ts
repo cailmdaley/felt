@@ -4,9 +4,11 @@
  */
 
 import { remotePage, remotePageFrame } from '../sdk/remotePage.js'
+import type { DecisionInput } from './decisions.js'
 import { watchLiveFile, type LiveFileSubscription } from './LiveFileRefresh.js'
 import { recallText } from './documentResources.js'
 import type { ReferenceTarget } from './workspace/ChannelReferences.js'
+import { DecisionTray } from './workspace/DecisionTray.js'
 import { documentKind, linkedFile } from './workspace/documents.js'
 import {
   carryReading,
@@ -72,6 +74,46 @@ export function buildHtmlViewer(
   embeddedMediaViewers.set(wrap, embedded)
   embeddedPlayers.add(embedded)
   const veil = loadingVeil(fullPath, options)
+  const isReceived = fullPath.includes('/received-posts/')
+  const decisionHost = options.decisions
+  let currentBridge: FrameBridge | null = null
+  const hydrateBridge = (bridge: FrameBridge | null): void => {
+    if (!bridge || !decisionHost || isReceived) return
+    const own = decisionHost.fiber
+    const sorted = [...decisionHost.hydrated()].sort((a, b) => {
+      const aOwn = !a.fiber || a.fiber === own ? 0 : 1
+      const bOwn = !b.fiber || b.fiber === own ? 0 : 1
+      return aOwn - bOwn
+    })
+    const items = sorted.slice(0, 200).map(item => {
+      const clean: Record<string, unknown> = { id: item.id, choice: item.choice, kind: item.kind }
+      if (item.label !== undefined) clean.label = item.label
+      if (item.value !== undefined) clean.value = item.value
+      if (item.note !== undefined) clean.note = item.note
+      if (item.mode !== undefined) clean.mode = item.mode
+      if (item.delivered !== undefined) clean.delivered = item.delivered
+      if (item.at !== undefined) clean.at = item.at
+      if (item.fiber !== undefined) clean.fiber = item.fiber
+      return clean
+    })
+    bridge.command('decision:hydrate', { items, ownFiber: own })
+  }
+  const decisionTray = decisionHost
+    ? new DecisionTray({
+      fiber: decisionHost.fiber,
+      label: decisionHost.label,
+      readOnly: isReceived,
+      onSubmit: async (groups, note) => {
+        await decisionHost.submit(groups, note)
+        hydrateBridge(currentBridge)
+      },
+      onClear: () => hydrateBridge(currentBridge),
+      onChallenge: decisionHost.onChallenge,
+    })
+    : null
+  const unsubDecisions = decisionHost?.subscribe?.(() => {
+    if (!disposed) hydrateBridge(currentBridge)
+  })
   const pdfLayer = document.createElement('div')
   pdfLayer.className = 'kbn-fileview-embedded-pdfs'
   pdfLayer.setAttribute('aria-label', 'Embedded PDFs')
@@ -266,6 +308,12 @@ export function buildHtmlViewer(
         charge(true)
         if (embedded.bridge !== bridge || !embedded.active) bridge.command('pause')
         else pauseOtherPlayers(embedded)
+      } else if (message.type === 'decision:set' && embedded.bridge === bridge && embedded.active) {
+        decisionTray?.stage(message.payload as unknown as DecisionInput)
+      } else if (message.type === 'decision:clear' && embedded.bridge === bridge && embedded.active) {
+        decisionTray?.unstage(String(message.payload.id), typeof message.payload.fiber === 'string' ? message.payload.fiber : undefined)
+      } else if (message.type === 'decision:submit' && embedded.bridge === bridge && embedded.active) {
+        decisionTray?.focusSend(typeof message.payload.note === 'string' ? message.payload.note : undefined)
       }
     })
     return frame
@@ -293,6 +341,7 @@ export function buildHtmlViewer(
     if (options.fit) bridge.command('fit')
     bridge.command('active', { active: embedded.active })
     bridge.command('pdf:scan')
+    hydrateBridge(bridge)
     failed = false
     veil.remove()
     onFrameLoad?.(frame, false)
@@ -300,8 +349,7 @@ export function buildHtmlViewer(
   }
   /** The served frame on show and its bridge, from the first page it shows until it is dropped. */
   let iframe: HTMLIFrameElement | null = null
-  let currentBridge: FrameBridge | null = null
-  wrap.append(pdfLayer, veil)
+  wrap.append(pdfLayer, veil, ...decisionTray ? [decisionTray.el] : [])
   /** A page declared remote, framed as itself in the served frame's place. */
   let remote: { url: string; frame: HTMLIFrameElement } | null = null
   /** A declared page that landed on the board's own origin: the served file shows instead. */
@@ -430,6 +478,7 @@ export function buildHtmlViewer(
       htmlWeight = frameWeights.get(frame) ?? byteWeights.get(frame) ?? 1
       publishWeight()
       bridge.command('pdf:scan')
+      hydrateBridge(bridge)
       stagingFrame = null
       stagingBridge = null
       frame.style.cssText = ''
@@ -469,6 +518,8 @@ export function buildHtmlViewer(
   liveViewSubscriptions.set(wrap, stop)
   viewerDisposers.set(wrap, () => {
     disposed = true
+    unsubDecisions?.()
+    decisionTray?.dispose()
     if (inlineAudio) {
       inlineAudio.pause()
       inlineAudio.removeAttribute('src')

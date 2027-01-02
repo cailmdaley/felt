@@ -31,6 +31,7 @@ import { installPageSwipe, PhoneTopbar, SWIPE, swipeFollow, swipeOutcome, swipeS
 import { SettingsMenu } from './SettingsMenu.js'
 import '@ui-sdk/web/popover'
 import type { UiPopoverElement } from '@ui-sdk/web'
+import type { DecisionBridgeHost } from '../decisions.js'
 import { headerIcon } from './headerIcon.js'
 
 export interface ReaderOptions {
@@ -43,6 +44,7 @@ export interface ReaderOptions {
   onReview?(source: WorkspaceDocument, message: string): Promise<void>
   canReview?(source: WorkspaceDocument): boolean
   reviewTarget?(source: WorkspaceDocument): string
+  decisions?(source: WorkspaceDocument): DecisionBridgeHost | undefined
   onCrossing?(travel: number): void
   onReturn(): void
   /** A page swipe offered first to the view beneath the reader; true when that view took it. */
@@ -194,6 +196,7 @@ export class Reader {
       onReview: opts.onReview,
       canReview: opts.canReview,
       reviewTarget: opts.reviewTarget,
+      decisions: opts.decisions,
       onRefreshProse: opts.onRefreshProse,
       onSelect: key => this.openDocument(key),
       onNavigate: (source, href) => this.opts.onNavigate?.(source, href),

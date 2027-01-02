@@ -1,3 +1,4 @@
+import type { DecisionBridgeHost } from '../decisions.js'
 import type { DocumentKey } from '../workspace/DocumentBridge.js'
 import { openActionMenu, type ConversationAction } from '../conversationMenu.js'
 import { buildFileViewer, disposeFileViewer, resumeFileViewer, suspendFileViewer } from '../FileViewerPanel.js'
@@ -64,6 +65,8 @@ export interface UnfoldOptions {
   link?(key: DocKey, href: string): void
   /** Keys that stay unfolded: no fold control and Escape does not fold them. */
   pinned?(key: DocKey): boolean
+  /** Optional bidirectional decision host for interactive HTML tapestries. */
+  decisions?(key: DocKey): DecisionBridgeHost | undefined
 }
 
 /** A file's face, drawn alike in a card and a row: its kind's glyph, its name, and when it came. */
@@ -335,6 +338,7 @@ export class Unfold {
     this.drop()
     const viewer = buildFileViewer(this.opts.shuttleBase, parsed.path, parsed.owner, undefined, undefined, {
       kind: kind === 'fiber' ? undefined : kind, fit: true, active: true,
+      decisions: this.opts.decisions?.(key),
       onNavigate: href => this.opts.link?.(key, href),
       // Keys from inside the file: its own steps and fold, else the board's, replayed from its place.
       onDocumentKey: (pressed: DocumentKey) => {

@@ -62,7 +62,7 @@ export function fiberHref(href: string, fiber: { uid: string; host: string }, fr
   return url.href
 }
 
-/** The address of the global page `page` (`desk`, `map`, `channels`), from any page at `href`, naming `fiber` or none. */
+/** The address of the global page `page` (`desk`, `decide`, `map`, `channels`), from any page at `href`, naming `fiber` or none. */
 export function pageHref(href: string, page: string, fiber?: { uid: string; host: string }): string {
   const url = new URL(href)
   if (fiber) url.searchParams.set('f', `${fiber.uid}@${fiber.host}`)

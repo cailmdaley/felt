@@ -72,7 +72,8 @@ defmodule Shuttle.Delivery do
             project_dir: opts[:project_dir],
             resume_mode: mode,
             user_message: text,
-            line_recorded: text != nil
+            line_recorded: text != nil,
+            clear_ask: Keyword.get(opts, :clear_ask, true)
           ]
       )
     end
@@ -119,7 +120,12 @@ defmodule Shuttle.Delivery do
       "beside-" <>
         (opts[:message_id] || Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false))
 
-    case context(entry, text, id, turn: "force", from: from, reply_to: opts[:reply_to]) do
+    case context(entry, text, id,
+           turn: "force",
+           from: from,
+           reply_to: opts[:reply_to],
+           clear_ask: Keyword.get(opts, :clear_ask, true)
+         ) do
       {:ok, {:consumed, %{"message" => state}}} when state in ["delivered", "sent"] ->
         {:ok, Poller.live_worker(Shuttle.Threads.address(entry.fiber))[:session]}
 
@@ -344,7 +350,8 @@ defmodule Shuttle.Delivery do
           # Beside the delivery, outside its budget: the answer does not wait
           # on a lifecycle write.
           # Another person's agent answers nothing the worker asked its own human.
-          if from != "shuttle" and opts[:person] == nil and not future?(opts[:not_before]) do
+          if from != "shuttle" and opts[:person] == nil and not future?(opts[:not_before]) and
+               Keyword.get(opts, :clear_ask, true) != false do
             caller = self()
 
             Task.Supervisor.start_child(Shuttle.TaskSupervisor, fn ->

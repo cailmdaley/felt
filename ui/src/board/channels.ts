@@ -1,6 +1,7 @@
 import { hasLiveWorker, personName, type KanbanCard } from './KanbanTypes.js'
 import { lastActive, unreadWant, wantOf, wantReach, type Waits } from './attention.js'
 import { arrived, readBy, type BoardRecord, type ReadMark } from './boardFeed.js'
+import type { BoardOption } from './decisions.js'
 import { latestSends, type SentFile } from './sentFiles.js'
 import { cardNamed, threadState } from './threads.js'
 
@@ -245,6 +246,12 @@ export interface Item {
   read?: boolean
   /** The life of its thread it was said in, when the stream draws that life as a line. */
   line?: string
+  /** Structured choices attached to this line (from `--option` / `--default`). */
+  options?: BoardOption[]
+  /** Earlier record id superseded by this correction. */
+  corrects?: string
+  /** Later correcting record id that supersedes this line. */
+  supersededBy?: string
 }
 /** Lines of one thread closer together than this group under one head. */
 export const GROUP_MS = 5 * 60_000
@@ -290,6 +297,8 @@ export interface StreamInput {
   waits: Waits
   /** Up to when the channel is read, and each fiber's lines; omitted, nothing is. */
   read?: { channel: ReadMark; line: (uid: string) => number }
+  /** Map of superseded record ids -> correcting record ids. */
+  supersededBy?: Readonly<Record<string, string>>
   launches: (card: KanbanCard) => readonly number[]
   now: number
   reachMs: number
@@ -378,10 +387,22 @@ export function composeStream(input: StreamInput): Entry[] {
       const mergedFiles = dupIndex >= 0
         ? latestSends([...list!.splice(dupIndex, 1)[0].files, ...attachedFiles], file => `${file.host ?? ''}\u0000${file.fullPath}`)
         : attachedFiles
-      say({ kind, id: record.id, card, at: record.timestamp, arrived: arrived(record), text: displayText, files: mergedFiles, waiting, ...partyOf(record) })
+      const supersededBy = input.supersededBy?.[record.id]
+      say({
+        kind, id: record.id, card, at: record.timestamp, arrived: arrived(record), text: displayText, files: mergedFiles, waiting, ...partyOf(record),
+        ...record.options?.length ? { options: record.options } : {},
+        ...record.corrects ? { corrects: record.corrects } : {},
+        ...supersededBy ? { supersededBy } : {},
+      })
     } else if ((kind === 'post' || (kind === 'close' && !record.verdict)) && (text || hasFiles)) {
       const attachedFiles = attached(record)
-      say({ kind, id: record.id, card, at: record.timestamp, arrived: arrived(record), text, files: attachedFiles, waiting: false, ...partyOf(record) })
+      const supersededBy = input.supersededBy?.[record.id]
+      say({
+        kind, id: record.id, card, at: record.timestamp, arrived: arrived(record), text, files: attachedFiles, waiting: false, ...partyOf(record),
+        ...record.options?.length ? { options: record.options } : {},
+        ...record.corrects ? { corrects: record.corrects } : {},
+        ...supersededBy ? { supersededBy } : {},
+      })
     }
   }
   for (const card of channel.everyone) {

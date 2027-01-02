@@ -1,0 +1,79 @@
+/* Compact Two-Voice Skeptic strip: visible pushback without blocking gates. */
+.kbn-skeptic {
+  margin: 6px 0;
+  border-radius: 3px;
+  font: var(--type-note)/var(--leading-prose) var(--font-serif);
+  color: var(--kbn-ink);
+}
+.kbn-skeptic[data-verdict] {
+  border: 1px solid var(--kbn-rule-strong);
+  border-left-width: 3px;
+  background: color-mix(in srgb, var(--kbn-sheet) 75%, var(--kbn-paper));
+  padding: 5px 10px;
+}
+.kbn-skeptic[data-verdict='solid'] {
+  border-left-color: var(--kbn-tempered);
+}
+.kbn-skeptic[data-verdict='caveat'] {
+  border-left-color: var(--kbn-owed-bright);
+  background: color-mix(in srgb, var(--kbn-owed-bright) 8%, var(--kbn-paper));
+}
+.kbn-skeptic[data-verdict='recheck'] {
+  border-left-color: var(--kbn-you);
+  background: color-mix(in srgb, var(--kbn-you) 8%, var(--kbn-paper));
+}
+
+.kbn-skeptic-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  cursor: pointer;
+  list-style: none;
+}
+.kbn-skeptic-head::-webkit-details-marker { display: none; }
+.kbn-skeptic-pill {
+  font-weight: 600;
+  font-size: var(--type-note);
+  font-variant-caps: all-small-caps;
+  letter-spacing: var(--track-kicker);
+}
+.kbn-skeptic[data-verdict='solid'] .kbn-skeptic-pill { color: var(--kbn-tempered-ink); }
+.kbn-skeptic[data-verdict='caveat'] .kbn-skeptic-pill { color: var(--kbn-owed-deep); }
+.kbn-skeptic[data-verdict='recheck'] .kbn-skeptic-pill { color: var(--kbn-you); }
+
+.kbn-skeptic-meta {
+  font: var(--type-meta)/var(--leading-ui) var(--font-mono);
+  color: var(--kbn-ink-muted);
+}
+.kbn-skeptic-rerun,
+.kbn-skeptic-run {
+  appearance: none;
+  margin-left: auto;
+  padding: 1px 7px;
+  border: 1px solid var(--kbn-rule-strong);
+  border-radius: 3px;
+  background: transparent;
+  color: var(--kbn-ink-soft);
+  font: var(--type-meta)/var(--leading-ui) var(--font-serif);
+  cursor: pointer;
+}
+.kbn-skeptic-run { margin-left: 0; }
+.kbn-skeptic-rerun:hover,
+.kbn-skeptic-run:hover { background: var(--ws-hover); color: var(--kbn-ink); }
+.kbn-skeptic-rerun:disabled,
+.kbn-skeptic-run:disabled { opacity: 0.5; cursor: default; }
+
+.kbn-skeptic-body {
+  margin-top: 5px;
+  padding-top: 5px;
+  border-top: 1px solid var(--kbn-rule);
+}
+.kbn-skeptic-holes {
+  margin: 0;
+  padding-left: 1.2em;
+}
+.kbn-skeptic-holes li { margin: 2px 0; }
+.kbn-skeptic-alt {
+  margin: 5px 0 0;
+  color: var(--kbn-ink-soft);
+}

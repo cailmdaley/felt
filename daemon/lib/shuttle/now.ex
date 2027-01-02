@@ -87,6 +87,8 @@ defmodule Shuttle.Now do
   def build(threads, records, now, sent \\ []) do
     by_id = Map.new(records, &{&1["id"], &1})
     waiting = BoardFamily.waiting(records)
+    decisions = BoardFamily.decisions(records)
+    skeptic = BoardFamily.skeptic(records)
     newest = newest_lines(records)
     files = newest_files(sent)
 
@@ -96,7 +98,11 @@ defmodule Shuttle.Now do
         line = with %{"id" => id} <- waiting[thread.uid], do: by_id[id]
 
         with %{} = built <- item(thread, line, newest[thread.uid], now) do
-          Map.put(built, :files, merge_files(line_files(line), Map.get(files, built.fiber_id, [])))
+          built
+          |> Map.put(:files, merge_files(line_files(line), Map.get(files, built.fiber_id, [])))
+          |> maybe_put(:options, line_options(line))
+          |> maybe_put(:decisions, Map.get(decisions, thread.uid))
+          |> maybe_put(:skeptic, Map.get(skeptic, thread.uid))
         end
       end)
       |> Enum.reject(&is_nil/1)
@@ -234,6 +240,12 @@ defmodule Shuttle.Now do
   end
 
   defp line_files(_line), do: []
+
+  defp line_options(%{"options" => options}) when is_list(options) and options != [], do: options
+  defp line_options(_line), do: nil
+
+  defp maybe_put(map, _key, nil), do: map
+  defp maybe_put(map, key, value), do: Map.put(map, key, value)
 
   defp merge_files(attached, sent) do
     (attached ++ sent)

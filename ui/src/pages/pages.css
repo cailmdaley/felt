@@ -6,7 +6,12 @@
 .pg-thread > .ws-family-page[hidden] { display: none; }
 /* What the page cannot show: a quiet line in its place. */
 .pg-status { margin: 10px 24px 0; color: var(--ws-ink-muted); font: var(--type-note)/var(--leading-ui) var(--font-serif); }
-.pg-status[hidden], .pg-said[hidden], .pg-nav[hidden], .pg-modes[hidden], .pg-tabs[hidden], .pg-mode-pill[hidden], .pg-posts[hidden], .pg-changes[hidden], .pg-changes-bar[hidden], .pg-local[hidden], .pg-local-note[hidden], .pg-local-tapestry[hidden], .pg-console[hidden], .pg-actions[hidden], .pg-host-mismatch[hidden] { display: none; }
+.pg-status[hidden], .pg-skeptic-slot[hidden], .pg-said[hidden], .pg-nav[hidden], .pg-modes[hidden], .pg-tabs[hidden], .pg-mode-pill[hidden], .pg-posts[hidden], .pg-changes[hidden], .pg-changes-bar[hidden], .pg-local[hidden], .pg-local-note[hidden], .pg-local-tapestry[hidden], .pg-console[hidden], .pg-actions[hidden], .pg-host-mismatch[hidden] { display: none; }
+.pg-skeptic-slot {
+  flex: 0 0 auto;
+  padding: 6px max(16px, env(safe-area-inset-right)) 2px max(16px, env(safe-area-inset-left));
+  background: var(--ws-paper);
+}
 /* Banner shown instead of the dock composer when a pane's host does not own the fiber. */
 .pg-host-mismatch {
   flex: 0 0 auto;
@@ -338,10 +343,34 @@
 }
 .pg-desk > .kbn-desk { display: flex; flex-direction: column; gap: 10px; flex: 1 1 auto; min-height: 0; }
 .pg-desk > .kbn-desk[hidden] { display: none; }
-/* Non-Rex (/desk on phone & browser) palette search bar. */
+/* Non-Rex (/desk on phone & browser) palette search bar + Tasting Table link. */
+.pg-desk-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
 .pg-desk-search {
   position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.pg-desk-decide {
   flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 11px;
+  border: 1px solid color-mix(in srgb, var(--kbn-owed-bright) 36%, transparent);
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--kbn-owed-bright) 12%, var(--kbn-sheet));
+  color: var(--kbn-ink);
+  text-decoration: none;
+  font: var(--type-note)/var(--leading-ui) var(--font-serif);
+  white-space: nowrap;
+}
+.pg-desk-decide:hover, .pg-desk-decide:focus-visible {
+  background: color-mix(in srgb, var(--kbn-owed-bright) 22%, var(--kbn-sheet));
+  outline: none;
 }
 .pg-desk-search-input {
   box-sizing: border-box;
@@ -514,7 +543,7 @@
 .pg-desk-thread { min-width: 0; min-height: 0; outline: none; background: var(--ws-paper); }
 .pg-desk-thread > .pg-thread { height: 100%; }
 .pg-desk[data-split] { overflow: hidden; padding: 0; gap: 0; }
-.pg-desk[data-split] > :is(.pg-desk-search, .pg-status) { display: none; }
+.pg-desk[data-split] > :is(.pg-desk-bar, .pg-desk-search, .pg-status, .kbn-fleet-pulse) { display: none; }
 @media (min-width: 900px) {
   /* The Desk takes a third of the width until its divider is dragged (`--pg-rail`, DeskPage), never under 260px. */
   .pg-desk[data-split] { display: grid; grid-template-columns: clamp(260px, var(--pg-rail, 33.33%), 60%) 1px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); background: var(--ws-paper); }

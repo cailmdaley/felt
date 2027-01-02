@@ -1,0 +1,34 @@
+/* Quiet 4-chip ambient fleet pulse footer. Calm iron-gall ink when healthy; ochre when attention is needed. */
+.kbn-fleet-pulse {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  padding: 6px 12px;
+  border-top: 1px solid var(--kbn-rule);
+  background: color-mix(in srgb, var(--kbn-sheet) 75%, transparent);
+  font: var(--type-meta)/var(--leading-ui) var(--font-mono);
+  color: var(--kbn-ink-muted);
+}
+.kbn-fleet-pulse[hidden] { display: none; }
+
+.kbn-pulse-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  white-space: nowrap;
+}
+.kbn-pulse-k {
+  font-family: var(--font-serif);
+  font-variant-caps: all-small-caps;
+  letter-spacing: var(--track-kicker);
+  color: var(--kbn-ink-faint);
+}
+.kbn-pulse-v {
+  color: var(--kbn-ink-soft);
+}
+.kbn-pulse-chip[data-warn='true'] .kbn-pulse-v {
+  color: var(--kbn-ochre);
+  font-weight: 600;
+}

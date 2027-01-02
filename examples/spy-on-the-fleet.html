@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Spy-On-The-Fleet — Personal Shuttle Lens</title>
+<style>
+  :root {
+    --paper: light-dark(#f6f1e6, #11161c);
+    --card: light-dark(#fcfaf4, #182028);
+    --ink: light-dark(#1c252c, #e5e8ec);
+    --soft: light-dark(#5c6770, #97a3ae);
+    --line: light-dark(#1c252c22, #e5e8ec22);
+    --accent: light-dark(#9a3412, #f59e6c);
+    --ok: light-dark(#166534, #6ee7b7);
+    --warn: light-dark(#b45309, #fbbf24);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font: 15px/1.5 Georgia, "Iowan Old Style", serif; }
+  main { max-width: 920px; margin: 0 auto; padding: 1.25rem 1rem 3rem; }
+  header { display: flex; flex-wrap: wrap; gap: .75rem; align-items: baseline; justify-content: space-between; border-bottom: 1px solid var(--line); padding-bottom: .75rem; }
+  h1 { margin: 0; font-size: 1.55rem; font-weight: 400; letter-spacing: -.01em; }
+  .sub { color: var(--soft); font: 12.5px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; margin: .25rem 0 0; }
+  .controls { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; flex: 1 1 14rem; justify-content: flex-end; max-width: 100%; }
+  input[type="search"] { font: 13.5px ui-monospace, monospace; padding: .38rem .65rem; border: 1px solid var(--line); border-radius: 4px; background: var(--card); color: var(--ink); flex: 1 1 10rem; min-width: 0; max-width: 18rem; }
+  .pulse { display: flex; flex-wrap: wrap; gap: .5rem; margin: .85rem 0 1.25rem; font: 12px/1.3 ui-monospace, monospace; }
+  .chip { background: var(--card); border: 1px solid var(--line); border-radius: 999px; padding: .28rem .7rem; color: var(--soft); }
+  .chip strong { color: var(--ink); font-weight: 600; }
+  .chip.warn strong { color: var(--warn); }
+  .grid { display: grid; gap: 1.25rem; grid-template-columns: 1.2fr .9fr; }
+  @media (max-width: 760px) { .grid { grid-template-columns: 1fr; } }
+  h2 { font: 12px/1.2 ui-monospace, monospace; text-transform: uppercase; letter-spacing: .08em; color: var(--soft); margin: 0 0 .6rem; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: .75rem .9rem; margin-bottom: .65rem; }
+  .meta { display: flex; flex-wrap: wrap; gap: .45rem; align-items: center; font: 12px/1.3 ui-monospace, monospace; color: var(--soft); margin-bottom: .35rem; overflow-wrap: anywhere; }
+  .tag { padding: .1rem .4rem; border-radius: 3px; border: 1px solid var(--line); text-transform: uppercase; font-size: 10.5px; letter-spacing: .04em; }
+  .tag.correction { color: var(--warn); border-color: var(--warn); }
+  .tag.fork { color: var(--accent); border-color: var(--accent); }
+  .tag.skeptic { color: var(--ok); border-color: var(--ok); }
+  .card p { margin: 0 0 .5rem; font-size: 14.5px; }
+  .card.superseded p { text-decoration: line-through; opacity: .55; }
+  .acts { display: flex; flex-wrap: wrap; gap: .4rem; }
+  button { font: 12px/1.2 ui-monospace, monospace; padding: .3rem .6rem; border: 1px solid var(--line); border-radius: 4px; background: transparent; color: var(--ink); cursor: pointer; }
+  button:hover { border-color: var(--accent); color: var(--accent); }
+  #threads { list-style: none; padding: 0; margin: 0; }
+  #threads li { border-bottom: 1px solid var(--line); }
+  [data-slot="shuttle-thread-row"] { display: flex; gap: .6rem; padding: .5rem .2rem; cursor: pointer; font-size: 14px; align-items: baseline; }
+  [data-slot="shuttle-thread-row"][data-attention="waiting"] [data-slot="slug"] { color: var(--accent); font-weight: 600; }
+  [data-slot="shuttle-thread-row"][data-attention="working"] [data-slot="slug"] { color: var(--ok); }
+  [data-slot="doing"] { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--soft); font-size: 13px; }
+  [data-slot="age"] { color: var(--soft); font: 11.5px ui-monospace, monospace; }
+  #composer { margin-top: .8rem; }
+  [data-slot="shuttle-composer"] { display: flex; gap: .4rem; }
+  [data-slot="shuttle-composer"] [data-slot="input"] { flex: 1; font: 14px/1.4 inherit; padding: .45rem; background: var(--card); color: var(--ink); border: 1px solid var(--line); border-radius: 4px; }
+  .empty { color: var(--soft); font-style: italic; padding: .6rem 0; }
+</style>
+</head>
+<body>
+<!--
+  Zero-build personal Shuttle lens over `/sdk/shuttle-sdk.js`, `/api/v1/pulse`,
+  and `/api/v1/board/family`. Save to `~/.config/shuttle/ui/spy/index.html` and
+  open `http://127.0.0.1:4000/ui/spy/?match=topic` — no bundler or rebuild.
+-->
+<main>
+  <header>
+    <div>
+      <h1>Spy-On-The-Fleet</h1>
+      <p class="sub" id="status">Connecting to Shuttle daemon…</p>
+    </div>
+    <div class="controls">
+      <input id="filter" type="search" placeholder="Filter slug or phrase (?match=…)" aria-label="Filter fleet stream">
+      <button id="refresh" type="button">Refresh</button>
+    </div>
+  </header>
+
+  <section class="pulse" id="pulse" aria-label="Fleet pulse"></section>
+
+  <div class="grid">
+    <section>
+      <h2>Tension Wire — Corrections, Forks &amp; Skeptic Notes</h2>
+      <div id="wire"><p class="empty">Reading recent board stream…</p></div>
+    </section>
+    <section>
+      <h2>Live Threads (Default-Go &amp; Waiting)</h2>
+      <ul id="threads"></ul>
+      <div id="composer"></div>
+    </section>
+  </div>
+</main>
+
+<script type="module">
+  import {
+    ShuttleClient, ShuttleFeed, attentionOf, createThreadRow, createComposer, daemonErrorMessage, doingOf, relativeAge, responseError,
+  } from '/sdk/shuttle-sdk.js'
+
+  const client = new ShuttleClient()
+  const feed = new ShuttleFeed(client)
+  const $ = id => document.getElementById(id)
+  const params = new URLSearchParams(location.search)
+  $('filter').value = params.get('match') ?? ''
+
+  const CORRECTION_RE = /\b(correction on|a correction|failed first|not for the reason|supersed)/i
+  const FORK_RE = /\b(choice is yours|yours to decide|most arguable|which should we|prefer a or b)\b/i
+  let fibers = []
+  let board = { records: [], skeptic: {}, superseded_by: {} }
+
+  const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
+  const needle = () => $('filter').value.trim().toLowerCase()
+
+  async function apiJSON(path, init) {
+    const res = await fetch(client.url(path), init)
+    if (!res.ok) throw new Error(await responseError(res, path))
+    return res.json()
+  }
+
+  function originFor(fiberId) {
+    const match = fibers.find(f => f.fiber.uid === fiberId || f.fiber.id === fiberId)
+    return match?.origin
+  }
+
+  function renderPulse(p) {
+    const chips = []
+    if (p?.hosts) {
+      const skewed = Array.isArray(p.hosts.skewed) ? p.hosts.skewed.length : Number(p.hosts.skewed || 0)
+      const down = Array.isArray(p.hosts.unreachable) ? p.hosts.unreachable.length : Number(p.hosts.unreachable || 0)
+      chips.push({ label: 'Hosts', val: `${p.hosts.up}/${p.hosts.total}${skewed ? ` (${skewed} skewed)` : ''}`, warn: down > 0 || skewed > 0 })
+    }
+    if (p?.workers) chips.push({ label: 'Workers', val: `${p.workers.working ?? 0} live · ${p.workers.awaiting_review ?? 0} review`, warn: (p.workers.blocked ?? 0) > 0 })
+    if (p?.attention) chips.push({ label: 'Firewall 6h', val: `${p.attention.waiting ?? 0} waiting · ${p.attention.human_6h ?? 0}/${p.attention.total_6h ?? 0} human` })
+    if (p?.fuel) {
+      const entries = Object.entries(p.fuel)
+        .filter(([k, v]) => k !== 'checked_at' && v && typeof v === 'object' && typeof v.remaining_pct === 'number' && Number.isFinite(v.remaining_pct))
+      if (entries.length) {
+        const val = entries.map(([k, v]) => `${k} ${Math.round(v.remaining_pct)}%`).join(' · ')
+        const warn = entries.some(([, v]) => v.remaining_pct < 20)
+        chips.push({ label: 'Fuel', val, warn })
+      }
+    }
+    if (!chips.length) chips.push({ label: 'Live threads', val: String(fibers.length) })
+    $('pulse').innerHTML = chips.map(c => `<span class="chip${c.warn ? ' warn' : ''}">${esc(c.label)}: <strong>${esc(c.val)}</strong></span>`).join('')
+  }
+
+  function renderWire() {
+    const q = needle()
+    const sup = board.superseded_by || {}
+    const sk = board.skeptic || {}
+    const hits = []
+
+    for (const r of (board.records || []).slice().reverse()) {
+      const text = r.text || r.body || ''
+      const slug = r.member || r.actor || r.by?.label || r.fiber || 'fleet'
+      if (q && !`${slug} ${text}`.toLowerCase().includes(q)) continue
+      const isCorrection = Boolean(r.corrects || sup[r.id] || CORRECTION_RE.test(text))
+      const isFork = Boolean((r.options && r.options.length) || FORK_RE.test(text))
+      if (!isCorrection && !isFork && !sk[r.fiber]) continue
+      hits.push({ r, slug, text, isCorrection, isFork, superseded: Boolean(sup[r.id]), skeptic: sk[r.fiber] })
+      if (hits.length >= 24) break
+    }
+
+    if (!hits.length) {
+      $('wire').innerHTML = '<p class="empty">Quiet wire — no corrections, caveats, or open forks match right now.</p>'
+      return
+    }
+
+    $('wire').innerHTML = ''
+    for (const h of hits) {
+      const card = document.createElement('article')
+      card.className = `card${h.superseded ? ' superseded' : ''}`
+      const badges = [
+        h.isCorrection ? `<span class="tag correction">${h.superseded ? 'superseded' : 'correction'}</span>` : '',
+        h.isFork ? '<span class="tag fork">open fork</span>' : '',
+        h.skeptic ? `<span class="tag skeptic">skeptic: ${esc(h.skeptic.verdict)}</span>` : '',
+      ].join('')
+      card.innerHTML = `
+        <div class="meta"><strong>${esc(h.slug)}</strong><span>${relativeAge(h.r.timestamp || Date.now(), Date.now())}</span>${badges}</div>
+        <p>${esc(h.text.slice(0, 320))}${h.text.length > 320 ? '…' : ''}</p>
+        ${h.skeptic?.holes?.length ? `<p class="sub">Skeptic: ${esc(h.skeptic.holes[0])}</p>` : ''}
+      `
+      if (h.r.fiber) {
+        const acts = document.createElement('div')
+        acts.className = 'acts'
+        const bend = Object.assign(document.createElement('button'), { textContent: 'Bend / Note' })
+        bend.onclick = () => sendQuickDecision(h.r.fiber, h.slug, 'choice')
+        const hold = Object.assign(document.createElement('button'), { textContent: 'Hold / No' })
+        hold.onclick = () => sendQuickDecision(h.r.fiber, h.slug, 'hold')
+        const poke = Object.assign(document.createElement('button'), { textContent: '⚡ Skeptic' })
+        poke.onclick = async () => {
+          poke.disabled = true
+          poke.textContent = 'Running…'
+          try {
+            const origin = originFor(h.r.fiber)
+            await apiJSON('/skeptic', {
+              method: 'POST', headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ fiber_id: h.r.fiber, ...(origin ? { origin } : {}) }),
+            })
+            await pull()
+          } catch (err) { $('status').textContent = daemonErrorMessage(err); poke.textContent = '⚡ Skeptic'; poke.disabled = false }
+        }
+        acts.append(bend, hold, poke)
+        card.append(acts)
+      }
+      $('wire').append(card)
+    }
+  }
+
+  async function sendQuickDecision(fiberId, slug, kind) {
+    const note = prompt(kind === 'hold' ? `Hold ${slug} — brief reason:` : `Bend ${slug} — your direction:`)
+    if (note === null) return
+    try {
+      const origin = originFor(fiberId)
+      await apiJSON('/decide', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          fiber_id: fiberId,
+          ...(origin ? { origin } : {}),
+          deliver: true,
+          clear_ask: kind !== 'hold',
+          decisions: [{ id: `spy-${Date.now()}`, choice: kind, label: kind === 'hold' ? 'Hold' : 'Steer', note, kind, mode: 'default-go' }],
+        }),
+      })
+      $('status').textContent = `Sent ${kind} to ${slug}`
+      await pull()
+    } catch (err) { $('status').textContent = daemonErrorMessage(err) }
+  }
+
+  function renderThreads() {
+    const q = needle(), rank = { waiting: 0, working: 1, quiet: 2 }, now = Date.now()
+    const live = fibers
+      .filter(f => f.column && f.column !== 'tempered' && f.column !== 'discarded')
+      .filter(f => !q || `${f.fiber.id} ${f.fiber.name} ${doingOf(f).text}`.toLowerCase().includes(q))
+      .sort((a, b) => rank[attentionOf(a)] - rank[attentionOf(b)])
+    $('threads').replaceChildren(...live.slice(0, 30).map(f => {
+      const li = document.createElement('li')
+      li.append(createThreadRow(f, {
+        now,
+        onOpen: row => {
+          const h = Object.assign(document.createElement('h2'), { textContent: `Message ${row.fiber.id}` })
+          $('composer').replaceChildren(h, createComposer(row, client, { onSent: () => feed.refresh(), onError: e => { $('status').textContent = daemonErrorMessage(e) } }))
+        },
+      }))
+      return li
+    }))
+  }
+
+  async function pull() {
+    const [p, b] = await Promise.allSettled([apiJSON('/pulse'), apiJSON('/board/family?all=true')])
+    renderPulse(p.status === 'fulfilled' ? p.value : null)
+    if (b.status === 'fulfilled') board = b.value
+    renderWire()
+    $('status').textContent = `Updated ${new Date().toLocaleTimeString()}`
+  }
+
+  feed.subscribe(({ fibers: next, error }) => {
+    if (error) $('status').textContent = error
+    if (next === fibers) return
+    fibers = next
+    renderThreads()
+  })
+  $('filter').addEventListener('input', () => { renderWire(); renderThreads() })
+  $('refresh').addEventListener('click', () => { feed.refresh(); pull() })
+  feed.start()
+  pull()
+  setInterval(pull, 30000)
+</script>
+</body>
+</html>

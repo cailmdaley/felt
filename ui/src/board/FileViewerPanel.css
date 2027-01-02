@@ -41,14 +41,16 @@
   position: relative;
   flex: 1 1 auto;
   display: flex;
+  flex-direction: column;
   min-height: 0;
   min-width: 0;
   /* WebKit shrink-wraps an iframe to its content's intrinsic width rather
      than honoring `width: 100%` on the frame, so a report wider than the
      viewport (common in an HTML deliverable) widens the frame past the
      screen and the reader pans sideways into blank space. Clipping here
-     is the other half of the `width: 1px; min-width: 100%` fix below. */
-  overflow: hidden;
+     is the other half of the `width: 1px; min-width: 100%` fix below, while
+     `clip` preserves sticky positioning for the host-owned decision tray. */
+  overflow: clip;
 }
 
 .kbn-fileview-frame {
@@ -58,6 +60,7 @@
      frame to fill its flex container as `width: 100%` was meant to. */
   width: 1px;
   min-width: 100%;
+  min-height: 0;
   height: 100%;
   border: none;
   background: var(--kbn-rag);

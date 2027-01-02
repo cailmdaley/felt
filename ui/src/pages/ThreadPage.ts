@@ -4,6 +4,8 @@ import { composeStream, fiberOf, runningIn, type Channel, type Item } from '../b
 import { clockTime } from '../sdk/civilDay.js'
 import { CONVERSATION_OPENING_CHANGED, type WorkerOpener } from '../board/conversationOpening.js'
 import { DaemonRequestError } from '../board/daemonApi.js'
+import { createDecisionHost, postDecisions, requestSkeptic, type BoardOption } from '../board/decisions.js'
+import { skepticStrip } from '../board/skepticStrip.js'
 import type { MapFile } from '../board/family/model.js'
 import { buildFileViewer, disposeFileViewer, resumeFileViewer, suspendFileViewer } from '../board/FileViewerPanel.js'
 import { fileTabUrl } from '../board/documentResources.js'
@@ -121,6 +123,7 @@ export class ThreadPage {
   private readonly backBtn = document.createElement('button')
   private readonly navTitle = document.createElement('span')
   private readonly status = document.createElement('p')
+  private readonly skepticSlot = document.createElement('div')
   private readonly modes = document.createElement('div')
   private readonly modeTabs: TabStrip<ThreadMode>
   private readonly postsPane = document.createElement('section')
@@ -218,6 +221,8 @@ export class ThreadPage {
     this.openWorker = workerOpener(opts.base, message => this.say(message))
     this.el.className = 'pg-thread'
     this.status.className = 'pg-status'
+    this.skepticSlot.className = 'pg-skeptic-slot'
+    this.skepticSlot.hidden = true
 
     this.consoleAct = new ConversationConsole({ base: opts.base, openWorker: this.openWorker, say: text => this.say(text) }).button(() => this.card(), 'ws-doc-button pg-console')
     this.acts = new PageActions({ base: opts.base, target: () => this.asleep ? undefined : this.card(), say: text => this.say(text), changed: () => this.feed.refresh(), bareKeys: true })
@@ -298,6 +303,11 @@ export class ThreadPage {
       onSeen: ({ files }) => markSeen(files),
       inPlace: true,
       onRedraw: () => this.render(),
+      decisionFor: item => this.feed.board.decisionsFor(fiberOf(item.card))[item.id],
+      onChoose: (item, option) => this.chooseInline(item, option),
+      skepticFor: card => this.feed.board.skepticFor(fiberOf(card)),
+      onRunSkeptic: (card, force) => this.runSkeptic(card, force),
+      decisionsFor: card => this.decisionHostFor(card),
     })
     this.stream.el.classList.add('pg-posts-scroll')
     this.postsPane.append(this.stream.el)
@@ -352,7 +362,7 @@ export class ThreadPage {
     this.family.pulls = false
     this.family.unfoldLead = true
     this.family.pinLead = true
-    this.el.append(this.nav, this.status, this.modes, this.postsPane, this.family.el, this.changesPane, this.localPane, this.hostMismatch, this.dockBand, this.said)
+    this.el.append(this.nav, this.status, this.modes, this.skepticSlot, this.postsPane, this.family.el, this.changesPane, this.localPane, this.hostMismatch, this.dockBand, this.said)
     for (const event of INTERACTION_EVENTS) document.addEventListener(event, this.onInteract, { capture: true, passive: true })
     window.addEventListener(CONVERSATION_OPENING_CHANGED, this.onOpeningChanged)
     this.unsubscribe = feed.subscribe(() => this.render())
@@ -411,6 +421,7 @@ export class ThreadPage {
       const showChanges = hasChangesMode && this.mode === 'changes'
       this.reveal(this.postsPane, showPosts, this.stream)
       this.reveal(this.family.el, !showPosts && !showChanges, this.familyViewer)
+      this.paintSkeptic(card)
       this.family.update(card, this.feed.index)
       document.title = card.name
       this.checkAutoAdvance(card)
@@ -448,6 +459,7 @@ export class ThreadPage {
       this.consoleAct.paint()
       this.verbs.paint()
       this.modes.hidden = true
+      this.skepticSlot.hidden = true
       this.reveal(this.postsPane, false, this.stream)
       this.reveal(this.family.el, false, this.familyViewer)
       this.changesPane.hidden = true
@@ -491,7 +503,7 @@ export class ThreadPage {
     download.title = `Download ${basename(file.path)}`
     download.setAttribute('aria-label', download.title)
     bar.append(back, title, download)
-    const viewer = buildFileViewer(this.opts.base, file.path, file.owner, undefined, undefined, { active: true, onNavigate: href => this.link(key, href) })
+    const viewer = buildFileViewer(this.opts.base, file.path, file.owner, undefined, undefined, { active: true, decisions: card ? this.decisionHostFor(card) : undefined, onNavigate: href => this.link(key, href) })
     layer.append(bar, viewer)
     this.el.append(layer)
     this.full = { layer, viewer }
@@ -919,6 +931,7 @@ export class ThreadPage {
       files: this.feed.sends.files,
       waits,
       read: { channel: {}, line: uid => this.feed.board.readLine(uid) },
+      supersededBy: this.feed.board.allSuperseded(),
       launches: () => [],
       now,
       reachMs: this.feed.board.reachMs,
@@ -982,6 +995,7 @@ export class ThreadPage {
       refresh: () => { void feed.sends.refresh() },
       said: card => { const root = feed.index.rootOf(card); return lastSaid(card, feed.index, feed.board.records([root.uid ?? root.id])) },
       waits: () => feed.board.waiting,
+      decisions: card => this.decisionHostFor(card),
       seen: file => markSeen([file]),
       view: card => this.goTo(owned(card), slug(card)),
       link: (_card, source, href) => this.link(source, href),
@@ -1030,6 +1044,67 @@ export class ThreadPage {
   /** In Rex, Rex moves to the fiber's live worker, and says why when it cannot; in a browser, its page opens here. */
   private goTo(fiber: { uid: string; host: string }, name = fiber.uid): void {
     openFiber({ ...this.opts, say: text => this.say(text) }, fiber, name, this.opts.route.inMap ? 'map' : undefined)
+  }
+
+  private decisionHostFor(card: KanbanCard) {
+    return createDecisionHost({
+      base: this.opts.base,
+      card,
+      board: this.feed.board,
+      cards: () => this.feed.cards,
+      refresh: () => this.feed.refresh(),
+      onChallenge: (claim, targetFiber) => {
+        if (targetFiber === (card.uid ?? card.id) || targetFiber === card.id) this.fill(`> ${claim}\n`)
+      },
+    })
+  }
+
+  private skepticSig = ''
+  private paintSkeptic(card: KanbanCard): void {
+    const uid = fiberOf(card)
+    const verdict = this.feed.board.skepticFor(uid)
+    const waitingReview = wantOf(card, this.feed.board.waiting)?.kind === 'review'
+    const show = !!verdict || waitingReview
+    const sig = show ? JSON.stringify([uid, verdict?.at ?? 0, verdict?.verdict ?? '', waitingReview]) : ''
+    if (sig === this.skepticSig) return
+    this.skepticSig = sig
+    this.skepticSlot.hidden = !show
+    if (!show) { this.skepticSlot.replaceChildren(); return }
+    this.skepticSlot.replaceChildren(skepticStrip({ verdict, onRun: force => this.runSkeptic(card, force), expandCautions: true }))
+  }
+
+  private async chooseInline(item: Item, option: BoardOption | 'challenge'): Promise<void> {
+    if (option === 'challenge') {
+      const quote = item.text ? item.text.split('\n')[0].slice(0, 160) : slug(item.card)
+      this.fill(`> ${quote}\n`)
+      return
+    }
+    const uid = fiberOf(item.card), now = Date.now()
+    try {
+      await postDecisions(this.opts.base, {
+        fiber_id: uid,
+        origin: item.card.originId,
+        decisions: [{ id: item.id, choice: option.id, label: option.label, kind: 'choice', ...(option.mode ? { mode: option.mode } : {}), ...(option.default ? { default: true } : {}) }],
+        deliver: true,
+        clear_ask: true,
+      })
+      this.feed.board.applyDecisions(uid, [{ id: item.id, choice: option.id, label: option.label, kind: 'choice', mode: option.mode, delivered: true, at: now }])
+      this.say(`Sent “${option.label}” to ${slug(item.card)}.`)
+      this.feed.refresh()
+    } catch (error) {
+      this.say(`Could not record choice: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
+  private async runSkeptic(card: KanbanCard, force = false): Promise<void> {
+    const uid = fiberOf(card)
+    try {
+      const verdict = await requestSkeptic(this.opts.base, { fiber_id: uid, origin: card.originId, ...(force ? { force: true } : {}) })
+      this.feed.board.applySkeptic(uid, verdict)
+      this.say(`Skeptic (${verdict.verdict}) recorded.`)
+    } catch (error) {
+      this.say(`Skeptic failed: ${error instanceof Error ? error.message : String(error)}`)
+    }
   }
 
   /** A passing word at the foot of the page, over it: what `go` could not do. */

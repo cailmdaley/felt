@@ -118,7 +118,7 @@ defmodule Shuttle.BoardFamily do
 
     rows =
       records
-      |> Enum.reject(&(&1["kind"] in ["dismissed", "pinned", "ordered"]))
+      |> Enum.reject(&(&1["kind"] in ["dismissed", "pinned", "ordered", "decision", "skeptic"]))
       |> Enum.reduce(%{}, fn record, acc ->
         case record do
           %{"id" => id, "timestamp" => ts} when is_binary(id) and is_integer(ts) ->
@@ -265,12 +265,128 @@ defmodule Shuttle.BoardFamily do
   def stop?(%{"kind" => "post", "text" => @unanswered_opening <> _}), do: true
   def stop?(_record), do: false
 
-  defp person?(%{} = to),
+  @doc "Whether a board `to` party addresses a person (not a fiber or session)."
+  def person?(%{} = to),
     do:
       nonempty(to["label"]) != nil and nonempty(to["fiber"]) == nil and
         nonempty(to["session"]) == nil
 
-  defp person?(_), do: false
+  def person?(_), do: false
+
+  @doc """
+  Latest reversible human decisions across the board's reach, grouped as
+  `%{fiber_uid => %{decision_id => decision_map}}`. The newest `{timestamp, id}`
+  wins per `{fiber, decision_id}`; an empty `choice` clears that decision.
+  """
+  def decisions(records) do
+    records
+    |> Enum.filter(fn
+      %{
+        "kind" => "decision",
+        "id" => id,
+        "timestamp" => ts,
+        "fiber" => fiber,
+        "decision" => %{"id" => did}
+      }
+      when is_binary(id) and is_integer(ts) and is_binary(fiber) and fiber != "" and
+             is_binary(did) and did != "" ->
+        true
+
+      _ ->
+        false
+    end)
+    |> Enum.group_by(&{&1["fiber"], get_in(&1, ["decision", "id"])})
+    |> Enum.reduce(%{}, fn {{fiber, did}, group}, acc ->
+      latest = Enum.max_by(group, &{&1["timestamp"], &1["id"]})
+      d = latest["decision"]
+      choice = nonempty(d["choice"])
+
+      if choice == nil do
+        acc
+      else
+        item =
+          %{
+            "id" => did,
+            "choice" => choice,
+            "kind" => nonempty(d["kind"]) || "choice",
+            "delivered" => d["delivered"] == true,
+            "at" => latest["timestamp"]
+          }
+          |> put_nonempty("label", d["label"])
+          |> put_nonempty("value", d["value"])
+          |> put_nonempty("note", d["note"])
+          |> put_nonempty("mode", d["mode"])
+          |> put_true("default", d["default"])
+
+        Map.update(acc, fiber, %{did => item}, &Map.put(&1, did, item))
+      end
+    end)
+  end
+
+  @doc """
+  Latest on-demand cross-family skeptic verdict per fiber across the board's reach,
+  as `%{fiber_uid => %{verdict, holes, alternative, challenger, content_hash, at}}`.
+  """
+  def skeptic(records) do
+    records
+    |> Enum.filter(fn record ->
+      record["kind"] == "skeptic" and is_binary(record["id"]) and is_integer(record["timestamp"]) and
+        nonempty(record["fiber"]) != nil and skeptic_verdict(record) != nil
+    end)
+    |> Enum.group_by(& &1["fiber"])
+    |> Map.new(fn {fiber, group} ->
+      latest = Enum.max_by(group, &{&1["timestamp"], &1["id"]})
+      sk = if is_map(latest["skeptic"]), do: latest["skeptic"], else: latest
+      holes =
+        case sk["holes"] do
+          list when is_list(list) -> Enum.filter(list, &(is_binary(&1) and String.trim(&1) != ""))
+          _ -> []
+        end
+
+      item =
+        %{
+          "verdict" => skeptic_verdict(latest),
+          "holes" => holes,
+          "alternative" => nonempty(sk["alternative"]) || "",
+          "challenger" => nonempty(sk["challenger"]) || "",
+          "at" => latest["timestamp"]
+        }
+        |> put_nonempty("content_hash", sk["content_hash"])
+
+      {fiber, item}
+    end)
+  end
+
+  @doc """
+  Correction links across the board's reach, as `%{old_record_id => new_record_id}`.
+  When multiple records correct the same prior record, the newest wins.
+  """
+  def superseded_by(records) do
+    records
+    |> Enum.filter(fn record ->
+      is_binary(record["id"]) and is_integer(record["timestamp"]) and
+        nonempty(record["corrects"]) != nil
+    end)
+    |> Enum.group_by(& &1["corrects"])
+    |> Map.new(fn {old_id, group} ->
+      latest = Enum.max_by(group, &{&1["timestamp"], &1["id"]})
+      {old_id, latest["id"]}
+    end)
+  end
+
+  defp skeptic_verdict(%{"skeptic" => %{"verdict" => v}}), do: nonempty(v)
+  defp skeptic_verdict(%{"verdict" => v}), do: nonempty(v)
+  defp skeptic_verdict(_), do: nil
+
+  defp put_nonempty(map, key, value) do
+    case nonempty(value) do
+      nil -> map
+      text -> Map.put(map, key, text)
+    end
+  end
+
+  defp put_true(map, key, true), do: Map.put(map, key, true)
+  defp put_true(map, _key, _), do: map
 
   # Each fiber's line stands cleared up to its newest clear.
   defp cleared_to(records) do

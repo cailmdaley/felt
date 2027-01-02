@@ -160,8 +160,10 @@ Inside a worker, omitting `<fiber>` targets the worker's own fiber (resolved fro
 
 | Command | Purpose |
 | --- | --- |
-| `shuttle close [fiber]` | Close for review, or record a verdict (`--temper` / `--discard`). Standing runs require a verdict (`--temper` ends the run and keeps the schedule; `--discard` retires it). Options: `--post "<conclusion>"` (writes `outcome` and closing board line, with `--file` and top-level `--wake`), `--review "<why>"` (orchestrator marks child thread for human), `--quiet` (thread closes without waking orchestrator). Top-level closes require a fresh `tapestry.html`, run a fast-forward push on the store repo if ahead, note commits that landed on `main`, and run [the glance test](../shuttle/configuration.md#the-glance-test) if configured |
-| `shuttle ask [fiber] "<question>"` | Raise a non-blocking question (`shuttle.ask`) putting the card in Waiting on you (`--clear` removes it; top-level requires a fresh `tapestry.html`) |
+| `shuttle close [fiber]` | Close for review, or record a verdict (`--temper` / `--discard`). Standing runs require a verdict (`--temper` ends the run and keeps the schedule; `--discard` retires it). Options: `--post "<conclusion>"` (writes `outcome` and closing board line, with `--file`, `--option`, `--default`, `--mode`, `--corrects`, and top-level `--wake`), `--review "<why>"` (orchestrator marks child thread for human), `--quiet` (thread closes without waking orchestrator). Top-level closes require a fresh `tapestry.html`, run a fast-forward push on the store repo if ahead, note commits that landed on `main`, and run [the glance test](../shuttle/configuration.md#the-glance-test) if configured |
+| `shuttle ask [fiber] "<question>"` | Raise a non-blocking question (`shuttle.ask`) putting the card in Waiting on you (`--clear` removes it; `--option`, `--default`, `--mode` attach structured choices; top-level requires a fresh `tapestry.html`) |
+| `shuttle decide <fiber> <id> [choice]` | Record a reversible structured decision, sensory bend, explicit hold, or premise challenge in the board ledger (`--label`, `--value`, `--note`, `--kind choice\|taste\|challenge\|hold`, `--mode default-go\|hold`, `--default`, `--clear`, `--deliver`, `--clear-ask`, `--origin`, `--local`) |
+| `shuttle skeptic <fiber>` | Run an on-demand cross-family fresh-context hostile cold-read on a fiber's outcome, tapestry, and open questions (`--agent`, `--force`, `--no-record`, `--json`), recording a `skeptic` verdict on the board |
 | `shuttle thinking "<what you are working out>" [--unsure "<choice>"]` | Put your own words on your light on the Fleet Map (`shuttle.thinking`); new ones replace the last, and no status changes |
 | `shuttle handoff [fiber]` | Stamp clean-exit handoff so a fresh worker takes the next slice (fast-forward pushes store repo if ahead; refuses unknown registry agents). Exits non-zero if this session is still running 75 seconds after its terminal was closed, since no successor starts until it ends |
 | `shuttle rest [fiber]` | Park in Resting (`status: open`, `horizon: stashed`) and stop any live worker. `--until YYYY-MM-DD\|<fiber>\|<text>` sets a return day or dependency (`--until ''` clears) |
@@ -172,7 +174,7 @@ Inside a worker, omitting `<fiber>` targets the worker's own fiber (resolved fro
 | --- | --- |
 | `shuttle message <target> [text\|-]` | Send to a fiber, unique session UUID, or full `shuttle://` address (`--attach`, `--file`, `--context-only`, `--wake`, `--fresh`, `--notify-when-idle`, `--notify-wake`, `--from`, `--message-id`, `--json`) |
 | `shuttle message [<fiber>] <text> --in <dur>\|--at <time>` | Schedule a durable fiber check-in (RFC 3339, local `YYYY-MM-DD HH:MM`, next `HH:MM`, or Go duration/`d`) |
-| `shuttle post <text\|->` | Post a line to a family channel without waking (`--fiber`, `--to human\|<person>\|<fiber>`, `--file`, `--wake`, `--no-reply`) |
+| `shuttle post <text\|->` | Post a line to a family channel without waking (`--fiber`, `--to human\|<person>\|<fiber>`, `--file`, `--wake`, `--no-reply`, `--option`, `--default`, `--mode`, `--corrects`) |
 | `shuttle send-file <path> [path...]` | Publish readable files to the board (`--caption`, `--show`, `--session`) |
 
 ### Session discovery and messaging
@@ -199,6 +201,7 @@ Inside a worker, omitting `<fiber>` targets the worker's own fiber (resolved fro
 | `shuttle meeting start`, `shuttle meeting end` | Pin Listen to the card and transcribe computer + mic audio (`--fiber`; auto-ends after 20m quiet) |
 | `shuttle agents`, `shuttle agents resolve <agent>`, `shuttle agents choose`, `shuttle agents init`, `shuttle agents effort <agent> <level>` | Inspect or manage `~/.config/shuttle/agents.json` ([Configuring agents](../shuttle/configuration.md#configuring-agents)) |
 | `shuttle quota` | Report live subscription headroom across Claude Max, Antigravity (`agy usage --json`), and GitHub Copilot (`--no-network`, `--json`) |
+| `shuttle pulse` | Print a compact four-line fleet summary of hosts, workers, human attention signal, and cached fuel headroom (`--json`) |
 | `shuttle change <fiber> [--pr N \| --base B \| --list]` | Bake a `.change.json` diff + optional `--story` companion (or `--cache`, `--check`, `--list` PRs from `shuttle.change.prs`, `--head`, `--repo`, `--name`, `--json`). See [Changes](../concepts/changes.md) |
 | `shuttle capture <prompt> --project-dir <dir>` | Launch a worker from a prompt to file and take its own fiber (`--host`, `--agent`, `--effort`, `--chrome`, `--ultracode`, `--json`) |
 | `shuttle dispatch <fiber>` | Request immediate dispatch (`--ad-hoc`, `--force`, `--carry`, `--message`, `--message-file`) |

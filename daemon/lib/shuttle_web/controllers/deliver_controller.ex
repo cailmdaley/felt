@@ -72,6 +72,7 @@ defmodule ShuttleWeb.DeliverController do
         Map.take(params, [
           "address",
           "attachments",
+          "clear_ask",
           "context_only",
           "message_id",
           "live_input",
@@ -197,7 +198,8 @@ defmodule ShuttleWeb.DeliverController do
         {:human,
          Delivery.human(fiber_id, text,
            message_id: context["message_id"],
-           resume_mode: resume_mode(context["resume_mode"])
+           resume_mode: resume_mode(context["resume_mode"]),
+           clear_ask: context["clear_ask"] != false
          )}
         |> reply(fiber_id)
       end

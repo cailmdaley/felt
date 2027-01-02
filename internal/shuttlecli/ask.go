@@ -11,7 +11,8 @@ import (
 
 func (a *app) askCmd() *cobra.Command {
 	var askClear, noBoard bool
-	var answeredBy, replyTo string
+	var answeredBy, replyTo, defaultOpt, mode string
+	var rawOptions []string
 	askCmd := &cobra.Command{
 		Use:   "ask <fiber> [question]",
 		Short: "Ask the human a question whose answer would unlock the work",
@@ -61,6 +62,13 @@ screen cold, takes the page to say.`,
 					return err
 				}
 			}
+			if askClear && (len(rawOptions) > 0 || defaultOpt != "" || mode != "") {
+				return fmt.Errorf("--option, --default and --mode cannot be used with --clear")
+			}
+			options, err := parseBoardOptions(rawOptions, defaultOpt, mode)
+			if err != nil {
+				return err
+			}
 			var value any
 			oldAsk := block.Ask
 			block.Ask = nil
@@ -85,7 +93,7 @@ screen cold, takes the page to say.`,
 			// Clearing a fiber with no question is a no-op on the board: the daemon
 			// clears after every delivered message and every forced start.
 			if !askClear {
-				a.recordBoard(boardRecord{Kind: "asked", Fiber: f.UID, By: a.boardWorkerParty(), To: a.upOrHuman(st, f), Text: args[1]})
+				a.recordBoard(boardRecord{Kind: "asked", Fiber: f.UID, By: a.boardWorkerParty(), To: a.upOrHuman(st, f), Text: args[1], Options: options})
 			} else if oldAsk != nil && !noBoard {
 				kind, by := "cleared", a.boardWorkerParty()
 				if answeredBy != "" {
@@ -108,6 +116,9 @@ screen cold, takes the page to say.`,
 	// A human line that answers the question has already written its row.
 	askCmd.Flags().BoolVar(&noBoard, "no-board", false, "Clear without a family-board row")
 	_ = askCmd.Flags().MarkHidden("no-board")
+	askCmd.Flags().StringArrayVar(&rawOptions, "option", nil, "Structured choice offered with the question (id:Label, repeatable)")
+	askCmd.Flags().StringVar(&defaultOpt, "default", "", "Option id already running as the default choice (needs --option)")
+	askCmd.Flags().StringVar(&mode, "mode", "", "Decision mode for options: default-go or hold (needs --option)")
 	return askCmd
 }
 

@@ -66,20 +66,24 @@ defmodule Shuttle.Poller.Launch do
         case dispatch_prepared(state, fiber_id, runtime_key, uid, opts) do
           {:pasted, result, state} ->
             state =
-              case Keyword.get(opts, :answered_by) do
-                nil ->
-                  state
+              if Keyword.get(opts, :clear_ask, true) == false do
+                state
+              else
+                case Keyword.get(opts, :answered_by) do
+                  nil ->
+                    state
 
-                from ->
-                  elem(
-                    Poller.write_lifecycle(
-                      state,
-                      :clear_ask,
-                      fiber_id,
-                      clear_ask_args(from, opts)
-                    ),
-                    1
-                  )
+                  from ->
+                    elem(
+                      Poller.write_lifecycle(
+                        state,
+                        :clear_ask,
+                        fiber_id,
+                        clear_ask_args(from, opts)
+                      ),
+                      1
+                    )
+                end
               end
 
             {:reply, result, state}
@@ -87,6 +91,9 @@ defmodule Shuttle.Poller.Launch do
           {:reply, {:ok, _} = result, state} ->
             {_, state} =
               cond do
+                Keyword.get(opts, :clear_ask, true) == false ->
+                  {:ok, state}
+
                 Keyword.get(opts, :inbox, false) ->
                   {:ok, state}
 

@@ -19,6 +19,7 @@ import { mediaTime } from '../sdk/civilDay.js'
 import { remotePage } from '../sdk/remotePage.js'
 import { thumbnailPreviews } from './workspace/thumbnailPreview.js'
 import { watchLiveFile, type LiveFileSubscription } from './LiveFileRefresh.js'
+import type { DecisionBridgeHost } from './decisions.js'
 import type { ReferenceTarget } from './workspace/ChannelReferences.js'
 import { fileKind } from './attachments.js'
 import { getDaemonJson, postDaemonJson } from './daemonApi.js'
@@ -94,6 +95,8 @@ export interface FileViewerOptions {
   decorateText?: (pane: HTMLElement) => void
   resolveReferences?: (candidates: string[]) => ReferenceTarget[]
   onReferenceIntent?: (type: 'select' | 'play' | 'pause', candidate: string) => void
+  /** Bidirectional decision bridge host for interactive HTML tapestries. */
+  decisions?: DecisionBridgeHost
 }
 
 /**

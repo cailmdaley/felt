@@ -2,6 +2,7 @@ import { announce } from '@ui-sdk/core'
 import '@ui-sdk/web/tooltip'
 import { retime } from '../elements/time.js'
 import { getDaemonJson, postDaemonJson } from '../daemonApi.js'
+import { postDecisions, requestSkeptic, type BoardOption } from '../decisions.js'
 import { writeVerdict } from '../lifecycleWrites.js'
 import type { KanbanCard } from '../KanbanTypes.js'
 import { boardCards, threadIndexFor } from '../threads.js'
@@ -300,6 +301,10 @@ export class ChannelsView implements BoardViewPlugin {
       onSeen: seen => this.seen(seen),
       onRedraw: () => this.draw(),
       onFoundSay: words => { if (this.foundSay && this.foundSay.textContent !== words) this.foundSay.textContent = words },
+      decisionFor: item => this.ctx?.workspace?.board.decisionsFor(fiberOf(item.card))[item.id],
+      onChoose: (item, option) => this.chooseInline(item, option),
+      skepticFor: card => this.ctx?.workspace?.board.skepticFor(fiberOf(card)),
+      onRunSkeptic: (card, force) => this.runSkeptic(card, force),
     })
     // What the human sends from here is answered at the stream's foot: a send returns the stream there, wherever it was being read.
     this.dock = this.ctx!.workspace!.console?.({ keepPlace: true, onSent: () => { if (this.streamView) { this.streamView.following = true; this.streamView.toFoot() } } }) ?? null
@@ -380,6 +385,7 @@ export class ChannelsView implements BoardViewPlugin {
     return {
       channel, records: workspace.board.records(channel.families), files: ctx.sends?.files ?? [], waits: workspace.board.waiting,
       read: { channel: this.readUpTo(channel.key), line: uid => workspace.board.readLine(uid) },
+      supersededBy: workspace.board.allSuperseded(),
       launches: card => workspace.feeds.marks(card)?.launches ?? [],
       now: Date.now(), reachMs: workspace.board.reachMs,
     }
@@ -648,6 +654,41 @@ export class ChannelsView implements BoardViewPlugin {
   /** A line, a station or a terminus opens its constitution's view, as an item does, and moves nothing else. */
   private openLine(card: KanbanCard, from: string | null = null): void {
     this.leaveFor(from, () => this.ctx?.workspace?.openFromDesk(card))
+  }
+  private async chooseInline(item: Item, option: BoardOption | 'challenge'): Promise<void> {
+    const ctx = this.ctx
+    if (!ctx) return
+    if (option === 'challenge') {
+      this.openLine(item.card, `item:${item.id}`)
+      return
+    }
+    const uid = fiberOf(item.card), now = Date.now()
+    try {
+      await postDecisions(ctx.shuttleBase, {
+        fiber_id: uid,
+        origin: item.card.originId,
+        decisions: [{ id: item.id, choice: option.id, label: option.label, kind: 'choice', ...(option.mode ? { mode: option.mode } : {}), ...(option.default ? { default: true } : {}) }],
+        deliver: true,
+        clear_ask: true,
+      })
+      ctx.workspace?.board.applyDecisions(uid, [{ id: item.id, choice: option.id, label: option.label, kind: 'choice', mode: option.mode, delivered: true, at: now }])
+      showToast(`Sent “${option.label}” to ${slug(item.card)}.`, 'success')
+      ctx.requestRefresh()
+    } catch (error) {
+      this.status(`Could not record choice on ${slug(item.card)}: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+  private async runSkeptic(card: KanbanCard, force = false): Promise<void> {
+    const ctx = this.ctx
+    if (!ctx) return
+    const uid = fiberOf(card)
+    try {
+      const verdict = await requestSkeptic(ctx.shuttleBase, { fiber_id: uid, origin: card.originId, ...(force ? { force: true } : {}) })
+      ctx.workspace?.board.applySkeptic(uid, verdict)
+      showToast(`Skeptic (${verdict.verdict}) recorded for ${slug(card)}.`, 'success')
+    } catch (error) {
+      this.status(`Skeptic failed on ${slug(card)}: ${error instanceof Error ? error.message : String(error)}`)
+    }
   }
   /** Puts one waiting line down ({@link markRead}). */
   private markLineRead(card: KanbanCard): void { this.markRead([], [card], `Marked ${slug(card)}'s line read.`) }

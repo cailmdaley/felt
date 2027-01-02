@@ -34,6 +34,7 @@
  * so the output directory is self-sufficient — nothing to copy in by hand.
  */
 import { addChannelsFixtures, addDeskFixtures } from './channels-fixtures.js'
+import { addDecisionsFixtures } from './decisions-fixtures.js'
 import { addChangeFixtures, bakeFixtureChange, listFixturePRs } from './change-fixtures.js'
 import { mapTerrainFixture } from './map-fixtures.js'
 import { loomFixture } from './map-fixture-gen.js'
@@ -111,7 +112,7 @@ function illuminateChannelNames(): void {
   }).observe(document.body, { childList: true, subtree: true })
 }
 const docsExample = example === 'workshop' ? workshopExample(now) : null
-const workspaceFixture = example === 'change' || example === 'workspace' || example === 'music' || example === 'nav-back' || example === 'threads' || example === 'frontier' || example === 'families' || example === 'thread-review' || example === 'channels' || example === 'desk' ? workspaceExample(now, { music: example === 'music', transcriptScenario }) : null
+const workspaceFixture = example === 'change' || example === 'workspace' || example === 'music' || example === 'nav-back' || example === 'threads' || example === 'frontier' || example === 'families' || example === 'thread-review' || example === 'channels' || example === 'desk' || example === 'decisions' ? workspaceExample(now, { music: example === 'music', transcriptScenario }) : null
 if (workspaceFixture && search.has('long-title')) {
   const fiber = workspaceFixture.feed.fibers.find(row => (row.fiber as Record<string, unknown>).id === WORKSPACE_ID)!.fiber as Record<string, unknown>
   fiber.name = LONG_WORKSPACE_NAME
@@ -159,8 +160,10 @@ if (workspaceFixture && search.has('failures')) {
     else fileFaults.set(fullPath, status)
   })
 }
-const channelsFixture = workspaceFixture && example === 'channels' ? addChannelsFixtures(workspaceFixture, now)
-  : workspaceFixture && example === 'desk' ? addDeskFixtures(workspaceFixture, now) : null
+const decisionsFixture = workspaceFixture && example === 'decisions' ? addDecisionsFixtures(workspaceFixture, now) : null
+const channelsFixture = decisionsFixture?.channels
+  ?? (workspaceFixture && example === 'channels' ? addChannelsFixtures(workspaceFixture, now)
+    : workspaceFixture && example === 'desk' ? addDeskFixtures(workspaceFixture, now) : null)
 const nativeWorkspaceFiles = workspaceFixture ? installWorkspaceNativeURLs(workspaceFixture) : null
 if (docsExample || workspaceFixture) document.querySelectorAll('.sim-corner').forEach(element => element.remove())
 const iso = (offsetMs: number) => new Date(now + offsetMs).toISOString()
@@ -1554,7 +1557,58 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   }
   if (url.includes('/api/v1/board/family')) {
     const params = new URL(url, 'http://harness').searchParams, since = Number(params.get('since_ms') ?? 0), all = params.get('all') === 'true'
-    return json({ family: all ? null : { uid: params.get('fiber') }, records: (channelsFixture?.board ?? []).filter(record => (all || record.root === params.get('fiber')) && record.timestamp >= since), reach_ms: 14 * 86_400_000, waiting: channelsFixture ? waitingOf(channelsFixture) : {}, read: readOf(channelsFixture?.dismissed ?? []) })
+    return json({
+      family: all ? null : { uid: params.get('fiber') },
+      records: (channelsFixture?.board ?? []).filter(record => (all || record.root === params.get('fiber')) && record.timestamp >= since),
+      reach_ms: 14 * 86_400_000,
+      waiting: channelsFixture ? waitingOf(channelsFixture) : {},
+      read: readOf(channelsFixture?.dismissed ?? []),
+      decisions: decisionsFixture?.decisions ?? {},
+      skeptic: decisionsFixture?.skeptic ?? {},
+      superseded_by: decisionsFixture?.supersededBy ?? {},
+    })
+  }
+  if (url.endsWith('/api/v1/decide') && method === 'POST') {
+    const req = body()
+    const uid = String(req.fiber_id ?? '')
+    const list = Array.isArray(req.decisions) ? req.decisions as Array<Record<string, unknown>> : []
+    const stored = list.map(item => ({
+      id: String(item.id ?? ''),
+      choice: String(item.choice ?? ''),
+      label: typeof item.label === 'string' ? item.label : undefined,
+      value: item.value as number | string | undefined,
+      note: typeof item.note === 'string' ? item.note : undefined,
+      kind: (typeof item.kind === 'string' ? item.kind : 'choice') as 'choice' | 'taste' | 'challenge' | 'hold',
+      mode: typeof item.mode === 'string' ? item.mode as 'default-go' | 'hold' : undefined,
+      delivered: req.deliver !== false,
+      at: Date.now(),
+    }))
+    if (decisionsFixture && uid) {
+      const bucket = decisionsFixture.decisions[uid] ?? (decisionsFixture.decisions[uid] = {})
+      for (const item of stored) {
+        if (!item.choice) delete bucket[item.id]
+        else bucket[item.id] = item
+      }
+    }
+    return json({ ok: true, decisions: stored, delivered: req.deliver !== false })
+  }
+  if (url.endsWith('/api/v1/skeptic') && method === 'POST') {
+    const req = body()
+    const uid = String(req.fiber_id ?? '')
+    const verdict = {
+      verdict: 'caveat' as const,
+      holes: ['Check whether the mock prior matches the blind data range.', 'Confirm that the secondary cross-correlation subset agrees.'],
+      alternative: 'Run a held-out jackknife split before locking the threshold.',
+      challenger: 'neon-flash',
+      content_hash: 'harness-skeptic',
+      at: Date.now(),
+    }
+    if (decisionsFixture && uid) decisionsFixture.skeptic[uid] = verdict
+    return json(verdict)
+  }
+  if (url.includes('/api/v1/pulse')) {
+    if (decisionsFixture) return json(decisionsFixture.pulse)
+    return json({ error: 'pulse unavailable in this fixture' }, 404)
   }
 
   if (url.includes('/api/v1/board/marks')) {

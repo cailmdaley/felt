@@ -227,6 +227,10 @@ defmodule ShuttleWeb.LifecycleController do
      |> add_string_flag("--post", params["post"])
      |> add_bool_flag("--wake", params["wake"])
      |> add_list_flag("--attached", params["files"])
+     |> add_list_flag("--option", params["options"])
+     |> add_string_flag("--default", params["default"])
+     |> add_string_flag("--mode", params["mode"])
+     |> add_string_flag("--corrects", params["corrects"])
      |> add_string_flag("--actor", params["actor"])}
   end
 

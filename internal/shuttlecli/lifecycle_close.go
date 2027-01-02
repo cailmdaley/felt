@@ -16,8 +16,8 @@ import (
 // ---- close -----------------------------------------------------------------
 
 func (a *app) closeCmd() *cobra.Command {
-	var closeTempered, closeActor, closeReview, closePost string
-	var closeFiles, closeAttached []string
+	var closeTempered, closeActor, closeReview, closePost, closeDefault, closeMode, closeCorrects string
+	var closeFiles, closeAttached, closeOptions []string
 	var closeQuiet, closeWake, closeTemper, closeDiscard bool
 	closeCmd := &cobra.Command{
 		Use:   "close [fiber]",
@@ -134,6 +134,17 @@ fiber leaves your session running.` + workerExitIdentityHelp,
 			if closeWake && !posting {
 				return fmt.Errorf("--wake asks for the closing post to reach the human now: give it with --post")
 			}
+			if (len(closeOptions) > 0 || closeDefault != "" || closeMode != "") && !posting {
+				return fmt.Errorf("--option, --default and --mode attach to the closing post: give them with --post")
+			}
+			if strings.TrimSpace(closeCorrects) != "" && !posting {
+				return fmt.Errorf("--corrects attaches to the closing post: give it with --post")
+			}
+			parsedCloseOptions, err := parseBoardOptions(closeOptions, closeDefault, closeMode)
+			if err != nil {
+				return err
+			}
+			trimmedCloseCorrects := strings.TrimSpace(closeCorrects)
 			var closeNotice string
 			if f, st, _, lookupErr := a.shuttleResolveFiberRef(args[0], true); lookupErr == nil {
 				// A fiber found only on its owner has no local storage; the
@@ -219,6 +230,18 @@ fiber leaves your session running.` + workerExitIdentityHelp,
 					if len(attached) > 0 {
 						fields["files"] = attached
 					}
+					if len(closeOptions) > 0 {
+						fields["options"] = closeOptions
+					}
+					if strings.TrimSpace(closeDefault) != "" {
+						fields["default"] = strings.TrimSpace(closeDefault)
+					}
+					if strings.TrimSpace(closeMode) != "" {
+						fields["mode"] = strings.TrimSpace(closeMode)
+					}
+					if trimmedCloseCorrects != "" {
+						fields["corrects"] = trimmedCloseCorrects
+					}
 					if actor := a.actorSession(closeActor); actor != "" {
 						fields["actor"] = actor
 					}
@@ -276,6 +299,18 @@ fiber leaves your session running.` + workerExitIdentityHelp,
 				}
 				if len(attached) > 0 {
 					fields["files"] = attached
+				}
+				if len(closeOptions) > 0 {
+					fields["options"] = closeOptions
+				}
+				if strings.TrimSpace(closeDefault) != "" {
+					fields["default"] = strings.TrimSpace(closeDefault)
+				}
+				if strings.TrimSpace(closeMode) != "" {
+					fields["mode"] = strings.TrimSpace(closeMode)
+				}
+				if trimmedCloseCorrects != "" {
+					fields["corrects"] = trimmedCloseCorrects
 				}
 				if actor := a.actorSession(closeActor); actor != "" {
 					fields["actor"] = actor
@@ -361,7 +396,15 @@ fiber leaves your session running.` + workerExitIdentityHelp,
 			}
 			by := a.boardLifecycleActorParty(closeActor)
 			// The close line carries the closing post, or a mark's note to the human.
-			record := boardRecord{Kind: "closed", Fiber: f.UID, By: by, Verdict: verdict, Files: attached}
+			record := boardRecord{
+				Kind:     "closed",
+				Fiber:    f.UID,
+				By:       by,
+				Verdict:  verdict,
+				Files:    attached,
+				Options:  parsedCloseOptions,
+				Corrects: trimmedCloseCorrects,
+			}
 			switch {
 			case marking:
 				record.To, record.Text = a.humanParty(), block.Review.Note
@@ -405,6 +448,10 @@ fiber leaves your session running.` + workerExitIdentityHelp,
 	closeCmd.Flags().StringVar(&closePost, "post", "", "The closing post: the conclusion, written as the fiber's outcome")
 	closeCmd.Flags().BoolVar(&closeWake, "wake", false, "Ask for the closing post to reach the human now rather than in their digest (top-level close for review)")
 	closeCmd.Flags().StringArrayVar(&closeFiles, "file", nil, "Attach a file to the closing post (repeatable); it is also recorded as a sent file")
+	closeCmd.Flags().StringArrayVar(&closeOptions, "option", nil, "Structured choice offered with the closing post (id:Label, repeatable; needs --post)")
+	closeCmd.Flags().StringVar(&closeDefault, "default", "", "Option id already running as the default choice (needs --option)")
+	closeCmd.Flags().StringVar(&closeMode, "mode", "", "Decision mode for options: default-go or hold (needs --option)")
+	closeCmd.Flags().StringVar(&closeCorrects, "corrects", "", "Prior board record id that this closing post corrects or supersedes (needs --post)")
 	// The daemon passes the files its caller already sent.
 	closeCmd.Flags().StringArrayVar(&closeAttached, "attached", nil, "Files the closing post attaches, already sent")
 	_ = closeCmd.Flags().MarkHidden("attached")
