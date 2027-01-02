@@ -1,3 +1,4 @@
+import type { SwarmSummary } from './swarmTypes.js'
 import type { Turn } from './turn.js'
 
 /** Column identifier within the Now surface — also doubles as the API target. */
@@ -193,6 +194,10 @@ export interface KanbanCard {
   shuttleChrome?: boolean
   /** `shuttle.ultracode` — Claude Code's ultracode, beside any effort (claude harness only). */
   shuttleUltracode?: boolean
+  /** `shuttle.swarm` — true when this fiber is configured for Antigravity `/swarm`. */
+  shuttleSwarm?: boolean
+  /** Live Antigravity swarm summary stamped onto the coordinator's runtime entry. */
+  swarm?: SwarmSummary
 
   workerAgent?: string
   /**

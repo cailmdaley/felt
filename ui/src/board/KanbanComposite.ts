@@ -42,6 +42,7 @@
 
 import { mapFeltJsonToFiber, type Fiber } from './KanbanFiber.js';
 import type { DeskColumn, ScheduledMessage, UnreadableFiber } from './KanbanTypes.js';
+import { parseSwarmSummary, type SwarmSummary } from './swarmTypes.js';
 import { TURN_WORD, type Turn } from './turn.js';
 
 /** The owner's `column`, in the board's names. */
@@ -91,6 +92,8 @@ interface CompositeRuntime {
    * the session wrote into its own transcript. Absent when never bridged. */
   sessionLink?: string;
   launchError?: string;
+  /** Owner-served Antigravity `/swarm` summary for a running coordinator. */
+  swarm?: SwarmSummary;
 }
 
 /** Owner-served operational pulse clock, separate from worker liveness. */
@@ -278,7 +281,8 @@ function parseRuntime(value: unknown): CompositeRuntime | undefined {
   const startedAt = typeof value.started_at === 'number' && Number.isFinite(value.started_at) ? value.started_at : undefined;
   const terminalBackend = value.terminal === 'rex' || value.terminal === 'tmux' ? value.terminal : undefined;
   const rexSession = typeof value.rex_session === 'string' && value.rex_session ? value.rex_session : undefined;
-  return { state: launchError ? 'blocked' : state, tmuxSession, terminalBackend, rexSession, agent, sessionUuid, phase, phaseSince, quietSince, unansweredSince, startedAt, sessionLink, launchError };
+  const swarm = parseSwarmSummary(value.swarm);
+  return { state: launchError ? 'blocked' : state, tmuxSession, terminalBackend, rexSession, agent, sessionUuid, phase, phaseSince, quietSince, unansweredSince, startedAt, sessionLink, launchError, ...(swarm ? { swarm } : {}) };
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {

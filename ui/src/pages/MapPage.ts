@@ -10,6 +10,7 @@ import {
 import { KeymapHelp } from '../board/KeymapHelp.js'
 import { MAP_FINGERS, MAP_MOUSE } from '../board/keymap.js'
 import { ARCHIVE_FEED, LIVE_FEED } from '../board/archive.js'
+import { isCoordinatorWorker } from '../board/swarmTypes.js'
 import { RADIUS, key, unworld } from '../map/layout.js'
 import '../map/map.css'
 import {
@@ -61,6 +62,8 @@ import { Compass } from '../map/Compass.js'
 import { PhoneDock, type WalkState } from '../map/phone/PhoneDock.js'
 import { Walk, type Stop } from '../map/phone/walk.js'
 import { asRead, carryStates, collectHosts, hostColor, mergeCompositeSnapshot } from '../map/states.js'
+import { SwarmOverlay, type SwarmClusterInput } from '../map/swarmOverlay.js'
+import { SwarmPanel } from './SwarmPanel.js'
 import type {
   AtlasLayout,
   CityInput,
@@ -235,6 +238,9 @@ export class MapPage {
   private readonly opts: MapPageOptions
   private readonly canvasHost = document.createElement('main')
   private readonly labelsEl = document.createElement('div')
+  private readonly swarmOverlay: SwarmOverlay
+  private swarmPanel: SwarmPanel | null = null
+  private swarmPanelKey: string | null = null
   private readonly hud: MapHud
   private readonly keymapHelp: KeymapHelp
   private readonly surface: SelectionSurface
@@ -265,8 +271,8 @@ export class MapPage {
   private locked: LensState | null = null
   private pinned: PinSelectionItem | null = null
   private pinnedPos: { x: number; y: number; z: number } | null = null
-  /** The desktop panel's view of a thread: its page, or the threads around it. */
-  private drawerTab: 'thread' | 'nearby' = 'thread'
+  /** The desktop panel's view of a thread: its page, its active swarm, or the threads around it. */
+  private drawerTab: 'thread' | 'nearby' | 'swarm' = 'thread'
   /** A plain fiber read in the surface, over the district it was opened from. */
   private note: Extract<Target, { kind: 'fiber' }> | null = null
   /** The note's rendered body, kept while the same fiber shows. */
@@ -410,6 +416,7 @@ export class MapPage {
 
   constructor(opts: MapPageOptions) {
     this.opts = opts
+    this.swarmOverlay = new SwarmOverlay(city => this.selectSwarm(city))
     this.keymapHelp = new KeymapHelp(
       () => 'view',
       () => !this.disposed && !this.searchOpen,
@@ -506,6 +513,8 @@ export class MapPage {
 
     this.landscape?.dispose()
     this.landscape = null
+    this.swarmOverlay.dispose()
+    this.disposeSwarmPanel()
   }
 
   private viewportSize(): { width: number; height: number } {
@@ -584,6 +593,7 @@ export class MapPage {
       this.compass.el,
       this.wayMarks.el,
       this.labelsEl,
+      this.swarmOverlay.el,
       this.hud.chips,
       this.dock.edge,
       ...(this.coarse ? [this.dock.bar] : []),
@@ -1084,6 +1094,7 @@ export class MapPage {
   /** Carries the bundle's thread states onto the standing atlas. */
   private restate(): void {
     carryStates(this.atlas!, this.bundle!)
+    this.labelsGen++
   }
 
   /** Takes a world: its land, its towns when they have come, and the ways to look things up in it. */
@@ -1814,8 +1825,13 @@ export class MapPage {
    * frames a place, `ensure` brings the selection into the visible map without
    * zooming, `search` flies to it, `restore` leaves the camera where it is.
    */
-  select(item: PinSelectionItem, how: 'fit' | 'ensure' | 'search' | 'restore', at?: { x: number; y: number; z: number }): void {
-    this.pinSelection(item, at ?? null)
+  select(
+    item: PinSelectionItem,
+    how: 'fit' | 'ensure' | 'search' | 'restore',
+    at?: { x: number; y: number; z: number },
+    tab: 'thread' | 'nearby' | 'swarm' = 'thread',
+  ): void {
+    this.pinSelection(item, at ?? null, tab)
     if (how === 'restore') return
     const g = this.pinPlace()
     const { scene } = this.framing()
@@ -2365,6 +2381,7 @@ export class MapPage {
     this.placedLabels = []
     if (!this.visibleRect()) {
       for (const { l } of order) l.el.style.display = 'none'
+      this.swarmOverlay.clear()
       return
     }
     const narrow = width < 900
@@ -2735,6 +2752,38 @@ export class MapPage {
     }
     occupied.push(...this.beacons().map(({ p: { x, y } }) => ({ x0: x - BEACON_INSET, x1: x + BEACON_INSET, y0: y - BEACON_INSET, y1: y + BEACON_INSET })))
     this.wayMarks.place(this.view, vp, bounds, occupied, at => this.landscape?.hidden(at) ?? false)
+    this.positionSwarms(vp, bounds)
+  }
+
+  /** Projects active swarm coordinators and positions their orbiting satellite orbs and clickable count pills. */
+  private positionSwarms(vp: Viewport, bounds: Rect): void {
+    if (!this.atlas) {
+      this.swarmOverlay.clear()
+      return
+    }
+    const pinnedKey = this.pinned ? this.selectionKey(this.pinned) : ''
+    const clusters: SwarmClusterInput[] = []
+    for (const city of this.atlas.fibers) {
+      const summary = city.swarm
+      if (!summary) continue
+      const hasSubWorkers = summary.workers.some(w => !isCoordinatorWorker(w))
+      const isActive = hasSubWorkers || summary.worker_count > 0 || summary.working_count > 0 || summary.waiting_count > 0
+      if (!isActive) continue
+      const selected = pinnedKey === this.selectionKey(city)
+      const at = this.standing(city)
+      const screen = tableToScreen(this.view, vp, at, at.y)
+      if (!screen || (!selected && this.landscape?.hidden(at))) continue
+      const upp = (this.upp() * screen.depth) / this.view.dist
+      const dimmed = Boolean(this.lens && this.lens.type !== 'tend' && !this.matches(city))
+      clusters.push({ city, summary, at, screen, upp, selected, dimmed })
+    }
+    this.swarmOverlay.update(clusters, vp, bounds)
+  }
+
+  /** Selects a swarm coordinator on the map and opens the drawer directly on its Swarm tab. */
+  private selectSwarm(city: PlacedCity): void {
+    this.select(city, 'ensure', undefined, 'swarm')
+    if (this.surface.narrow) this.surface.setDetent('full')
   }
 
   /** The plain notes on screen whose homes are seen no smaller than at `most` world units per px. */
@@ -2924,6 +2973,7 @@ export class MapPage {
     this.citersState = null
     this.citersReqSeq++
     this.drawerTab = 'thread'
+    this.disposeSwarmPanel()
     this.landscape?.setLights(this.lights())
     this.updateLineageHighlight()
     this.updateCitersArcs()
@@ -3606,11 +3656,13 @@ export class MapPage {
       if (this.renderedKey !== key) this.surface.body.scrollTop = 0
       this.renderedKey = key
       this.renderDock()
+      this.swarmPanel?.suspend()
       show(this.rdBody, renderSections(view, this.selectionHandlers, false))
       return
     }
     if (this.citersState) {
       this.workDock.clear()
+      this.swarmPanel?.suspend()
       const view = citersView(this.citersState.req, this.citersState.data, this.citersState.error, this.atlas, selCtx)
       renderHeader(this.surface.header, view, this.selectionHandlers)
       this.surface.el.dataset.kind = 'citers'
@@ -3634,15 +3686,51 @@ export class MapPage {
     this.renderDock(view.talk)
 
     if (this.note) {
+      this.swarmPanel?.suspend()
       this.rdBody.replaceChildren(this.noteEl(this.note))
       return
     }
     if (this.pinned.isPlainFiber) {
+      this.swarmPanel?.suspend()
       this.rdBody.replaceChildren(this.noteEl({ id: this.pinned.id }))
       return
     }
+    const pinnedCity = !this.pinned.isContinent && !this.pinned.isTile ? this.pinned : null
+    const hasSwarm = Boolean(pinnedCity && (pinnedCity.swarm || pinnedCity.shuttleSwarm))
+    if (!hasSwarm && this.drawerTab === 'swarm') this.drawerTab = 'thread'
+    const swarmTabLabel = pinnedCity?.swarm?.worker_count
+      ? `Swarm · ${pinnedCity.swarm.worker_count}`
+      : 'Swarm'
+
     const narrow = this.surface.narrow
     if (!view.thread || narrow) {
+      if (narrow && hasSwarm && pinnedCity) {
+        const tabs = document.createElement('div')
+        tabs.className = 'rd-tabs'
+        tabs.setAttribute('role', 'tablist')
+        for (const [id, label] of [
+          ['thread', 'Overview'],
+          ['swarm', swarmTabLabel],
+        ] as const) {
+          const b = document.createElement('button')
+          b.type = 'button'
+          b.className = 'rd-tab' + (this.drawerTab === id ? ' active' : '')
+          b.setAttribute('role', 'tab')
+          b.setAttribute('aria-selected', String(this.drawerTab === id))
+          b.textContent = label
+          b.onclick = () => {
+            this.drawerTab = id
+            this.renderSelection()
+          }
+          tabs.append(b)
+        }
+        this.surface.header.firstElementChild?.append(tabs)
+        if (this.drawerTab === 'swarm') {
+          this.mountSwarmInDrawer(pinnedCity)
+          return
+        }
+      }
+      this.swarmPanel?.suspend()
       if (!this.pinned.isContinent && !this.pinned.isTile && !view.thread) {
         const hostless = this.noteEl({ id: this.pinned.id })
         const sections = renderSections(view, this.selectionHandlers, narrow)
@@ -3653,15 +3741,17 @@ export class MapPage {
       }
       return
     }
-    // The desktop panel reads a thread in its own page, with the threads around it a tab away.
+    // The desktop panel reads a thread in its own page, with its active swarm and surrounding threads a tab away.
     const thread = view.thread
     const tabs = document.createElement('div')
     tabs.className = 'rd-tabs'
     tabs.setAttribute('role', 'tablist')
-    for (const [id, label] of [
+    const tabEntries: Array<readonly ['thread' | 'swarm' | 'nearby', string]> = [
       ['thread', 'Thread'],
+      ...(hasSwarm ? [['swarm', swarmTabLabel] as const] : []),
       ['nearby', 'Nearby'],
-    ] as const) {
+    ]
+    for (const [id, label] of tabEntries) {
       const b = document.createElement('button')
       b.type = 'button'
       b.className = 'rd-tab' + (this.drawerTab === id ? ' active' : '')
@@ -3675,6 +3765,11 @@ export class MapPage {
       tabs.append(b)
     }
     this.surface.header.firstElementChild?.append(tabs)
+    if (this.drawerTab === 'swarm' && pinnedCity) {
+      this.mountSwarmInDrawer(pinnedCity)
+      return
+    }
+    this.swarmPanel?.suspend()
     if (this.drawerTab === 'nearby') {
       show(this.rdBody, renderSections(view, this.selectionHandlers, false))
       return
@@ -3688,6 +3783,37 @@ export class MapPage {
     iframe.dataset.threadSrc = src
     iframe.src = src
     this.rdBody.replaceChildren(iframe)
+  }
+
+  private mountSwarmInDrawer(city: PlacedCity): void {
+    const fiber = city.uid || city.id
+    const origin = city.origin || city.host || undefined
+    const key = `${origin ?? ''}:${fiber}`
+    if (this.swarmPanel && this.swarmPanelKey === key) {
+      if (this.swarmPanel.el.parentElement !== this.rdBody) {
+        this.rdBody.replaceChildren(this.swarmPanel.el)
+      }
+      this.swarmPanel.update({ initialSummary: city.swarm })
+      this.swarmPanel.resume()
+      return
+    }
+    this.disposeSwarmPanel()
+    this.swarmPanelKey = key
+    this.swarmPanel = new SwarmPanel({
+      base: this.opts.base,
+      fiber,
+      origin,
+      initialSummary: city.swarm,
+      surface: 'map',
+    })
+    this.rdBody.replaceChildren()
+    this.swarmPanel.mount(this.rdBody)
+  }
+
+  private disposeSwarmPanel(): void {
+    this.swarmPanel?.dispose()
+    this.swarmPanel = null
+    this.swarmPanelKey = null
   }
 
   /** A fiber's note (outcome + body), read from the daemon serving the map. */
@@ -3788,7 +3914,11 @@ export class MapPage {
     void this.layWays()
   }
 
-  private pinSelection(item: PinSelectionItem | null, worldPos: { x?: number; y?: number; z?: number } | null = null): void {
+  private pinSelection(
+    item: PinSelectionItem | null,
+    worldPos: { x?: number; y?: number; z?: number } | null = null,
+    tab: 'thread' | 'nearby' | 'swarm' = 'thread',
+  ): void {
     if (!item) {
       this.clearPin()
       return
@@ -3798,7 +3928,7 @@ export class MapPage {
     this.note = null
     this.citersState = null
     this.citersReqSeq++
-    this.drawerTab = 'thread'
+    this.drawerTab = tab
     const home = item.isContinent || item.isTile ? null : this.standing(item)
     const px = worldPos?.x ?? home?.x ?? item.x ?? 0
     const pz = worldPos?.z ?? home?.z ?? item.z ?? 0
@@ -4275,6 +4405,7 @@ export class MapPage {
       if (this.hiddenAt && Date.now() - this.hiddenAt > VISIT_GAP_MS) this.visit = this.readVisit()
       this.invalidate()
       this.scheduleCompositePoll(true)
+      if (this.drawerTab === 'swarm' && this.surface.isOpen) this.swarmPanel?.resume()
     } else {
       this.hiddenAt = Date.now()
       this.keepVisit()
@@ -4283,6 +4414,7 @@ export class MapPage {
       this.flight = null
       this.stopLoop()
       clearTimeout(this.pollTimer)
+      this.swarmPanel?.suspend()
     }
   }
 

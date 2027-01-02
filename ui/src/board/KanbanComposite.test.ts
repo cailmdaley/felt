@@ -115,4 +115,30 @@ describe('the owner serves where a constitution stands', () => {
     expect(standing('active')).toMatchObject({ nextLaunchAt: '2026-10-05T09:00:00Z', scheduleText: 'weekdays 9:00' })
     expect(standing('open')).toMatchObject({ nextLaunchAt: undefined, scheduleText: 'weekdays 9:00' })
   })
+  it('propagates runtime.swarm and fiber.shuttle.swarm onto cards', () => {
+    const row = entry({
+      column: 'in_flight',
+      fiber: { id: 'sweep', name: 'Sweep', status: 'active', shuttle: { kind: 'oneshot', swarm: true } },
+      runtime: {
+        state: 'running',
+        phase: 'working',
+        swarm: {
+          swarm_id: 'sw-42',
+          title: 'Systematics Sweep',
+          worker_count: 3,
+          working_count: 2,
+          waiting_count: 1,
+          done_count: 0,
+          last_seq: 5,
+          workers: [
+            { name: 'coordinator', role: 'coordinator', status: 'working' },
+            { name: 'psf', role: 'worker', status: 'working' },
+          ],
+        },
+      },
+    })
+    const card = cardFromCompositeEntry(row)
+    expect(card.shuttleSwarm).toBe(true)
+    expect(card.swarm).toMatchObject({ swarm_id: 'sw-42', title: 'Systematics Sweep', worker_count: 3, working_count: 2, last_seq: 5 })
+  })
 })

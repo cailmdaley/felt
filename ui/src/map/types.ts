@@ -1,3 +1,5 @@
+import type { SwarmSummary } from '../board/swarmTypes.js'
+
 /** A worker's own words on its light: what it is trying to figure out, the choice it is least sure of, and when it said so (ms). */
 export interface Thinking {
   text: string
@@ -115,6 +117,10 @@ export interface CityInput {
   phaseSince?: number
   /** Where the constitution's worker runs, on its host. */
   projectDir?: string
+  /** Live Antigravity `/swarm` summary stamped onto a running coordinator. */
+  swarm?: SwarmSummary
+  /** True when the fiber's `shuttle:` block configures `/swarm`. */
+  shuttleSwarm?: boolean
 }
 
 export interface GraphLink {

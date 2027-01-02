@@ -45,6 +45,7 @@ import { openFiber, openedFrom } from './openFiber.js'
 import { PageActions, pageActsFor, pageActSpec } from './pageActions.js'
 import { openFloating } from './floating.js'
 import { pageHref, parsePageRoute, threadHref, type PageRoute } from './route.js'
+import { SwarmPanel } from './SwarmPanel.js'
 import { TabStrip } from './TabStrip.js'
 import { ThreadSettings } from './ThreadSettings.js'
 
@@ -58,7 +59,7 @@ export interface ThreadPageOptions {
   voice: PageVoice
 }
 
-export type ThreadMode = 'posts' | 'files' | 'changes'
+export type ThreadMode = 'posts' | 'files' | 'changes' | 'swarm'
 
 /** How long the page must be untouched before a new `show` file auto-advances. */
 export const AUTO_ADVANCE_IDLE_MS = 60_000
@@ -132,6 +133,7 @@ export class ThreadPage {
   private readonly changesBack = document.createElement('button')
   private readonly changesName = document.createElement('span')
   private readonly changesSlot = document.createElement('div')
+  private readonly swarmPane = document.createElement('section')
   private readonly localPane = document.createElement('section')
   private readonly localTabs = document.createElement('div')
   private readonly localTabList: TabStrip<'note' | 'tapestry'>
@@ -179,6 +181,8 @@ export class ThreadPage {
   private full: { layer: HTMLElement; viewer: HTMLElement; steps?: number; landing?: number } | null = null
   private changesViewer: HTMLElement | null = null
   private changesKey: string | null = null
+  private swarmPanel: SwarmPanel | null = null
+  private swarmKey: string | null = null
   /**
    * Local-store fallback when the board holds no row for this thread (e.g. a collaborator's host).
    * Only the store's own word that it has no such fiber is final; a read that
@@ -248,7 +252,7 @@ export class ThreadPage {
 
     this.modes.className = 'pg-modes'
     this.modes.hidden = true
-    this.modeTabs = new TabStrip('Thread view', { posts: 'Posts', files: 'Tapestry', changes: 'Changes' }, mode => (mode === 'changes' ? this.openChangesTab() : this.setMode(mode)))
+    this.modeTabs = new TabStrip('Thread view', { posts: 'Posts', files: 'Tapestry', changes: 'Changes', swarm: 'Swarm' }, mode => (mode === 'changes' ? this.openChangesTab() : this.setMode(mode)))
     this.modes.append(this.modeTabs.el)
     if (framed) {
       this.modes.append(this.verbs.el, this.consoleAct.el)
@@ -272,6 +276,8 @@ export class ThreadPage {
     this.changesBar.append(this.changesBack, this.changesName)
     this.changesSlot.className = 'pg-changes-slot'
     this.changesPane.append(this.changesBar, this.changesSlot)
+    this.swarmPane.className = 'pg-swarm'
+    this.swarmPane.hidden = true
     this.localPane.className = 'pg-local'
     this.localPane.hidden = true
     this.localTabs.className = 'pg-modes pg-local-tabs'
@@ -362,7 +368,7 @@ export class ThreadPage {
     this.family.pulls = false
     this.family.unfoldLead = true
     this.family.pinLead = true
-    this.el.append(this.nav, this.status, this.modes, this.skepticSlot, this.postsPane, this.family.el, this.changesPane, this.localPane, this.hostMismatch, this.dockBand, this.said)
+    this.el.append(this.nav, this.status, this.modes, this.skepticSlot, this.postsPane, this.family.el, this.changesPane, this.swarmPane, this.localPane, this.hostMismatch, this.dockBand, this.said)
     for (const event of INTERACTION_EVENTS) document.addEventListener(event, this.onInteract, { capture: true, passive: true })
     window.addEventListener(CONVERSATION_OPENING_CHANGED, this.onOpeningChanged)
     this.unsubscribe = feed.subscribe(() => this.render())
@@ -398,29 +404,34 @@ export class ThreadPage {
         this.modeCardUid = uid
         this.selectedChangeFile = null
         this.disposeChanges()
+        this.disposeSwarm()
         this.mode = isRoot && hasPostsMode && !this.opts.route.tapestry ? 'posts' : 'files'
         this.stream.reset()
       }
       const hasChangeFile = this.feed.sends.sends(card).some(send => isChangeFile(send.fullPath))
       const hasChangesMode = canBakeChanges(card) || hasChangeFile || this.selectedChangeFile !== null
+      const hasSwarmMode = Boolean(card.swarm || card.shuttleSwarm)
       if (this.mode === 'posts' && !hasPostsMode) this.mode = 'files'
       if (this.mode === 'changes' && !hasChangesMode) this.mode = hasPostsMode ? 'posts' : 'files'
+      if (this.mode === 'swarm' && !hasSwarmMode) this.mode = hasPostsMode ? 'posts' : 'files'
 
       this.navTitle.textContent = slug(card)
       this.navTitle.title = card.name
       this.consoleAct.paint()
       this.verbs.paint()
       const hasActs = !this.consoleAct.el.hidden || !this.verbs.el.hidden
-      const hasTabs = hasPostsMode || hasChangesMode
+      const hasTabs = hasPostsMode || hasChangesMode || hasSwarmMode
 
       this.modeTabs.el.hidden = !hasTabs
       this.modes.hidden = this.opts.route.inRex || this.opts.route.inMap ? (!hasTabs && !hasActs) : !hasTabs
-      this.modeTabs.paint(this.mode, { posts: hasPostsMode, files: hasTabs, changes: hasChangesMode })
+      this.modeTabs.paint(this.mode, { posts: hasPostsMode, files: hasTabs, changes: hasChangesMode, swarm: hasSwarmMode })
 
       const showPosts = hasPostsMode && this.mode === 'posts'
       const showChanges = hasChangesMode && this.mode === 'changes'
+      const showSwarm = hasSwarmMode && this.mode === 'swarm'
       this.reveal(this.postsPane, showPosts, this.stream)
-      this.reveal(this.family.el, !showPosts && !showChanges, this.familyViewer)
+      this.reveal(this.family.el, !showPosts && !showChanges && !showSwarm, this.familyViewer)
+      this.reveal(this.swarmPane, showSwarm, this.swarmViewer)
       this.paintSkeptic(card)
       this.family.update(card, this.feed.index)
       document.title = card.name
@@ -434,6 +445,9 @@ export class ThreadPage {
         this.renderChanges(card)
       } else {
         suspendFileViewer(this.changesViewer)
+      }
+      if (showSwarm) {
+        this.renderSwarm(card)
       }
 
       const paneHost = this.opts.route.fiber?.host
@@ -462,8 +476,10 @@ export class ThreadPage {
       this.skepticSlot.hidden = true
       this.reveal(this.postsPane, false, this.stream)
       this.reveal(this.family.el, false, this.familyViewer)
+      this.reveal(this.swarmPane, false, this.swarmViewer)
       this.changesPane.hidden = true
       this.disposeChanges()
+      this.disposeSwarm()
       this.hostMismatch.hidden = true
       this.dockBand.hidden = true
       this.el.removeAttribute('data-dock')
@@ -547,6 +563,7 @@ export class ThreadPage {
     this.usageTracker.stopWarmTimer()
     if (!this.postsPane.hidden) this.stream.suspend()
     if (!this.family.el.hidden) this.familyViewer.suspend()
+    if (!this.swarmPane.hidden) this.swarmViewer.suspend()
     suspendFileViewer(this.changesViewer)
     suspendFileViewer(this.localTapestryViewer)
   }
@@ -556,6 +573,7 @@ export class ThreadPage {
     this.el.hidden = false
     if (!this.postsPane.hidden) this.stream.resume()
     if (!this.family.el.hidden) this.familyViewer.resume()
+    if (!this.swarmPane.hidden) this.swarmViewer.resume()
     if (!this.localPane.hidden && !this.localTapestry.hidden) resumeFileViewer(this.localTapestryViewer)
     this.render()
   }
@@ -572,6 +590,7 @@ export class ThreadPage {
     this.verbs.dispose()
     this.acts.dispose()
     this.disposeChanges()
+    this.disposeSwarm()
     this.disposeLocalTapestry()
     this.stream.dispose()
     this.listen?.dispose()
@@ -584,6 +603,8 @@ export class ThreadPage {
 
   /** The constitution's view as a viewer: hidden, it draws nothing, a page it shows is paused, and a declared public page leaves. */
   private readonly familyViewer = { suspend: () => suspendFileViewer(this.family.el), resume: () => resumeFileViewer(this.family.el) }
+
+  private readonly swarmViewer = { suspend: () => this.swarmPanel?.suspend(), resume: () => this.swarmPanel?.resume() }
 
   /** Shows or hides a pane; hidden, what runs in it is suspended until it shows again. */
   private reveal(pane: HTMLElement, shown: boolean, runs: { suspend(): void; resume(): void }): void {
@@ -698,6 +719,33 @@ export class ThreadPage {
     this.changesViewer = null
     this.changesKey = null
     this.changesSlot.replaceChildren()
+  }
+
+  private renderSwarm(card: KanbanCard): void {
+    const uid = card.uid ?? card.id
+    const origin = card.originId || undefined
+    const key = `${origin ?? ''}:${uid}`
+    if (this.swarmPanel && this.swarmKey === key) {
+      this.swarmPanel.update({ initialSummary: card.swarm })
+      return
+    }
+    this.disposeSwarm()
+    this.swarmKey = key
+    this.swarmPanel = new SwarmPanel({
+      base: this.opts.base,
+      fiber: uid,
+      origin,
+      initialSummary: card.swarm,
+      surface: 'page',
+    })
+    this.swarmPanel.mount(this.swarmPane)
+  }
+
+  private disposeSwarm(): void {
+    this.swarmPanel?.dispose()
+    this.swarmPanel = null
+    this.swarmKey = null
+    this.swarmPane.replaceChildren()
   }
 
   /** Read and render the local store's copy of a fiber absent from this fleet's board. */

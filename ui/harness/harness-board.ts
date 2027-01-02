@@ -36,12 +36,12 @@
 import { addChannelsFixtures, addDeskFixtures } from './channels-fixtures.js'
 import { addDecisionsFixtures } from './decisions-fixtures.js'
 import { addChangeFixtures, bakeFixtureChange, listFixturePRs } from './change-fixtures.js'
-import { mapTerrainFixture } from './map-fixtures.js'
+import { MAP_SWARM_UID, mapSwarmFixture, mapTerrainFixture } from './map-fixtures.js'
 import { loomFixture } from './map-fixture-gen.js'
 import { namesUnder, wireTerrain } from './map-wire.js'
 import { stampLifecycle } from './ownerLifecycle.js'
 import { addNavigationFixtures } from './nav-back-fixtures.js'
-import { addFamilyFixtures, addFrontierFixtures, addRemotePageFixture, addThreadFixtures, addThreadReviewFixtures } from './thread-fixtures.js'
+import { THREAD_SWARM_ID, THREAD_SWARM_UID, addFamilyFixtures, addFrontierFixtures, addRemotePageFixture, addSwarmThreadFixture, addThreadFixtures, addThreadReviewFixtures } from './thread-fixtures.js'
 import { KanbanModal } from '../src/board/KanbanModal.js'
 import { mountPage } from '../src/pages/mount.js'
 import { parsePageRoute } from '../src/pages/route.js'
@@ -129,7 +129,7 @@ if (workspaceFixture && transcriptScenario === 'live') {
 }
 if (workspaceFixture && example === 'change') addChangeFixtures(workspaceFixture, now)
 if (workspaceFixture && example === 'nav-back') addNavigationFixtures(workspaceFixture, now)
-if (workspaceFixture && example === 'threads') { addThreadFixtures(workspaceFixture, now, search.has('manyThreads')); addRemotePageFixture(workspaceFixture, now) }
+if (workspaceFixture && example === 'threads') { addThreadFixtures(workspaceFixture, now, search.has('manyThreads')); addRemotePageFixture(workspaceFixture, now); addSwarmThreadFixture(workspaceFixture, now) }
 if (workspaceFixture && example === 'frontier') addFrontierFixtures(workspaceFixture, now)
 if (workspaceFixture && example === 'families') addFamilyFixtures(workspaceFixture, now)
 if (workspaceFixture && example === 'thread-review') addThreadReviewFixtures(workspaceFixture, now)
@@ -712,12 +712,27 @@ const MOCK_FEED = {
       ...fiber({
         id: c.id, uid: c.uid!, name: c.name, status: c.state === 'working' || c.state === 'ask' ? 'active' : c.state === 'resting' ? 'open' : 'closed',
         outcome: c.outcome,
-        shuttle: { ...shuttleBlock(), host: c.origin ?? c.host ?? LOCAL_HOST, project_dir: `/work/${c.continent}`, ...(c.askText ? { ask: { text: c.askText, at: iso(-47 * 60_000) } } : {}) },
+        shuttle: {
+          ...shuttleBlock(),
+          host: c.origin ?? c.host ?? LOCAL_HOST,
+          project_dir: `/work/${c.continent}`,
+          ...(c.shuttleSwarm ? { swarm: true } : {}),
+          ...(c.askText ? { ask: { text: c.askText, at: iso(-47 * 60_000) } } : {}),
+        },
       }),
       origin: c.origin ?? c.host ?? LOCAL_HOST,
       column: c.column,
       turn: c.turn,
-      ...(c.state === 'working' || c.state === 'ask' ? { runtime: { state: 'running', phase: c.turn === 'working' ? 'working' : 'waiting', phase_since: now - (3 + c.name.length) * 60_000 } } : {}),
+      ...(c.state === 'working' || c.state === 'ask'
+        ? {
+            runtime: {
+              state: 'running',
+              phase: c.turn === 'working' ? 'working' : 'waiting',
+              phase_since: now - (3 + c.name.length) * 60_000,
+              ...(c.swarm ? { swarm: c.swarm } : {}),
+            },
+          }
+        : {}),
     })) : []),
     ...((search.get('f')?.startsWith('01KVMP') || (search.get('page') === 'thread' && search.get('map') === 'loom')) ? (() => {
       const bundle = mapFixture()
@@ -731,9 +746,11 @@ const MOCK_FEED = {
         .map(c => ({
           ...fiber({
             id: c.id, uid: c.uid!, name: c.name, status: c.state === 'working' || c.state === 'ask' ? 'active' : c.state === 'resting' ? 'open' : 'closed',
-            outcome: c.outcome ?? 'Synthetic map thread; no operator content.', shuttle: { ...shuttleBlock(), host: c.origin ?? c.host ?? LOCAL_HOST },
+            outcome: c.outcome ?? 'Synthetic map thread; no operator content.',
+            shuttle: { ...shuttleBlock(), host: c.origin ?? c.host ?? LOCAL_HOST, ...(c.shuttleSwarm ? { swarm: true } : {}) },
           }),
           origin: c.origin ?? c.host ?? LOCAL_HOST,
+          ...(c.swarm ? { runtime: { state: 'running', phase: 'working', phase_since: now - 4 * 60_000, swarm: c.swarm } } : {}),
         }))
     })() : []),
     // `?turns=all` stages one live worker per turn state, so every worker pill
@@ -1676,6 +1693,20 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       needs: 'project_dir',
       message: `${STRANDED_FOLLOW_UP}'s project_dir ${STRANDED_FOLLOW_UP_DIR} is not a directory on this host.`,
     }, 422)
+  }
+  if (url.includes('/api/v1/swarm')) {
+    const q = new URL(url, 'http://harness').searchParams
+    const target = q.get('fiber') ?? ''
+    const since = Number(q.get('since') ?? 0)
+    const isMapSwarm = target === MAP_SWARM_UID || target === 'meridian/shear/lead'
+    const isThreadSwarm = target === THREAD_SWARM_UID || target === THREAD_SWARM_ID
+    if (!isMapSwarm && !isThreadSwarm) return json({ error: 'swarm_not_found' }, 404)
+    const baseResp = mapSwarmFixture(now)
+    const resp = isThreadSwarm
+      ? { ...baseResp, fiber_id: THREAD_SWARM_ID, uid: THREAD_SWARM_UID, origin: WORKSPACE_HOST }
+      : baseResp
+    const posts = Number.isFinite(since) && since > 0 ? resp.posts.filter(p => p.seq > since) : resp.posts
+    return json({ ...resp, posts })
   }
   if (url.includes('/api/v1/map/terrain')) {
     return json(wireTerrain(mapFixture()))

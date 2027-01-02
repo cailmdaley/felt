@@ -1,3 +1,4 @@
+import { parseSwarmSummary, swarmSummaryEqual } from '../board/swarmTypes.js'
 import { LIVE_FIELDS } from './labels.js'
 import { hash } from './layout.js'
 import type { AtlasLayout, CityInput, CityState, TerrainBundle, Thinking } from './types.js'
@@ -121,6 +122,7 @@ interface RawShuttle {
   ask?: unknown
   thinking?: { text?: string; unsure?: string; at?: string; session?: string }
   project_dir?: string
+  swarm?: boolean
 }
 
 interface RawSnapshotRecord {
@@ -141,7 +143,7 @@ interface RawSnapshotRecord {
   session?: string
   ask?: unknown
   shuttle?: RawShuttle
-  runtime?: { state?: string; rex_session?: string; phase?: string; phase_since?: number; session_uuid?: string } | null
+  runtime?: { state?: string; rex_session?: string; phase?: string; phase_since?: number; session_uuid?: string; swarm?: unknown } | null
   fiber?: {
     id?: string
     uid?: string
@@ -262,6 +264,9 @@ export function mergeCompositeSnapshot(
     const nextPhaseSince = r.runtime?.phase_since
     const live = r.runtime?.state !== undefined
     const nextProjectDir = shuttle.project_dir || n.projectDir
+    const nextSwarm = parseSwarmSummary(r.runtime?.swarm)
+    const nextShuttleSwarm = typeof shuttle.swarm === 'boolean' ? (shuttle.swarm || undefined) : n.shuttleSwarm
+    const swarmChanged = !swarmSummaryEqual(nextSwarm, n.swarm) || nextShuttleSwarm !== n.shuttleSwarm
     if (
       ask?.text !== n.askText ||
       ask?.at !== n.askAt ||
@@ -269,7 +274,8 @@ export function mergeCompositeSnapshot(
       nextPhase !== n.phase ||
       nextPhaseSince !== n.phaseSince ||
       live !== n.live ||
-      nextProjectDir !== n.projectDir
+      nextProjectDir !== n.projectDir ||
+      swarmChanged
     ) {
       reread = true
     }
@@ -283,7 +289,8 @@ export function mergeCompositeSnapshot(
       nextHost !== n.host ||
       nextOrigin !== n.origin ||
       nextOutcome !== n.outcome ||
-      nextRexSession !== n.rexSession
+      nextRexSession !== n.rexSession ||
+      swarmChanged
     ) {
       changed = true
     }
@@ -306,6 +313,8 @@ export function mergeCompositeSnapshot(
       phase: nextPhase,
       phaseSince: nextPhaseSince,
       projectDir: nextProjectDir,
+      swarm: nextSwarm,
+      shuttleSwarm: nextShuttleSwarm,
     }
   })
 

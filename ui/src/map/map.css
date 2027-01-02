@@ -2357,3 +2357,252 @@ html.map-page body {
 .pg-map .map-next[hidden] {
   display: none;
 }
+
+/* ── Swarm constellations (orbiting satellite worker orbs + clickable pill) ── */
+.pg-map .map-swarm-overlay {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.pg-map .map-swarm-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.pg-map .map-swarm-nodes {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.pg-map .map-swarm-group[data-dimmed='true'],
+.pg-map .map-swarm-cluster[data-dimmed='true'] {
+  opacity: 0.28;
+}
+
+.pg-map .map-swarm-orbit {
+  fill: none;
+  stroke: rgba(20, 96, 114, 0.34);
+  stroke-width: 1;
+  stroke-dasharray: 3 4;
+}
+
+.pg-map.night .map-swarm-orbit {
+  stroke: rgba(114, 224, 245, 0.26);
+}
+
+.pg-map .map-swarm-group[data-selected='true'] .map-swarm-orbit {
+  stroke: rgba(246, 194, 113, 0.65);
+  stroke-width: 1.25;
+}
+
+.pg-map .map-swarm-filament {
+  stroke-width: 1.35;
+  stroke-linecap: round;
+  opacity: 0.72;
+}
+
+.pg-map .map-swarm-filament--working {
+  stroke: #179bb8;
+}
+
+.pg-map.night .map-swarm-filament--working {
+  stroke: #6ee7ff;
+  filter: drop-shadow(0 0 3px rgba(110, 231, 255, 0.55));
+}
+
+.pg-map .map-swarm-filament--waiting {
+  stroke: #d48e22;
+}
+
+.pg-map.night .map-swarm-filament--waiting {
+  stroke: #f5be5b;
+}
+
+.pg-map .map-swarm-filament--done {
+  stroke: #2a9579;
+}
+
+.pg-map.night .map-swarm-filament--done {
+  stroke: #4dd0a7;
+}
+
+.pg-map .map-swarm-filament--stopped,
+.pg-map .map-swarm-filament--killed {
+  stroke: rgba(122, 144, 160, 0.55);
+  stroke-dasharray: 2 3;
+}
+
+.pg-map .map-swarm-orb {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 22px;
+  height: 22px;
+  margin: -11px 0 0 -11px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  display: grid;
+  place-items: center;
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.pg-map .map-swarm-orb:focus-visible {
+  outline: 2px solid var(--hud-gold);
+  outline-offset: 1px;
+}
+
+.pg-map .map-swarm-orb-core {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(10, 24, 36, 0.75);
+  transition: transform 0.16s ease;
+}
+
+.pg-map .map-swarm-orb:hover .map-swarm-orb-core,
+.pg-map .map-swarm-orb:focus-visible .map-swarm-orb-core {
+  transform: scale(1.28);
+}
+
+.pg-map .map-swarm-orb--working .map-swarm-orb-core {
+  width: 11px;
+  height: 11px;
+  background: radial-gradient(circle at 35% 35%, #fff9db 0%, #74ebff 54%, #1ca7c9 100%);
+  border-color: rgba(255, 250, 224, 0.88);
+  box-shadow: 0 0 8px 2px rgba(110, 231, 255, 0.78), 0 0 16px rgba(246, 194, 113, 0.45);
+  animation: map-swarm-orb-pulse 2s ease-in-out infinite;
+}
+
+.pg-map .map-swarm-orb--waiting .map-swarm-orb-core {
+  background: radial-gradient(circle at 35% 35%, #fff3cf 0%, #f5be5b 62%, #c9861d 100%);
+  border-color: rgba(255, 240, 200, 0.82);
+  box-shadow: 0 0 7px 1px rgba(245, 190, 91, 0.62);
+}
+
+.pg-map .map-swarm-orb--done .map-swarm-orb-core {
+  background: radial-gradient(circle at 35% 35%, #dcfff3 0%, #4dd0a7 60%, #248a6b 100%);
+  border-color: rgba(214, 255, 242, 0.84);
+  box-shadow: 0 0 7px 1px rgba(77, 208, 167, 0.58);
+}
+
+.pg-map .map-swarm-orb--stopped .map-swarm-orb-core,
+.pg-map .map-swarm-orb--killed .map-swarm-orb-core {
+  width: 8px;
+  height: 8px;
+  background: #7c90a0;
+  border-color: rgba(15, 28, 38, 0.7);
+  opacity: 0.7;
+}
+
+.pg-map .map-swarm-tip {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 4px);
+  transform: translateX(-50%);
+  padding: 3px 7px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--slab) 94%, transparent);
+  border: 1px solid var(--hud-line);
+  color: var(--hud);
+  font: 500 11px/1.2 var(--font-mono);
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.14s ease;
+  box-shadow: 0 4px 14px rgba(4, 12, 24, 0.5);
+  z-index: 2;
+}
+
+.pg-map .map-swarm-orb:hover .map-swarm-tip,
+.pg-map .map-swarm-orb:focus-visible .map-swarm-tip {
+  opacity: 1;
+}
+
+.pg-map .map-swarm-pill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--slab) 86%, transparent);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  border: 1px solid rgba(114, 224, 245, 0.45);
+  color: var(--hud);
+  font: 500 11px/1.25 var(--font-mono);
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  pointer-events: auto;
+  cursor: pointer;
+  box-shadow: 0 3px 12px rgba(4, 12, 24, 0.48);
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.pg-map .map-swarm-pill[data-working='true'] {
+  border-color: rgba(116, 235, 255, 0.62);
+  box-shadow: 0 3px 12px rgba(4, 12, 24, 0.52), 0 0 10px rgba(110, 231, 255, 0.24);
+}
+
+.pg-map .map-swarm-pill[data-selected='true'] {
+  border-color: var(--hud-gold);
+  color: var(--hud-gold);
+}
+
+.pg-map .map-swarm-pill:hover,
+.pg-map .map-swarm-pill:focus-visible {
+  background: var(--slab);
+  border-color: var(--hud-gold);
+  outline: none;
+}
+
+@keyframes map-swarm-orb-pulse {
+  0%, 100% {
+    box-shadow: 0 0 7px 2px rgba(110, 231, 255, 0.78), 0 0 14px rgba(246, 194, 113, 0.42);
+  }
+  50% {
+    box-shadow: 0 0 12px 4px rgba(110, 231, 255, 0.95), 0 0 22px rgba(246, 194, 113, 0.65);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pg-map .map-swarm-orb--working .map-swarm-orb-core {
+    animation: none;
+  }
+}
+
+/* Map drawer theme bindings for SwarmPanel (day and night). */
+.pg-map .sw-panel {
+  --sw-bg: var(--map-paper);
+  --sw-card: color-mix(in srgb, var(--map-page) 56%, var(--map-paper));
+  --sw-ink: var(--map-ink);
+  --sw-ink-soft: var(--map-ink);
+  --sw-muted: var(--map-muted);
+  --sw-border: var(--map-line);
+  --sw-border-soft: var(--map-line);
+  --sw-hover: color-mix(in srgb, var(--map-gold) 10%, transparent);
+  --sw-working: #137f96;
+  --sw-waiting: #b37312;
+  --sw-done: #287f69;
+  --sw-stopped: #6c7a86;
+  --sw-killed: #877c75;
+}
+
+.pg-map.night .sw-panel {
+  --sw-card: color-mix(in srgb, var(--map-page) 52%, var(--map-paper));
+  --sw-working: #68e2f8;
+  --sw-waiting: #f5be5b;
+  --sw-done: #52cfa8;
+  --sw-stopped: #8fa5b5;
+  --sw-killed: #8b857e;
+}

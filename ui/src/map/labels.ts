@@ -76,6 +76,8 @@ export const LIVE_FIELDS = [
   'phase',
   'phaseSince',
   'projectDir',
+  'swarm',
+  'shuttleSwarm',
 ] as const
 
 export function isNightHour(hour: number): boolean {

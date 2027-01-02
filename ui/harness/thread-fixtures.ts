@@ -1,6 +1,10 @@
 import { HUB_ROWS, hubTimes, type HubRow } from './hub-family.js'
 import imageData from './fixtures/figure.png?inline'
+import { mapSwarmFixture } from './map-fixtures.js'
 import { WORKSPACE_HOST, WORKSPACE_ID, WORKSPACE_UID, blobFor, type WorkspaceExample } from './workspace-fixtures.js'
+
+export const THREAD_SWARM_UID = 'thread-swarm'
+export const THREAD_SWARM_ID = `${WORKSPACE_ID}/swarm-sweep`
 
 /**
  * Thread review: a working root whose threads stand in each review state (one
@@ -179,6 +183,43 @@ export function addRemotePageFixture(example: WorkspaceExample, now: number): vo
     const page = `<!doctype html><html><head><meta charset="utf-8"><title>The talk</title>${meta}</head><body><h1>The talk</h1><p><a href="https://example.org/">Open the talk</a></p></body></html>`
     example.files.push({ owner: WORKSPACE_HOST, path: `${dir}/tapestry.html`, mime: 'text/html', body: new Blob([page], { type: 'text/html' }) })
   }
+}
+
+/** A live swarm coordinator thread (`?example=threads&page=thread&f=thread-swarm@umber-workstation`). */
+export function addSwarmThreadFixture(example: WorkspaceExample, now: number): void {
+  const swarm = mapSwarmFixture(now).swarm
+  const dir = `/fixture-store/workspace/${THREAD_SWARM_ID}`
+  example.feed.fibers.push({
+    origin: WORKSPACE_HOST,
+    felt_store: '/fixture-store/workspace',
+    path: `${THREAD_SWARM_ID}/swarm-sweep.md`,
+    dir,
+    orchestrator: WORKSPACE_UID,
+    fiber: {
+      id: THREAD_SWARM_ID,
+      uid: THREAD_SWARM_UID,
+      name: 'Shear v4 Systematics Sweep',
+      status: 'active',
+      created_at: new Date(now - 50 * 60_000).toISOString(),
+      outcome: 'Coordinating five parallel systematics checks before freezing the blinded v4 data vector.',
+      shuttle: {
+        kind: 'oneshot',
+        host: WORKSPACE_HOST,
+        agent: 'agy-neon',
+        effort: 'xhigh',
+        project_dir: '/fixture-project',
+        swarm: true,
+      },
+    },
+    runtime: {
+      state: 'running',
+      phase: 'working',
+      session_uuid: '7f2e4a10-8c23-4e11-9b04-2d1a00000099',
+      phase_since: now - 4 * 60_000,
+      swarm,
+    },
+  })
+  example.bodies[THREAD_SWARM_ID] = '## Desired State\n\nVerify PSF leakage, B-mode nulls, photo-z shift priors, and jackknife covariance in parallel via `/swarm`.\n\n## Status\n\nSwarm active with 5 workers (2 working, 1 waiting, 1 done, 1 killed).'
 }
 
 /** The hub threads that carry a tapestry in their fiber directory. */

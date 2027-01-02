@@ -414,6 +414,8 @@ function toCard(
     shuttleEffort: f.shuttleEffort,
     shuttleChrome: f.shuttleChrome,
     shuttleUltracode: f.shuttleUltracode,
+    shuttleSwarm: f.shuttleSwarm,
+    swarm: runtime?.swarm,
     shuttleHost: f.shuttleHost,
     shuttleKind: f.shuttleKind,
     shuttleSeat: f.shuttleSeat,

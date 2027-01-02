@@ -1,4 +1,179 @@
+import type { SwarmAPIResponse, SwarmSummary } from '../src/board/swarmTypes.js'
 import type { TerrainBundle } from '../src/map/types.js'
+
+export const MAP_SWARM_UID = '01KVMP00000000000000000002'
+export const MAP_SWARM_HOST = 'basalt'
+
+/** Hygiene-safe synthetic Antigravity `/swarm` fixture used on the Fleet Map and Thread harness. */
+export function mapSwarmFixture(nowMs = Date.parse('2026-11-26T22:00:00Z')): SwarmAPIResponse {
+  const at = (minsAgo: number): string => new Date(nowMs - minsAgo * 60_000).toISOString()
+  const goal = {
+    title: 'Shear v4 Systematics Sweep',
+    line: 'Verify PSF leakage, B-mode nulls, photo-z shift priors, and jackknife covariance before freezing the blinded data vector.',
+  }
+  const workers: SwarmAPIResponse['workers'] = [
+    {
+      name: 'coordinator',
+      role: 'coordinator',
+      status: 'working',
+      model: 'claude-opus',
+      workspace_mode: 'inherit',
+      task: 'Coordinate tomographic shear systematics sweep across all five sky patches',
+      last_seq: 8,
+    },
+    {
+      name: 'psf-residuals',
+      role: 'worker',
+      status: 'working',
+      model: 'claude-sonnet',
+      workspace_mode: 'share',
+      workspace: '/work/meridian/swarm-psf-residuals',
+      task: 'Fit row-by-row PSF leakage residuals across the v4 star catalog',
+      last_seq: 7,
+      git: { branch: 'swarm/psf-residuals', head: 'a4c91f2', commit_count: 2, dirty_count: 1 },
+    },
+    {
+      name: 'cov-blocks',
+      role: 'worker',
+      status: 'working',
+      model: 'gemini-2.5-pro',
+      workspace_mode: 'share',
+      workspace: '/work/meridian/swarm-cov-blocks',
+      task: 'Assemble jackknife covariance blocks and validate off-diagonal condition numbers',
+      last_seq: 6,
+      git: { branch: 'swarm/cov-blocks', head: '7d18b0e', commit_count: 1, dirty_count: 3 },
+    },
+    {
+      name: 'photoz-shifts',
+      role: 'worker',
+      status: 'waiting',
+      model: 'claude-sonnet',
+      workspace_mode: 'share',
+      workspace: '/work/meridian/swarm-photoz-shifts',
+      task: 'Cross-check SOM redshift bin shifts against spectroscopic calibration pairs',
+      last_seq: 4,
+      git: { branch: 'swarm/photoz-shifts', head: 'e2f304a', commit_count: 1, dirty_count: 0 },
+    },
+    {
+      name: 'bmode-nulls',
+      role: 'worker',
+      status: 'done',
+      done: true,
+      model: 'gemini-2.5-pro',
+      workspace_mode: 'branch',
+      workspace: '/work/meridian/swarm-bmode-nulls',
+      task: 'Run COSEBIs and aperture-mass B-mode null suite on all five tomographic bins',
+      last_seq: 5,
+      git: { branch: 'swarm/bmode-nulls', head: '91b4c60', commit_count: 3, dirty_count: 0 },
+    },
+    {
+      name: 'monitor',
+      role: 'monitor',
+      status: 'killed',
+      killed: true,
+      model: 'claude-haiku',
+      workspace_mode: 'inherit',
+      task: 'Watch swarm board cadence and ping stalled workers',
+      last_seq: 1,
+    },
+  ]
+
+  const posts: SwarmAPIResponse['posts'] = [
+    {
+      seq: 1,
+      agent: 'coordinator',
+      kind: 'brief',
+      time: at(42),
+      text: '@bmode-nulls Own the COSEBIs and aperture-mass B-mode null suite across all 15 tomographic bin pairs.\n\nRun both harmonic and real-space estimators on the v4 blinded catalog, flag any scale with p < 0.05, and commit the diagnostic JSON on your branch before posting [done].',
+    },
+    {
+      seq: 2,
+      agent: 'coordinator',
+      kind: 'brief',
+      time: at(41),
+      text: '@psf-residuals Fit row-by-row PSF size and ellipticity leakage residuals across the v4 star catalog.\n\nCheck whether a quadratic field polynomial removes the tangential residual above 40 arcmin in patch 3 and share the updated ρ-statistics table.',
+    },
+    {
+      seq: 3,
+      agent: 'coordinator',
+      kind: 'brief',
+      time: at(40),
+      text: '@cov-blocks @photoz-shifts Build the 200-patch jackknife covariance matrix and cross-check SOM redshift bin shifts.\n\n@cov-blocks publishes bin-5 patch weights first so @photoz-shifts can finalize the shift prior table without diverging weights.',
+    },
+    {
+      seq: 4,
+      agent: 'photoz-shifts',
+      kind: 'post',
+      time: at(26),
+      text: 'SOM calibration shifts for bins 1–4 are within Δz < 0.008 of the spectroscopic pairs. Waiting on @cov-blocks bin-5 patch weights before running the final bin-5 shift estimate.',
+    },
+    {
+      seq: 5,
+      agent: 'bmode-nulls',
+      kind: 'post',
+      done: true,
+      time: at(19),
+      text: '@coordinator [done] B-mode null suite finished across all 15 bin pairs: combined COSEBIs χ²/dof = 1.04 (p = 0.41), zero outlier scales. Diagnostic JSON and plots committed on swarm/bmode-nulls.',
+    },
+    {
+      seq: 6,
+      agent: 'cov-blocks',
+      kind: 'post',
+      time: at(11),
+      text: '180/200 jackknife patches integrated; off-diagonal correlation matrix is well-conditioned (κ = 14.2). Exporting bin-5 patch weights in the next pass for @photoz-shifts.',
+    },
+    {
+      seq: 7,
+      agent: 'psf-residuals',
+      kind: 'post',
+      time: at(5),
+      text: 'Spotted a mild tangential residual at θ > 40 arcmin in patch 3 under the linear model; refitting with the quadratic field polynomial and re-running ρ₁–ρ₅ now.',
+    },
+    {
+      seq: 8,
+      agent: 'coordinator',
+      kind: 'post',
+      time: at(2),
+      text: '@photoz-shifts @cov-blocks #5 landed clean! Once @cov-blocks publishes bin-5 weights, @photoz-shifts can close out the shift prior table and we will freeze the v4 systematics check.',
+    },
+  ]
+
+  const summary: SwarmSummary = {
+    swarm_id: 'swarm-shear-v4-sweep',
+    title: 'Shear v4 Systematics Sweep',
+    goal,
+    created_at: at(45),
+    worker_count: 5,
+    working_count: 2,
+    waiting_count: 1,
+    done_count: 1,
+    killed_count: 1,
+    last_seq: 8,
+    post_count: posts.length,
+    workers,
+    recent_posts: posts.slice(-4),
+  }
+
+  return {
+    fiber_id: 'meridian/shear/lead',
+    uid: MAP_SWARM_UID,
+    origin: MAP_SWARM_HOST,
+    session_uuid: '7f2e4a10-8c23-4e11-9b04-2d1a00000002',
+    active: true,
+    swarm: summary,
+    plan: {
+      goal,
+      tasks: {
+        'psf-residuals': 'Fit row-by-row PSF leakage residuals across the v4 star catalog',
+        'cov-blocks': 'Assemble jackknife covariance blocks and validate off-diagonal condition numbers',
+        'photoz-shifts': 'Cross-check SOM redshift bin shifts against spectroscopic calibration pairs',
+        'bmode-nulls': 'Run COSEBIs and aperture-mass B-mode null suite on all five tomographic bins',
+      },
+    },
+    workers,
+    posts,
+  }
+}
 
 /**
  * Hygiene-safe synthetic archipelago for `?page=map` in the mocked-daemon harness.
@@ -102,7 +277,24 @@ function atlasFixture(): TerrainBundle {
     cities: [
       // Meridian: 0 asks, 12 awaiting_review, 2 idle live workers (must render working, NOT lighthouses!), 2 active forges, 2 settled
       { id: 'meridian/catalog/lead', uid: '01KVMP00000000000000000001', name: 'Meridian Steward', continent: 'meridian', area: 'meridian/catalog', parent: null, citedBy: 22, isOrchestrator: true, hasTapestry: true, state: 'working', column: 'in_flight', turn: 'idle', host: 'umber', origin: 'umber', channel: 'meridian' },
-      { id: 'meridian/shear/lead', uid: '01KVMP00000000000000000002', name: 'Shear Coordinator', continent: 'meridian', area: 'meridian/shear', parent: 'meridian/catalog/lead', citedBy: 14, isOrchestrator: true, state: 'working', column: 'in_flight', turn: 'working', host: 'basalt', origin: 'basalt', channel: 'meridian' },
+      {
+        id: 'meridian/shear/lead',
+        uid: MAP_SWARM_UID,
+        name: 'Shear Coordinator',
+        continent: 'meridian',
+        area: 'meridian/shear',
+        parent: 'meridian/catalog/lead',
+        citedBy: 14,
+        isOrchestrator: true,
+        state: 'working',
+        column: 'in_flight',
+        turn: 'working',
+        host: MAP_SWARM_HOST,
+        origin: MAP_SWARM_HOST,
+        channel: 'meridian',
+        shuttleSwarm: true,
+        swarm: mapSwarmFixture().swarm,
+      },
       { id: 'meridian/shear/emcee', uid: '01KVMP00000000000000000003', name: 'Likelihood sweep', continent: 'meridian', area: 'meridian/shear', parent: 'meridian/shear/lead', citedBy: 7, state: 'working', column: 'in_flight', turn: 'idle', host: 'basalt', origin: 'basalt', channel: 'meridian' },
       { id: 'meridian/photoz/drift', uid: '01KVMP00000000000000000004', name: 'Redshift drift check', continent: 'meridian', area: 'meridian/photoz', parent: 'meridian/catalog/lead', citedBy: 5, state: 'working', column: 'in_flight', turn: 'working', host: 'umber', origin: 'umber', channel: 'meridian' },
       { id: 'meridian/docs/glossary', uid: '01KVMP00000000000000000005', name: 'Pipeline glossary', continent: 'meridian', area: 'meridian/docs', parent: 'meridian/catalog/lead', citedBy: 3, state: 'closed', column: 'tempered', tempered: true, host: 'umber', origin: 'umber' },
