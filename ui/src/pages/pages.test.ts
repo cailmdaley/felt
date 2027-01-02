@@ -1969,6 +1969,20 @@ describe('the desk page', () => {
     expect(found()).toContain('Old Archive')
   })
 
+  it('the Desk\'s Queue goes to the page in a browser, and to its tab in Rex or the page when Rex has no tab', async () => {
+    const press = async (page: DeskPage): Promise<void> => { page.el.querySelector<HTMLElement>('.pg-desk-queue')!.click(); await settle(); await settle() }
+    const browser = await openDesk()
+    await press(browser.page)
+    expect(browser.navigate).toHaveBeenCalledWith(expect.stringMatching(/\/queue$/))
+    const rex = await openDesk('?in=rex')
+    await press(rex.page)
+    expect(posts().filter(each => each.url === '/api/v1/go').map(each => JSON.parse(each.body!))).toEqual([{ target: 'queue' }])
+    expect(rex.navigate).not.toHaveBeenCalled()
+    goAnswer = { went: false, place: 'none' }
+    await press(rex.page)
+    expect(rex.navigate).toHaveBeenCalledWith(expect.stringMatching(/\/queue\?in=rex$/))
+  })
+
   it('omits the search bar when in=rex, and renders a palette-backed search bar outside Rex', async () => {
     const { page: rexPage } = await openDesk('?in=rex')
     expect(rexPage.el.querySelector('.pg-desk-search')).toBeNull()

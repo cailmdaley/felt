@@ -1,5 +1,5 @@
 -- shuttle: native Rex palette, direct hotkeys, and multi-step flows for
--- Shuttle threads, channels, the Desk, Fleet Map and Channels pages, and focused-thread lifecycle
+-- Shuttle threads, channels, the Desk, Fleet Map, Channels and Queue pages, and focused-thread lifecycle
 -- actions (requires Rex API revision 17+).
 --
 -- Install with `shuttle host rex-setup`, or add to ~/.config/rex/init.lua:
@@ -14,6 +14,7 @@
 --       desk = "alt+cmd+1",
 --       map = "alt+cmd+2",
 --       channels = "alt+cmd+3",
+--       queue = "alt+cmd+4",
 --       temper = "alt+cmd+t",
 --       review = "alt+cmd+a",
 --       rest = "alt+cmd+s",
@@ -32,6 +33,7 @@ local default_keys = {
   desk = "alt+cmd+1",
   map = "alt+cmd+2",
   channels = "alt+cmd+3",
+  queue = "alt+cmd+4",
   temper = "alt+cmd+t",
   review = "alt+cmd+a",
   rest = "alt+cmd+s",
@@ -41,7 +43,7 @@ local default_keys = {
 }
 
 -- The global pages the palette lists, each a tab of Rex's Desk session.
-local surfaces = { desk = true, map = true, channels = true }
+local surfaces = { desk = true, map = true, channels = true, queue = true }
 
 -- What each closing action makes of a thread.
 local transitions = { temper = "tempered", review = "awaitingReview", discard = "composted" }
@@ -1027,7 +1029,7 @@ function M.setup(opts)
   rex.action({
     name = "shuttle_palette",
     title = "Shuttle: Jump & Actions…",
-    description = "Jump to Desk, Fleet Map, a channel, or a thread, or run a lifecycle action on the focused thread.",
+    description = "Jump to Desk, Fleet Map, the Queue, a channel, or a thread, or run a lifecycle action on the focused thread.",
     category = "Shuttle",
     keywords = "shuttle palette jump thread channel desk map temper review rest discard session",
     run = open_palette,
@@ -1121,6 +1123,17 @@ function M.setup(opts)
     keywords = "shuttle channels posts stream",
     run = function(ctx)
       go(ctx, { target = "channels" }, "Channels")
+    end,
+  })
+
+  rex.action({
+    name = "shuttle_queue",
+    title = "Shuttle: Go to Queue",
+    description = "Jump to the Shuttle Queue tab: what waits on you, one thread at a time.",
+    category = "Shuttle",
+    keywords = "shuttle queue waiting review next",
+    run = function(ctx)
+      go(ctx, { target = "queue" }, "the Queue")
     end,
   })
 
@@ -1427,6 +1440,7 @@ function M.setup(opts)
     { keys.desk, "shuttle_desk" },
     { keys.map, "shuttle_map" },
     { keys.channels, "shuttle_channels" },
+    { keys.queue, "shuttle_queue" },
     { keys.temper, "shuttle_temper" },
     { keys.review, "shuttle_review" },
     { keys.rest, "shuttle_rest" },

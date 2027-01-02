@@ -25,8 +25,6 @@ const INTERACTIVE_TAPESTRY = `<!doctype html>
   .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
   button { padding: 7px 12px; border: 1px solid rgba(154,123,53,0.45); border-radius: 4px; background: transparent; color: inherit; font: 14px/1.2 Georgia, serif; cursor: pointer; }
   button[data-default='true'] { border-style: dashed; }
-  button[data-kind='hold'] { border-color: #a84a3e; }
-  button[data-shuttle-challenge] { border-color: #bc4538; color: #bc4538; }
   .ab { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin-top: 10px; }
   .ab-card { text-align: left; padding: 10px 12px; }
   .slider-row { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
@@ -45,7 +43,6 @@ const INTERACTIVE_TAPESTRY = `<!doctype html>
     <div class="row">
       <button type="button" data-shuttle-decide="ia-model" data-value="linear" data-label="Keep linear alignment" data-default="true">Keep linear (running)</button>
       <button type="button" data-shuttle-decide="ia-model" data-value="spline" data-label="Switch to three-amplitude spline">Switch to 3-amplitude spline</button>
-      <button type="button" data-shuttle-decide="ia-model" data-value="hold" data-kind="hold" data-label="Hold alignment choice">⏸ Hold / Stop</button>
       <button type="button" data-shuttle-challenge="ia-model" data-claim="Linear alignment fits the simulated sky without bias">⚑ Challenge premise</button>
     </div>
   </section>

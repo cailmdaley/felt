@@ -3,6 +3,7 @@ import { getDaemonJson, postDaemonJson } from './daemonApi.js'
 import type { KanbanCard } from './KanbanTypes.js'
 import { slug } from './threadOutline.js'
 
+/** `challenge` and `hold` are read from older records and never written here. */
 export type DecisionKind = 'choice' | 'taste' | 'comment' | 'challenge' | 'hold'
 export type DecisionMode = 'default-go' | 'hold'
 
@@ -92,6 +93,8 @@ export interface DecisionHost {
   stored(): Readonly<Record<string, Readonly<Record<string, StoredDecision>>>>
   subscribe(listener: () => void): () => void
   send(target: DecisionTarget, decisions: DecisionInput[]): Promise<void>
+  /** Everything picked or written on the page has been sent, some of it to the page's own thread. */
+  answered?(): void
 }
 
 const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/
@@ -103,12 +106,14 @@ export function createDecisionHost(opts: {
   board: BoardFeed
   cards?: () => readonly KanbanCard[]
   refresh?: () => void
+  answered?: () => void
 }): DecisionHost {
   const of = (card: KanbanCard, unnamed: string[] = []): DecisionTarget =>
     ({ uid: card.uid ?? card.id, names: [...new Set([...unnamed, card.uid ?? card.id, card.id])], label: slug(card), origin: card.originId })
   const own = of(opts.card, [''])
   return {
     own,
+    answered: opts.answered,
     target: name => {
       if (!name || own.names.includes(name)) return own
       const card = opts.cards?.().find(each => each.uid === name || each.id === name)
@@ -157,7 +162,10 @@ export class StagedDecisions {
   private constructor(storageKey: string) {
     this.storageKey = storageKey
     try {
-      for (const item of JSON.parse(localStorage.getItem(storageKey) ?? '[]') as StagedDecision[]) this.items.set(decisionKey(item.fiber, item.id), item)
+      for (const item of JSON.parse(localStorage.getItem(storageKey) ?? '[]') as StagedDecision[]) {
+        const kept: StagedDecision = item.kind === 'challenge' ? { ...item, kind: 'comment', choice: 'comment' } : item.kind === 'hold' ? { ...item, kind: 'choice' } : item
+        this.items.set(decisionKey(item.fiber, item.id), kept)
+      }
     } catch { /* Storage is unavailable or unreadable: start empty. */ }
   }
 

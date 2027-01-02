@@ -21,7 +21,7 @@ import { blockingDialogOpen } from '../board/views/ViewRegistry.js'
 import { ConversationConsole } from '../board/workspace/conversationConsole.js'
 import { save, stored } from '../board/workspace/change/changeElements.js'
 import type { PageFeed } from './feed.js'
-import { go } from './go.js'
+import { go, goToTab } from './go.js'
 import { PageActions, pageActsFor } from './pageActions.js'
 import { pageHref, parsePageRoute, type PageRoute } from './route.js'
 import { rowActs } from './rowActs.js'
@@ -113,6 +113,8 @@ export class DeskPage {
   private readonly threadPane = document.createElement('div')
   private readonly said = document.createElement('p')
   private readonly pulse: FleetPulse
+  /** To the Queue, with how many threads wait there: its own tab in Rex, which opens here only when Rex has none. */
+  private readonly queueLink = document.createElement('a')
   private readonly feed: PageFeed
   private readonly opts: DeskPageOptions
   private readonly surfaces: KanbanSurfaceRenderer
@@ -214,11 +216,22 @@ export class DeskPage {
 
     if (!this.opts.route.inRex) {
       this.buildSearch()
-      this.el.append(this.status, this.searchEl!, this.deskEl, this.divider, this.threadPane, this.pulse.el, this.said)
       document.addEventListener('click', this.onDocumentClick)
-    } else {
-      this.el.append(this.status, this.deskEl, this.divider, this.threadPane, this.pulse.el, this.said)
     }
+    this.queueLink.className = 'pg-desk-queue'
+    this.queueLink.href = pageHref(window.location.href, 'queue')
+    this.queueLink.title = 'Go through what waits on you, one thread at a time'
+    this.queueLink.addEventListener('click', event => {
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+      event.preventDefault()
+      const here = (): void => this.opts.navigate(this.queueLink.href)
+      if (this.opts.route.inRex) goToTab(opts.base, 'queue').then(answer => { if (!answer.went) here() }, here)
+      else here()
+    })
+    const bar = document.createElement('div')
+    bar.className = 'pg-desk-bar'
+    bar.append(...this.searchEl ? [this.searchEl] : [], this.queueLink)
+    this.el.append(this.status, bar, this.deskEl, this.divider, this.threadPane, this.pulse.el, this.said)
 
     document.addEventListener('keydown', this.onKeydown)
     window.addEventListener('popstate', this.onPop)
@@ -269,7 +282,10 @@ export class DeskPage {
       if (own) own.push(record)
       else this.records.set(record.fiber!, [record])
     }
-    this.deskEl.replaceChildren(this.surfaces.renderDesk(deskOrder(this.index, this.waits)))
+    const order = deskOrder(this.index, this.waits)
+    const waiting = [...order.sections.waiting, ...order.sections.review].reduce((sum, family) => sum + family.waits.length, 0)
+    this.queueLink.textContent = waiting ? `Queue · ${waiting}` : 'Queue'
+    this.deskEl.replaceChildren(this.surfaces.renderDesk(order))
     this.drawn = { from, at: now }
     const arrived = this.narrow()
     this.restoreScroll(scroll)

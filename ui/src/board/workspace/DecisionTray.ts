@@ -65,13 +65,12 @@ export class DecisionTray {
     this.render()
   }
 
-  /** The page picked a choice or challenged a claim. A card keeps its comment when its choice changes. */
+  /** The page picked a choice. A card keeps its comment when its choice changes. */
   stage({ fiber, ...item }: PageRequest): void {
     if (this.refuse()) return
     const uid = this.host.target(fiber).uid
     const note = this.staged.get(decisionKey(uid, item.id))?.note
     this.staged.set({ ...item, ...(note ? { note } : {}), fiber: uid })
-    if (item.kind === 'challenge') this.write(decisionKey(uid, item.id))
   }
 
   /** The page's card wants a comment: on what is picked there, on what was sent before, or on the card alone. */
@@ -80,8 +79,8 @@ export class DecisionTray {
     const uid = this.host.target(fiber).uid, key = decisionKey(uid, id)
     if (!this.staged.get(key)) {
       const sent = this.host.stored()[uid]?.[id]
-      this.staged.set(sent?.choice && sent.kind !== 'comment'
-        ? { id, choice: sent.choice, label: sent.label, value: sent.value, kind: sent.kind, mode: sent.mode, fiber: uid }
+      this.staged.set(sent?.choice && !['comment', 'challenge'].includes(sent.kind)
+        ? { id, choice: sent.choice, label: sent.label, value: sent.value, kind: sent.kind === 'hold' ? 'choice' : sent.kind, mode: sent.mode, fiber: uid }
         : { id, choice: 'comment', label, kind: 'comment', fiber: uid })
     }
     this.write(key)
@@ -130,6 +129,7 @@ export class DecisionTray {
     this.sending = false
     if (failures.length) { this.say(`Not sent. ${failures.join(' · ')}`, false); return }
     this.say(sent === 1 ? 'Sent' : `Sent ${sent}`)
+    if (threads.has(this.host.own.uid) && !this.staged.all().length) this.host.answered?.()
   }
 
   dispose(): void {
@@ -182,7 +182,7 @@ export class DecisionTray {
     row.text.textContent = decisionSummary(item)
     row.target.textContent = `→ ${target.label}`
     row.target.hidden = target.uid === this.host.own.uid
-    row.note.placeholder = item.kind === 'challenge' ? 'What do you doubt?' : item.kind === 'comment' ? 'Write a comment' : 'Add a comment'
+    row.note.placeholder = item.kind === 'comment' ? 'Write a comment' : 'Add a comment'
     row.note.setAttribute('aria-label', `Comment on ${item.label || item.id}`)
     if (row.note.value !== (item.note ?? '') && !row.note.matches(':focus')) { row.note.value = item.note ?? ''; grow(row.note) }
   }
@@ -219,8 +219,8 @@ export class DecisionTray {
 }
 
 const keyOf = (item: StagedDecision): string => decisionKey(item.fiber, item.id)
-/** A comment or a challenge with no words leaves its reader guessing, so it waits for them. */
-const sendable = (item: StagedDecision): boolean => !['comment', 'challenge'].includes(item.kind ?? '') || !!item.note?.trim()
+/** A comment with no words leaves its reader guessing, so it waits for them. */
+const sendable = (item: StagedDecision): boolean => item.kind !== 'comment' || !!item.note?.trim()
 const grow = (note: HTMLTextAreaElement): void => {
   note.style.height = 'auto'
   if (note.scrollHeight) note.style.height = `${note.scrollHeight + note.offsetHeight - note.clientHeight}px`

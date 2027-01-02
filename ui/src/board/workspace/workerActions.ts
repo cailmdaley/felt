@@ -241,7 +241,7 @@ export class WorkerActions {
   }
 
   /** Something typed or an image held, to go with the send. */
-  private get said(): boolean { return this.message.trim() !== '' || this.held.length > 0 }
+  get said(): boolean { return this.message.trim() !== '' || this.held.length > 0 }
 
   /** The worker is running, or has a session to go back to. */
   private get resumes(): boolean { return hasLiveWorker(this.card) || !!this.card.sessionUuid }

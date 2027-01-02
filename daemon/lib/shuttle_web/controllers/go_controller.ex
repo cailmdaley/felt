@@ -16,7 +16,7 @@ defmodule ShuttleWeb.GoController do
   verbatim.
 
   `POST /api/v1/go {target}` goes to a global page's tab instead: `"desk"`,
-  `"map"` or `"channels"` (`Shuttle.Go.surface/1`), answering `place` with the
+  `"map"`, `"channels"` or `"queue"` (`Shuttle.Go.surface/1`), answering `place` with the
   target, or `"none"` when Rex holds no Desk; 400 for any other target.
 
   `POST /api/v1/go/link {fiber_id, origin}`, or `{target}`: the same place as a

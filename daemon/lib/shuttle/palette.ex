@@ -357,7 +357,8 @@ defmodule Shuttle.Palette do
   @surface_items [
     desk: {"All threads across the fleet", "globe"},
     map: {"Interactive archipelago of the fleet", "map"},
-    channels: {"What the fleet addressed to you, by channel", "tag"}
+    channels: {"What the fleet addressed to you, by channel", "tag"},
+    queue: {"What waits on you, one thread at a time", "clock"}
   ]
 
   # One item per global page (`RexPages.surfaces/0`), in tab order.

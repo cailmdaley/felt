@@ -115,8 +115,8 @@ export interface ChannelStreamHost {
   onFoundSay?(words: string): void
   /** Latest recorded decision for an item's inline choices, if any. */
   decisionFor?(item: Item): StoredDecision | undefined
-  /** Invoked when the human selects an inline choice or challenges the premise. */
-  onChoose?(item: Item, option: BoardOption | 'challenge'): Promise<void> | void
+  /** Invoked when the human selects an inline choice. */
+  onChoose?(item: Item, option: BoardOption): Promise<void> | void
   /** Decision bridge host when HTML tapestries unfold inline inside Posts. */
   decisionsFor?(card: KanbanCard): DecisionHost | undefined
 }

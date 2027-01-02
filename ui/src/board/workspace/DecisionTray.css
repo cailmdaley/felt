@@ -39,8 +39,6 @@
   overflow: hidden;
   font: var(--type-note)/var(--leading-ui) var(--font-serif);
 }
-.ws-dt-row[data-kind='hold'] .ws-dt-text { color: var(--kbn-discarded-ink); }
-.ws-dt-row[data-kind='challenge'] .ws-dt-text { color: var(--kbn-you); }
 .ws-dt-target {
   max-width: 40vw;
   overflow: hidden;

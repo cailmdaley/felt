@@ -1,7 +1,7 @@
 import { announce } from '@ui-sdk/core'
 import type { KanbanCard } from '../KanbanTypes.js'
 import { attentionOf, lastActive, quietReason, quietWord, wantOf, type Want, type Waits } from '../attention.js'
-import type { DecisionHost } from '../decisions.js'
+import type { BoardOption, DecisionHost, StoredDecision } from '../decisions.js'
 import type { MapFeeds, MapFile } from '../family/model.js'
 import { htmlEl as el } from '../family/drawing.js'
 import { bindDrawnPage } from '../FileViewerPanel.js'
@@ -13,6 +13,7 @@ import type { FiberActs } from './Dock.js'
 import { docButtons, type DocButtons, type DocFeeds } from './docButtons.js'
 import { documentKind, parseDocKey, type DocKey } from './documents.js'
 import { Unfold } from '../elements/filePreview.js'
+import { optionChips } from '../elements/post.js'
 import { doing, threadRow } from '../elements/threadRow.js'
 import { relative, timeEl } from '../elements/time.js'
 import { lineHue } from '../lineHue.js'
@@ -25,6 +26,8 @@ export interface ViewFeeds extends MapFeeds, DocFeeds {
   refresh(): void
   /** The last thing a constitution posted (a post, an ask or a review note), with when; undefined when it said nothing. */
   said(card: KanbanCard): { text: string; at: number } | undefined
+  /** The choices offered by the line it waits on the human with, the one picked among them, and how to pick. */
+  choices?(card: KanbanCard): { options: readonly BoardOption[]; chosen?: StoredDecision; choose(option: BoardOption): Promise<void> } | undefined
   /** Opens a constitution's view, as a click on it does. */
   view(card: KanbanCard): void
   /** The human has seen this file as it stood: it is no longer new. */
@@ -198,7 +201,7 @@ export class FamilyPage {
     const said = this.feeds.said(current), waits = this.feeds.waits()
     // What each of them wants, whether it works, and its column: any descendant changing state updates the tree.
     const wants = [current, ...above, ...subtree].map(card => [wantOf(card, waits), attentionOf(card, waits), card.column])
-    const signature = JSON.stringify([Math.floor(now / 60_000), current, above, subtree, said, [...above, ...subtree].map(card => this.feeds.said(card)), wants, this.feeds.files(current).map(file => [file.key, file.at, file.unread])])
+    const signature = JSON.stringify([Math.floor(now / 60_000), current, above, subtree, said, this.feeds.choices?.(current), [...above, ...subtree].map(card => this.feeds.said(card)), wants, this.feeds.files(current).map(file => [file.key, file.at, file.unread])])
     if (signature === this.signature) return
     this.signature = signature
     this.paint(current, now)
@@ -444,15 +447,15 @@ export class FamilyPage {
     }
     this.acts?.paint()
   }
-  /** The last thing it posted, under its head. */
+  /** The last thing it posted, under its head, and the choices it offers. */
   private paintSaid(card: KanbanCard, now: number): void {
-    const said = this.feeds.said(card)
+    const said = this.feeds.said(card), choices = this.feeds.choices?.(card)
     this.said.hidden = !said
     if (!said) { this.said.replaceChildren(); return }
     const text = el('div', 'ov-said-text')
     text.innerHTML = renderMarkdown(said.text)
     text.title = relative(said.at, now)
-    this.said.replaceChildren(text)
+    this.said.replaceChildren(text, ...choices ? [optionChips(choices.options, slug(card), choices.chosen, choices.choose)] : [])
   }
   /**
    * Its tapestry, else its newest sent file, as the preview that unfolds in

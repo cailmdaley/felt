@@ -87,6 +87,7 @@ defmodule ShuttleWeb.PaletteControllerTest do
                  origin: nil
                },
                %{id: "channels", kind: "channels", title: "Channels", detail: "channels"},
+               %{id: "queue", kind: "queue", title: "Queue", detail: "queue"},
                %{
                  id: "new_thread",
                  kind: "new_thread",
@@ -101,7 +102,7 @@ defmodule ShuttleWeb.PaletteControllerTest do
              ] = with_desk.items
 
       without_desk = Palette.build(entries, desk?: false, fiber_id: FiberUid.for("alpha"))
-      refute Enum.any?(without_desk.items, &(&1.kind in ["desk", "map", "channels"]))
+      refute Enum.any?(without_desk.items, &(&1.kind in ["desk", "map", "channels", "queue"]))
       assert [%{id: "new_thread", kind: "new_thread"}, %{kind: "action"} | _] = without_desk.items
       assert without_desk.focused.project_dir == dir
 
@@ -123,7 +124,7 @@ defmodule ShuttleWeb.PaletteControllerTest do
       end
 
       open = ids.("open", entries)
-      assert Enum.take(open, 4) == ["desk", "map", "channels", "new_thread"]
+      assert Enum.take(open, 5) == ["desk", "map", "channels", "queue", "new_thread"]
       assert Enum.take(open, -2) == [{"thread", "Alpha"}, "finished"]
       refute {"thread", "Kept"} in open
 
@@ -778,10 +779,11 @@ defmodule ShuttleWeb.PaletteControllerTest do
       assert is_binary(body["default_project_dir"]) and body["default_project_dir"] != ""
       items = body["items"]
 
-      assert Enum.take(items, 4) |> Enum.map(& &1["kind"]) == [
+      assert Enum.take(items, 5) |> Enum.map(& &1["kind"]) == [
                "desk",
                "map",
                "channels",
+               "queue",
                "new_thread"
              ]
 

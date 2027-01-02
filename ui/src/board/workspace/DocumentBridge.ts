@@ -43,7 +43,7 @@ const REFERENCE_LENGTH = 256
 const REFERENCE_RATE = 4
 const KEY_FLAGS = ['altKey', 'ctrlKey', 'metaKey', 'shiftKey', 'repeat']
 const SCROLL_INTENTS = ['scrollDown', 'scrollUp', 'halfDown', 'halfUp', 'pageDown', 'pageUp']
-const DECISION_KINDS = ['choice', 'taste', 'comment', 'challenge', 'hold']
+const DECISION_KINDS = ['choice', 'taste', 'comment']
 function fields(value: unknown, allowed: readonly string[]): value is Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   for (const key in value) if (!Object.hasOwn(value, key) || !allowed.includes(key)) return false
@@ -226,9 +226,9 @@ function installEmbeddedPdfEmbeds(send: (type: string, payload?: Record<string, 
 
 /**
  * Makes a framed page's cards answerable: `[data-shuttle-decide]` buttons and
- * sliders pick, `[data-shuttle-challenge]` disputes a claim, and every card of
- * choices gets a Comment button unless the page brings its own
- * `[data-shuttle-comment]`. The nearest `[data-shuttle-fiber]` names the thread
+ * sliders pick, and every card of choices gets a Comment button unless the page
+ * brings its own `[data-shuttle-comment]`; it stands in for a card's
+ * `[data-shuttle-challenge]` button, which is not shown. The nearest `[data-shuttle-fiber]` names the thread
  * a card speaks to. `window.shuttle` is the same for a page's own scripts. The
  * page keeps no state: it asks, and shows what the board sends back, so until
  * the board answers once its cards are inert. Returns what hears the board.
@@ -238,8 +238,9 @@ function installDecisionBridge(send: (type: string, payload?: Record<string, unk
   type Item = Record<string, unknown> & { id: string; fibers: string[] }
   const style = document.createElement('style')
   style.textContent = `@layer shuttle-decisions {
-    :is([data-shuttle-decide], [data-shuttle-challenge])[data-shuttle-selected="true"] { outline: 2px solid currentColor; outline-offset: 2px; background: color-mix(in srgb, currentColor 11%, transparent); }
+    [data-shuttle-decide][data-shuttle-selected="true"] { outline: 2px solid currentColor; outline-offset: 2px; background: color-mix(in srgb, currentColor 11%, transparent); }
     [data-shuttle-delivered="true"]::after { content: " ✓"; opacity: .75; }
+    button[data-shuttle-challenge] { display: none !important; }
     [data-shuttle-comment] { font: inherit; color: inherit; background: none; border: 1px dashed color-mix(in srgb, currentColor 40%, transparent); border-radius: 4px; padding: .3em .7em; cursor: pointer; justify-self: start; }
   }`
   ;(document.head ?? document.documentElement).append(style)
@@ -264,7 +265,7 @@ function installDecisionBridge(send: (type: string, payload?: Record<string, unk
   const api = {
     decide(id: string, pick: { choice: string; label?: string; value?: string | number; kind?: string; fiber?: string } | string): void {
       const { choice, label, value, kind, fiber } = typeof pick === 'string' ? { choice: pick } as Exclude<typeof pick, string> : pick
-      send('decision:set', { id: text(id, 128), choice: String(choice).slice(0, 256), label: text(label), value, kind, fiber: text(fiber) })
+      send('decision:set', { id: text(id, 128), choice: String(choice).slice(0, 256), label: text(label), value, kind: kind === 'taste' || kind === 'comment' ? kind : 'choice', fiber: text(fiber) })
     },
     comment(id: string, label?: string, fiber?: string): void { send('decision:comment', { id: text(id, 128), label: text(label), fiber: text(fiber) }) },
     clear(id: string, fiber?: string): void { send('decision:clear', { id: text(id, 128), fiber: text(fiber) }) },
@@ -296,14 +297,14 @@ function installDecisionBridge(send: (type: string, payload?: Record<string, unk
   const draw = (): void => {
     if (!items) return
     offerComments()
-    for (const el of document.querySelectorAll('[data-shuttle-decide], [data-shuttle-challenge], [data-shuttle-comment]')) {
-      const decide = attr(el, 'data-shuttle-decide'), challenge = attr(el, 'data-shuttle-challenge')
-      const item = find(decide ?? challenge ?? attr(el, 'data-shuttle-comment'), fiberOf(el))
-      const on = !!item && (decide ? isRange(el) || item.choice === valueOf(el) : challenge ? item.kind === 'challenge' : !!item.note)
+    for (const el of document.querySelectorAll('[data-shuttle-decide], [data-shuttle-comment]')) {
+      const decide = attr(el, 'data-shuttle-decide')
+      const item = find(decide ?? attr(el, 'data-shuttle-comment'), fiberOf(el))
+      const on = !!item && (decide ? isRange(el) || item.choice === valueOf(el) : !!item.note)
       if (isRange(el)) {
         if (item && !el.matches(':active')) el.value = String(item.value ?? item.choice)
         readout(el)
-      } else if (decide || challenge) el.setAttribute('aria-pressed', String(on))
+      } else if (decide) el.setAttribute('aria-pressed', String(on))
       else if (item?.note) el.setAttribute('title', item.note as string)
       else el.removeAttribute('title')
       el.setAttribute('data-shuttle-selected', String(on))
@@ -313,11 +314,10 @@ function installDecisionBridge(send: (type: string, payload?: Record<string, unk
   }
 
   document.addEventListener('click', event => {
-    const el = (event.target as Element)?.closest?.('[data-shuttle-decide], [data-shuttle-challenge], [data-shuttle-comment]')
+    const el = (event.target as Element)?.closest?.('[data-shuttle-decide], [data-shuttle-comment]')
     if (!el || isRange(el)) return
-    const decide = attr(el, 'data-shuttle-decide'), challenge = attr(el, 'data-shuttle-challenge'), comment = attr(el, 'data-shuttle-comment'), fiber = fiberOf(el)
+    const decide = attr(el, 'data-shuttle-decide'), comment = attr(el, 'data-shuttle-comment'), fiber = fiberOf(el)
     if (decide) api.decide(decide, { choice: valueOf(el), label: attr(el, 'data-label') ?? text(el.textContent), kind: attr(el, 'data-kind') ?? 'choice', fiber })
-    else if (challenge) api.decide(challenge, { choice: 'challenge', label: attr(el, 'data-claim') ?? text(el.textContent), kind: 'challenge', fiber })
     else if (comment) {
       const heading = el.closest('[data-shuttle-fiber], article, section, li, figure')?.querySelector('h1, h2, h3, h4, h5, h6, figcaption')
       api.comment(comment, attr(el, 'data-label') ?? heading?.textContent?.replace(/\s+/g, ' '), fiber)

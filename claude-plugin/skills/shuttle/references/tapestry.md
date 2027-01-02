@@ -182,9 +182,9 @@ A card can ask for a choice and take a comment in place. Mark up plain buttons; 
 </section>
 ```
 
-- `data-shuttle-decide` is the question's id, the same on each of its buttons, and `data-label` what the worker is told. Add `data-kind="hold"` to a button that stops the work. A range input with the same attribute sends its value (`data-unit`, and `data-shuttle-value-for="<id>"` on the element that shows it).
+- `data-shuttle-decide` is the question's id, the same on each of its buttons, and `data-label` what the worker is told. A range input with the same attribute sends its value (`data-unit`, and `data-shuttle-value-for="<id>"` on the element that shows it).
 - `data-shuttle-fiber` on the card names the thread the answer goes to; without it, the answer comes to this one.
-- Every card of buttons gets a Comment button by itself, named for the card's heading. For a card with nothing to choose, write `<button data-shuttle-comment="<id>">Comment</button>`. `data-shuttle-challenge="<id>"` with `data-claim` disputes a claim, and waits for them to say what they doubt.
+- Every card of buttons gets a Comment button by itself, named for the card's heading. For a card with nothing to choose, write `<button data-shuttle-comment="<id>">Comment</button>`.
 - What they pick or write waits under the page, each card with its own comment, until they press Send. The worker gets one message, and the page shows what was sent on every device. A page's script can offer the same through `window.shuttle` (`decide`, `comment`, `clear`, `onState`), but only the human can send.
 
 Use it for a real choice, and say on the card what happens if they don't answer. When the card is about another thread's work, take its numbers and claims from that thread's own words, with the scope they were given, and check them with it before the human sees the page: the answer lands there as the human's view of what your card said.

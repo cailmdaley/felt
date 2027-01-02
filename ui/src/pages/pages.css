@@ -318,6 +318,35 @@
 .pg-thread .ov-said { max-width: calc(760px - 2 * var(--ov-gutter)); }
 .pg-thread .ov-ancestor { box-sizing: border-box; max-width: 760px; }
 
+/* The Queue: one waiting thread's page at a time, the way through them in its bar. */
+.pg-queue { height: 100%; display: flex; flex-direction: column; background: var(--ws-paper); }
+.pg-queue-pane { flex: 1; min-height: 0; }
+.pg-queue-pane[hidden], .pg-queue-end[hidden], .pg-queue-btn[hidden], .pg-back[hidden], .pg-bar-title[hidden] { display: none; }
+.pg-queue-bar { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; }
+.pg-queue-btn {
+  appearance: none; flex: none; display: inline-flex; align-items: center; justify-content: center; min-width: 32px; min-height: 30px; padding: 0 9px;
+  border: 1px solid var(--ws-hairline); border-radius: var(--ws-control-radius); background: transparent; color: var(--ws-ink);
+  font: var(--type-note)/var(--leading-solid) var(--font-serif); white-space: nowrap; cursor: pointer;
+}
+.pg-queue-btn:hover, .pg-queue-btn:focus-visible { background: var(--ws-hover); outline: none; }
+.pg-queue-btn:disabled { opacity: 0.4; cursor: default; background: transparent; }
+.pg-queue-btn[aria-label] { padding-bottom: 4px; font-size: var(--type-title); }
+.pg-queue-place { flex: none; min-width: 4.5em; text-align: center; white-space: nowrap; color: var(--ws-ink-muted); font: var(--type-note)/var(--leading-ui) var(--font-serif); font-variant-numeric: tabular-nums; }
+.pg-queue-read { margin-left: auto; }
+.pg-queue-end { padding: 8px 12px; }
+.pg-queue-end > p { margin: 30vh 0 0; text-align: center; color: var(--ws-ink-muted); font: var(--type-title)/var(--leading-prose) var(--font-serif); }
+/* What it asks is why it is here: all of it, laid out as written. */
+.pg-queue .ov-said-text { display: block; overflow: visible; }
+.pg-queue .ov-said-text * { display: revert; margin: revert; padding: revert; }
+.pg-queue .ov-said-text > :first-child { margin-top: 0; }
+.pg-queue .ov-said-text > :last-child { margin-bottom: 0; }
+.pg-queue .ov-said-text :is(p, li) + :is(p, li)::before { content: none; }
+@media (max-width: 700px), (pointer: coarse) {
+  .pg-queue-btn { min-width: 40px; min-height: 36px; }
+  .pg-queue-place { min-width: 0; }
+  .ov-said .kbn-ch-opt { min-height: 36px; padding: 6px 12px; }
+}
+
 /* The standalone Channels page: the board's Channels view filling the page. */
 .pg-channels { box-sizing: border-box; height: 100%; display: flex; flex-direction: column; }
 .pg-channels-host { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
@@ -338,11 +367,17 @@
 }
 .pg-desk > .kbn-desk { display: flex; flex-direction: column; gap: 10px; flex: 1 1 auto; min-height: 0; }
 .pg-desk > .kbn-desk[hidden] { display: none; }
-/* Non-Rex (/desk on phone & browser) palette search bar. */
-.pg-desk-search {
-  position: relative;
-  flex: 0 0 auto;
+/* Non-Rex (/desk on phone & browser) palette search bar, and the way to the Queue. */
+.pg-desk-bar { flex: 0 0 auto; display: flex; align-items: stretch; gap: 8px; }
+.pg-desk-search { position: relative; flex: 1 1 auto; min-width: 0; }
+.pg-desk-bar > .pg-desk-queue:only-child { margin-left: auto; min-height: 28px; }
+.pg-desk-queue {
+  flex: 0 0 auto; display: inline-flex; align-items: center; padding: 0 12px;
+  border: 1px solid color-mix(in srgb, var(--kbn-owed-bright) 36%, transparent); border-radius: 3px;
+  background: color-mix(in srgb, var(--kbn-owed-bright) 12%, var(--kbn-sheet)); color: var(--kbn-ink);
+  font: var(--type-note)/var(--leading-ui) var(--font-serif); text-decoration: none; white-space: nowrap;
 }
+.pg-desk-queue:hover, .pg-desk-queue:focus-visible { background: color-mix(in srgb, var(--kbn-owed-bright) 22%, var(--kbn-sheet)); outline: none; }
 .pg-desk-search-input {
   box-sizing: border-box;
   width: 100%;
@@ -514,7 +549,7 @@
 .pg-desk-thread { min-width: 0; min-height: 0; outline: none; background: var(--ws-paper); }
 .pg-desk-thread > .pg-thread { height: 100%; }
 .pg-desk[data-split] { overflow: hidden; padding: 0; gap: 0; }
-.pg-desk[data-split] > :is(.pg-desk-search, .pg-status, .kbn-fleet-pulse) { display: none; }
+.pg-desk[data-split] > :is(.pg-desk-bar, .pg-status, .kbn-fleet-pulse) { display: none; }
 @media (min-width: 900px) {
   /* The Desk takes a third of the width until its divider is dragged (`--pg-rail`, DeskPage), never under 260px. */
   .pg-desk[data-split] { display: grid; grid-template-columns: clamp(260px, var(--pg-rail, 33.33%), 60%) 1px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); background: var(--ws-paper); }

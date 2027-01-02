@@ -111,7 +111,7 @@ With `~/.config/shuttle/people.json` active ([Who may call the daemon](../shuttl
 | --- | --- | --- |
 | `POST /transition` | owner-routed | Verdict write (tempered, discarded, awaiting review) |
 | `POST /attach` | local | Open a live worker or past-session viewer in local Rex/SSH tmux (`select_only: true` focuses an existing Rex window without launching/raising) |
-| `POST /go` | owner-routed | Show a fiber's live worker or view-only Rex place (`{fiber_id, origin, platform?, live_only?}`), or open a global Rex tab (`{"target": "desk"\|"map"\|"channels"}`). The Mac's app moves unless `platform` is `"ios"` or `client_id` names the Rex app that asked |
+| `POST /go` | owner-routed | Show a fiber's live worker or view-only Rex place (`{fiber_id, origin, platform?, live_only?}`), or open a global Rex tab (`{"target": "desk"\|"map"\|"channels"\|"queue"}`). The Mac's app moves unless `platform` is `"ios"` or `client_id` names the Rex app that asked |
 | `POST /go/link` | owner-routed | The same place as a link, moving no app (`{fiber_id, origin}` or `{"target": …}` → `{url, place}`). `url` is the session and tab as Rex's own Copy Tab Link writes them (`rex://session/session:<id>?window_id=window:<id>`), which opens wherever Rex has the owner's server among its hosts, or null when no link can lead there. On a phone that follows it to a page's tab, the page opens over the tab by itself as soon as Rex is on the screen there. With a target, `show` is the path and query of another of this daemon's pages (`/thread?f=…&view=tapestry`), which then opens there instead |
 | `POST /rex/page-focus` | local | iOS `page-holder.sh` Focus-In/tap hook opening loopback URLs in Rex's in-app browser and bouncing worker splits back to Chat; for two minutes after `/go/link` led to a tab, the daemon also looks for a phone showing it and opens what the link was for |
 | `GET /palette` | local (cached) | Entries and contextual lifecycle actions for Rex's `⌘P` palette (`session_id`, `window_id`, `block_id`); `show` is `open`, `finished` or `focused` for a part of it |
@@ -148,7 +148,7 @@ With `~/.config/shuttle/people.json` active ([Who may call the daemon](../shuttl
 | `GET /sessions/links` | host-routed | Batch lookup (≤ 50 sessions) for transcript availability and bridged `https://claude.ai/` Remote Control URLs |
 | `GET /state/composite` | fan-in | Local [`GET /state`](#fleet) plus per-origin remote snapshots |
 
-Outside `/api/v1`, `GET /` serves the board shell (`index.html`), and `GET /thread`, `/desk`, `/map`, `/channels` serve standalone pages (`pages.html`).
+Outside `/api/v1`, `GET /` serves the board shell (`index.html`), and `GET /thread`, `/desk`, `/queue`, `/map`, `/channels` serve standalone pages (`pages.html`).
 
 #### The operator files
 

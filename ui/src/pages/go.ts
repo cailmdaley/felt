@@ -31,6 +31,10 @@ export function go(
   )
 }
 
+/** Goes to a global page's tab in Rex; `went` false when Rex has none to show. */
+export const goToTab = (base: string, target: 'queue'): Promise<GoAnswer> =>
+  postDaemonJson<GoAnswer>(base, '/api/v1/go', { target }, 'Go failed')
+
 /**
  * Shows `fiber` in the Rex of the device in hand, the iPhone's under a finger
  * and the Mac's otherwise, and says what the reader would not see for

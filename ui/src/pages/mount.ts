@@ -31,6 +31,10 @@ export function mountPage(host: HTMLElement, route: PageRoute, base: string): vo
     const feed = new PageFeed(base)
     if (route.inRex) reportPageFocus(base, route.page, feed)
     draw('the Desk', import('./DeskPage.js'), ({ DeskPage }) => { host.append(new DeskPage(feed, { base, route, navigate }).el) }, feed)
+  } else if (route.page === 'queue') {
+    const feed = new PageFeed(base, undefined, { sends: true })
+    if (route.inRex) reportPageFocus(base, route.page, feed)
+    draw('the Queue', import('./QueuePage.js'), ({ QueuePage }) => { host.append(new QueuePage(feed, { base, route, navigate }).el) }, feed)
   } else if (route.page === 'channels') {
     const feed = new PageFeed(base, undefined, { sends: true, archive: true })
     if (route.inRex) reportPageFocus(base, route.page, feed)

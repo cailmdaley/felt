@@ -30,7 +30,7 @@ export function actedOn(): KanbanCard | undefined {
 const MOVES = ['click', 'contextmenu', 'keyup', 'focusin', 'focusout', 'popstate'] as const
 
 /**
- * Tells the daemon the card the global page `page` (`desk`, `channels`) acts
+ * Tells the daemon the card the global page `page` (`desk`, `queue`, `channels`) acts
  * on whenever it changes. Only a page that has the keyboard tells: it tells
  * again whenever it regains the window, so the copy last used wins where the
  * same page is open twice, and with each read its feed lands, which also

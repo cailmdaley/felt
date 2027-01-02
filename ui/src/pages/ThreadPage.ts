@@ -1,5 +1,5 @@
 import { bindAvoidKeyboard } from '@ui-sdk/core'
-import { wantOf, wantReach } from '../board/attention.js'
+import { wantOf, wantReach, type Waits } from '../board/attention.js'
 import { composeStream, fiberOf, runningIn, type Channel, type Item } from '../board/channels.js'
 import { clockTime } from '../sdk/civilDay.js'
 import { CONVERSATION_OPENING_CHANGED, type WorkerOpener } from '../board/conversationOpening.js'
@@ -56,6 +56,16 @@ export interface ThreadPageOptions {
   navigate(href: string): void
   /** The voice the page's dock follows, shared by every thread page the document shows. */
   voice: PageVoice
+  /** Set where the page is one of a sequence (the Queue). */
+  pager?: ThreadPager
+}
+
+/** What a thread page tells the sequence it stands in. */
+export interface ThreadPager {
+  /** The human answered this thread: a reply, a choice, a verdict, or its post put down. */
+  answered(): void
+  /** A passing word, which outlasts the page's turn on screen. */
+  say(text: string): void
 }
 
 export type ThreadMode = 'posts' | 'files' | 'changes' | 'swarm'
@@ -90,6 +100,14 @@ function rememberTapestryPath(uid: string, host: string, path: string): void {
   } catch {
     // Storage disabled or over quota: skip prefetch hint.
   }
+}
+
+/** All a constitution's wait says: its question or post whole, and for a close its review note and its outcome. */
+function wantWords(card: KanbanCard, waits: Waits): { text: string; at: number } | undefined {
+  const want = wantOf(card, waits)
+  if (!want) return undefined
+  const text = want.kind === 'review' ? [...new Set([card.reviewMark?.note, want.line?.text ?? card.outcome].map(part => part?.trim()).filter(Boolean))].join('\n\n') : want.text
+  return text ? { text, at: want.at } : undefined
 }
 
 const fiberPath = (card: KanbanCard): string => {
@@ -209,7 +227,7 @@ export class ThreadPage {
       const current = this.card()
       if (!this.disposed && !this.asleep && current && isAgentCard(current)) this.paintDock(current)
     })
-    this.startWorker = createWorkerStarter(opts.base, {
+    const start = createWorkerStarter(opts.base, {
       confirmCut: card => this.acts.confirmCut(card),
       onStarted: () => {
         if (this.mode === 'posts') {
@@ -220,12 +238,17 @@ export class ThreadPage {
       },
       onError: message => this.say(message),
     })
+    this.startWorker = async (card, mode, message, word, images) => {
+      const sent = await start(card, mode, message, word, images)
+      if (sent && (message || images.length)) { if (opts.pager) this.say(`Sent to ${slug(card)}`); this.answered(card) }
+      return sent
+    }
     this.openWorker = workerOpener(opts.base, message => this.say(message))
     this.el.className = 'pg-thread'
     this.status.className = 'pg-status'
 
     this.consoleAct = new ConversationConsole({ base: opts.base, openWorker: this.openWorker, say: text => this.say(text) }).button(() => this.card(), 'ws-doc-button pg-console')
-    this.acts = new PageActions({ base: opts.base, target: () => this.asleep ? undefined : this.card(), say: text => this.say(text), changed: () => this.feed.refresh(), bareKeys: true })
+    this.acts = new PageActions({ base: opts.base, target: () => this.asleep ? undefined : this.card(), say: text => this.say(text), landed: (card, act) => { if (act !== 'new_session') this.answered(card) }, changed: () => this.feed.refresh(), bareKeys: true })
     this.verbs = this.buildVerbs(() => this.card())
 
     this.nav.className = 'pg-nav'
@@ -300,7 +323,7 @@ export class ThreadPage {
       clearLine: item => this.markLineRead(item),
       answerQuestion: (item, done) => {
         if (item.card.ask?.text?.trim()) this.acts.run(item.card, 'ask-clear')
-        else this.feed.board.clear(fiberOf(item.card))
+        else { this.feed.board.clear(fiberOf(item.card)); this.answered(item.card) }
         done.disabled = false
       },
       verdict: (item, target, done) => {
@@ -311,7 +334,7 @@ export class ThreadPage {
       inPlace: true,
       onRedraw: () => this.render(),
       decisionFor: item => this.feed.board.decisionsFor(fiberOf(item.card))[item.id],
-      onChoose: (item, option) => this.chooseInline(item, option),
+      onChoose: (item, option) => this.choose(item.card, item.id, option),
       decisionsFor: card => this.decisionHostFor(card),
     })
     this.stream.el.classList.add('pg-posts-scroll')
@@ -380,6 +403,19 @@ export class ThreadPage {
   fill(words: string): void {
     if (this.workerActions) this.workerActions.add(words)
     else this.words = words
+  }
+
+  /** Stands `bar` in the page's bar in place of its way back and its name, which its head says too. */
+  seat(bar: HTMLElement): void {
+    this.backBtn.hidden = this.navTitle.hidden = true
+    this.nav.prepend(bar)
+  }
+
+  /** Whether its message box holds words or images not sent. */
+  get drafting(): boolean { return !!this.workerActions?.said }
+
+  private answered(card: KanbanCard): void {
+    if (fiberOf(card) === this.fiber.uid) this.opts.pager?.answered()
   }
 
   /** Its own card, as the feed's last read has it. */
@@ -1006,6 +1042,7 @@ export class ThreadPage {
   private markLineRead({ card }: Item): void {
     const board = this.feed.board, want = wantOf(card, board.waiting)
     if (want && want.kind !== 'ask') board.putDown([{ uid: fiberOf(card), at: wantReach(card, want, board.waiting), post: want.kind === 'post' }])
+    if (want?.kind === 'post') this.answered(card)
   }
 
   private checkAutoAdvance(card: KanbanCard): void {
@@ -1039,7 +1076,17 @@ export class ThreadPage {
       },
       lead: card => this.leads.of(card),
       refresh: () => { void feed.sends.refresh() },
-      said: card => { const root = feed.index.rootOf(card); return lastSaid(card, feed.index, feed.board.records([root.uid ?? root.id])) },
+      said: card => {
+        const own = this.opts.pager && fiberOf(card) === this.fiber.uid ? wantWords(card, feed.board.waiting) : undefined
+        if (own) return own
+        const root = feed.index.rootOf(card)
+        return lastSaid(card, feed.index, feed.board.records([root.uid ?? root.id]))
+      },
+      choices: card => {
+        const line = wantOf(card, feed.board.waiting)?.line, root = feed.index.rootOf(card)
+        const options = line && feed.board.records([fiberOf(root)]).find(record => record.id === line.id)?.options
+        return line && options?.length ? { options, chosen: feed.board.decisionsFor(fiberOf(card))[line.id], choose: option => this.choose(card, line.id, option) } : undefined
+      },
       waits: () => feed.board.waiting,
       decisions: card => this.decisionHostFor(card),
       seen: file => markSeen([file]),
@@ -1099,26 +1146,24 @@ export class ThreadPage {
       board: this.feed.board,
       cards: () => this.feed.cards,
       refresh: () => this.feed.refresh(),
+      answered: () => this.answered(card),
     })
   }
 
-  private async chooseInline(item: Item, option: BoardOption | 'challenge'): Promise<void> {
-    if (option === 'challenge') {
-      const quote = item.text ? item.text.split('\n')[0].slice(0, 160) : slug(item.card)
-      this.fill(`> ${quote}\n`)
-      return
-    }
-    const uid = fiberOf(item.card), now = Date.now()
+  /** Sends the choice picked on the line `id` to its thread. */
+  private async choose(card: KanbanCard, id: string, option: BoardOption): Promise<void> {
+    const uid = fiberOf(card), now = Date.now()
     try {
       await postDecisions(this.opts.base, {
         fiber_id: uid,
-        origin: item.card.originId,
-        decisions: [{ id: item.id, choice: option.id, label: option.label, kind: 'choice', ...(option.mode ? { mode: option.mode } : {}), ...(option.default ? { default: true } : {}) }],
+        origin: card.originId,
+        decisions: [{ id, choice: option.id, label: option.label, kind: 'choice', ...(option.mode ? { mode: option.mode } : {}), ...(option.default ? { default: true } : {}) }],
         deliver: true,
         clear_ask: true,
       })
-      this.feed.board.applyDecisions(uid, [{ id: item.id, choice: option.id, label: option.label, kind: 'choice', mode: option.mode, delivered: true, at: now }])
-      this.say(`Sent “${option.label}” to ${slug(item.card)}.`)
+      this.feed.board.applyDecisions(uid, [{ id, choice: option.id, label: option.label, kind: 'choice', mode: option.mode, delivered: true, at: now }])
+      this.say(`Sent “${option.label}” to ${slug(card)}.`)
+      this.answered(card)
       this.feed.refresh()
     } catch (error) {
       this.say(`Could not record choice: ${error instanceof Error ? error.message : String(error)}`)
@@ -1128,6 +1173,7 @@ export class ThreadPage {
   /** A passing word at the foot of the page, over it: what `go` could not do. */
   private say(text: string): void {
     if (this.disposed) return
+    if (this.opts.pager) { this.opts.pager.say(text); return }
     clearTimeout(this.saidTimer)
     this.said.textContent = text
     this.said.hidden = false

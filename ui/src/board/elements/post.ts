@@ -19,8 +19,8 @@ export interface PostParts {
   previews?: HTMLElement
   /** Existing recorded decision for this item's options, if any. */
   chosen?: StoredDecision
-  /** Called when the human picks an inline option or challenges the premise. */
-  onChoose?: (option: BoardOption | 'challenge') => Promise<void> | void
+  /** Called when the human picks an inline option. */
+  onChoose?: (option: BoardOption) => Promise<void> | void
   /** Jump to the correcting post that supersedes this one. */
   onJumpCorrection?: (recordId: string) => void
 }
@@ -30,6 +30,33 @@ const el = (tag: string, className: string, text?: string): HTMLElement => {
   node.className = className
   if (text !== undefined) node.textContent = text
   return node
+}
+
+/** The choices a line offers, the one picked marked; without `onChoose` they only show. */
+export function optionChips(options: readonly BoardOption[], name: string, chosen?: StoredDecision, onChoose?: PostParts['onChoose']): HTMLElement {
+  const choices = el('div', 'kbn-ch-options')
+  choices.setAttribute('role', 'group')
+  choices.setAttribute('aria-label', `Choices for ${name}`)
+  for (const option of options) {
+    const btn = document.createElement('button')
+    btn.type = 'button'
+    btn.className = 'kbn-ch-opt'
+    const picked = chosen?.choice === option.id
+    btn.toggleAttribute('data-selected', picked)
+    btn.toggleAttribute('data-default', !!option.default)
+    if (option.mode) btn.dataset.mode = option.mode
+    btn.setAttribute('aria-pressed', String(picked))
+    btn.textContent = option.default && !picked ? `${option.label} · running` : picked ? `${option.label} ✓` : option.label
+    btn.title = option.mode === 'hold' ? 'Waiting for your call' : option.default ? 'Already running unless you pick another' : 'Send this answer'
+    btn.addEventListener('click', event => {
+      event.stopPropagation()
+      if (!onChoose) return
+      btn.disabled = true
+      void Promise.resolve(onChoose(option)).finally(() => { btn.disabled = false })
+    })
+    choices.append(btn)
+  }
+  return choices
 }
 
 /**
@@ -96,41 +123,7 @@ export function post(item: Item, { now, dot, open, grouped = false, actions = []
     body.append(text)
   }
   if (item.options?.length) {
-    const choices = el('div', 'kbn-ch-options')
-    choices.setAttribute('role', 'group')
-    choices.setAttribute('aria-label', `Choices for ${name}`)
-    for (const option of item.options) {
-      const btn = document.createElement('button')
-      btn.type = 'button'
-      btn.className = 'kbn-ch-opt'
-      const picked = chosen?.choice === option.id
-      btn.toggleAttribute('data-selected', picked)
-      btn.toggleAttribute('data-default', !!option.default)
-      if (option.mode) btn.dataset.mode = option.mode
-      btn.setAttribute('aria-pressed', String(picked))
-      btn.textContent = option.default && !picked ? `${option.label} · running` : picked ? `${option.label} ✓` : option.label
-      btn.title = option.mode === 'hold' ? 'Waiting for your call' : option.default ? 'Default already running — tap to keep or pick another to bend' : 'Tap to choose'
-      btn.addEventListener('click', event => {
-        event.stopPropagation()
-        if (!onChoose) return
-        btn.disabled = true
-        void Promise.resolve(onChoose(option)).finally(() => { btn.disabled = false })
-      })
-      choices.append(btn)
-    }
-    if (onChoose) {
-      const challenge = document.createElement('button')
-      challenge.type = 'button'
-      challenge.className = 'kbn-ch-opt kbn-ch-opt-challenge'
-      challenge.textContent = '⚑ Challenge premise'
-      challenge.title = 'Push back on the framing instead of picking an option'
-      challenge.addEventListener('click', event => {
-        event.stopPropagation()
-        void onChoose('challenge')
-      })
-      choices.append(challenge)
-    }
-    body.append(choices)
+    body.append(optionChips(item.options, name, chosen, onChoose))
   }
   if (previews) body.append(previews)
   row.append(dot, body)

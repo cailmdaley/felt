@@ -694,13 +694,9 @@ export class ChannelsView implements BoardViewPlugin {
   private openLine(card: KanbanCard, from: string | null = null): void {
     this.leaveFor(from, () => this.ctx?.workspace?.openFromDesk(card))
   }
-  private async chooseInline(item: Item, option: BoardOption | 'challenge'): Promise<void> {
+  private async chooseInline(item: Item, option: BoardOption): Promise<void> {
     const ctx = this.ctx
     if (!ctx) return
-    if (option === 'challenge') {
-      this.openLine(item.card, `item:${item.id}`)
-      return
-    }
     const uid = fiberOf(item.card), now = Date.now()
     try {
       await postDecisions(ctx.shuttleBase, {

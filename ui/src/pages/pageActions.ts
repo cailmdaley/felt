@@ -53,7 +53,9 @@ export interface PageActionsOptions {
   target(): KanbanCard | undefined
   /** A passing word to the human: what was done, or why it was not. */
   say(text: string): void
-  /** An act landed: read the board again. */
+  /** An act was taken, and not refused. */
+  landed?(card: KanbanCard, act: PageAct): void
+  /** An act was answered: read the board again. */
   changed(): void
   /** Whether the board's bare letters are the keys for its verdicts and rest, outside a text field, and what it draws for them in place of their ⌥⌘ chords. */
   bareKeys: boolean
@@ -177,6 +179,7 @@ export class PageActions {
       try {
         await post()
         this.opts.say(`${done}: ${slug(card)}`)
+        this.opts.landed?.(card, act)
       } catch (error) {
         this.opts.say(`${pageActSpec(card, act).label} failed on ${slug(card)}: ${error instanceof Error ? error.message : String(error)}`)
       }

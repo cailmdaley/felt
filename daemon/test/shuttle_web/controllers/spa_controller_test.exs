@@ -104,6 +104,10 @@ defmodule ShuttleWeb.SpaControllerTest do
       assert {channels.status, channels.resp_body} == {200, "the pages"}
       assert redirected_to(get(local_conn(), "/channels/")) == "/channels"
 
+      queue = get(local_conn(), "/queue?in=rex")
+      assert {queue.status, queue.resp_body} == {200, "the pages"}
+      assert redirected_to(get(local_conn(), "/queue/")) == "/queue"
+
       # pages.html emits a weak ETag and answers 304 Not Modified on a matching If-None-Match.
       [etag] = get_resp_header(desk, "etag")
       assert get_resp_header(desk, "cache-control") == ["no-cache"]

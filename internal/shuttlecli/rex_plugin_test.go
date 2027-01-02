@@ -279,7 +279,7 @@ func TestRexPluginMovesTheAppThatAsked(t *testing.T) {
 		"/api/v1/capture": `{"spawned":true}`,
 	})
 
-	for _, action := range []string{"shuttle_desk", "shuttle_map", "shuttle_channels"} {
+	for _, action := range []string{"shuttle_desk", "shuttle_map", "shuttle_channels", "shuttle_queue"} {
 		if err := app.run(action); err != nil {
 			t.Fatal(err)
 		}

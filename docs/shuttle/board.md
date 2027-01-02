@@ -44,6 +44,8 @@ Each card is its top-level's thread row (state dot, slug, what it wants or last 
 
 On the Desk page (`/desk`, the Desk tab in Rex), drag a card or a member's row with the mouse. The sections that take it say what a drop there does, and **Temper** and **Discard** appear at the foot of the window.
 
+The Queue (`/queue`, **Queue** beside the Desk's search, or the Queue tab in Rex, `⌥⌘4`) goes through what waits on you one thread at a time: what it asks or says, its tapestry, and its reply box. Replying, picking a choice, giving a verdict or **Mark read** moves on to the next; `j` and `k` (or `→` and `←`) step without answering, and what you pass over comes round again at the end.
+
 | Drop on | What happens |
 | --- | --- |
 | **Working** | A new worker starts. A paused schedule runs now and resumes. |

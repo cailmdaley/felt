@@ -1,13 +1,13 @@
 /**
  * A page's address. Served by the daemon, the page is the path's one segment:
  * `/thread?f=<uid>@<host>[&in=rex|map][&from=map]`, or a global page: `/desk`,
- * `/map` or `/channels` (`[?in=rex]`). Opened over file:// (the harness), it is
+ * `/queue`, `/map` or `/channels` (`[?in=rex]`). Opened over file:// (the harness), it is
  * the `page` parameter: `index.html?page=thread&f=…` or `index.html?page=desk`.
  * `in=rex` says the page stands in a Rex pane, where going to a fiber moves Rex
  * rather than the page; `in=map` says it stands in the Fleet Map's panel, where
  * going to a fiber moves the whole tab. `from=map` says the reader came from
  * the map, which its back returns to. On the Desk, `f` names the thread open
- * beside it, and `new` opens its new-thread form, with the words it holds. On
+ * beside it, and on the Queue the one shown; `new` opens the Desk's new-thread form, with the words it holds. On
  * a thread, `say` puts the words it holds in the message box, unsent, and
  * `view=tapestry` opens on its tapestry where it would open on its posts.
  */
@@ -62,7 +62,7 @@ export function fiberHref(href: string, fiber: { uid: string; host: string }, fr
   return url.href
 }
 
-/** The address of the global page `page` (`desk`, `map`, `channels`), from any page at `href`, naming `fiber` or none. */
+/** The address of the global page `page` (`desk`, `queue`, `map`, `channels`), from any page at `href`, naming `fiber` or none. */
 export function pageHref(href: string, page: string, fiber?: { uid: string; host: string }): string {
   const url = new URL(href)
   if (fiber) url.searchParams.set('f', `${fiber.uid}@${fiber.host}`)

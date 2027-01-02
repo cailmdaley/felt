@@ -1023,7 +1023,7 @@ defmodule Shuttle.Terminal.RexLayoutTest do
       assert hd(state1.order) == desk_sid
       assert state1.order == [desk_sid, existing_sid]
       assert state1.sessions[desk_sid].label == "Desk"
-      assert [desk_block, map_block, channels_block] = blocks(desk_sid)
+      assert [desk_block, map_block, channels_block, queue_block] = blocks(desk_sid)
       assert desk_block["block_id"] == desk_bid
       assert desk_block["window_id"] == desk_wid
       assert RexPages.page?(desk_block)
@@ -1033,6 +1033,8 @@ defmodule Shuttle.Terminal.RexLayoutTest do
       assert channels_block["block_id"] == doc1["channels"]["page_block_id"]
       assert doc1["channels"]["url"] == "http://hub.test:4000/channels?in=rex"
       assert RexPages.page?(channels_block)
+      assert queue_block["block_id"] == doc1["queue"]["page_block_id"]
+      assert doc1["queue"]["url"] == "http://hub.test:4000/queue?in=rex"
 
       assert Enum.any?(FakeRex.calls(), fn {_cmd, args, opts} ->
                "session.create" in args and

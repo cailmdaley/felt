@@ -1,7 +1,7 @@
-// Service Worker for Shuttle pages (/desk, /thread, /channels, /map).
+// Service Worker for Shuttle pages (/desk, /queue, /thread, /channels, /map).
 //
 // Stale-while-revalidate for the shared pages.html shell (keyed by /desk so
-// warming one page warms all four), cache-first for content-hashed /assets/*
+// warming one page warms them all), cache-first for content-hashed /assets/*
 // and /fonts/*, the browser's HTTP cache for images (/api/v1/file), and full
 // network passthrough for the rest of /api/* and everything else.
 // When the background shell refresh observes a new ETag (a freshly deployed
@@ -9,7 +9,7 @@
 const SHELL_CACHE = 'shuttle-pages-shell-v1'
 const ASSETS_CACHE = 'shuttle-pages-assets-v1'
 const SHELL_KEY = '/desk'
-const PAGE_PATHS = new Set(['/desk', '/thread', '/channels', '/map'])
+const PAGE_PATHS = new Set(['/desk', '/queue', '/thread', '/channels', '/map'])
 
 self.addEventListener('install', event => {
   event.waitUntil(self.skipWaiting())

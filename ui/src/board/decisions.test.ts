@@ -77,16 +77,17 @@ describe('DecisionTray', () => {
     tray.dispose()
   })
 
-  it('holds a challenge until it says what is doubted', async () => {
-    const { posted, open } = page(), { tray } = open()
-    tray.stage({ id: 'ia', choice: 'challenge', label: 'Linear fits without bias', kind: 'challenge' })
-    tray.stage({ id: 'cut', choice: '0.3', label: 'kmax 0.3' })
+  it('says the page is answered only when its own thread got something and nothing is left', async () => {
+    const { posted, host, open } = page(), { tray } = open()
+    const answered = vi.fn()
+    host.answered = answered
+    tray.stage({ id: 'cut', choice: '5', fiber: 'somewhere/else' })
     await tray.send()
-    expect(posted.map(body => body.decisions)).toEqual([[{ id: 'cut', choice: '0.3', label: 'kmax 0.3' }]])
-    expect(notes(tray)).toHaveLength(1)
-    type(notes(tray)[0], 'not on the new skies')
+    expect(posted).toHaveLength(1)
+    expect(answered).not.toHaveBeenCalled()
+    tray.stage({ id: 'ia', choice: 'linear' })
     await tray.send()
-    expect(posted[1].decisions).toEqual([expect.objectContaining({ id: 'ia', kind: 'challenge', note: 'not on the new skies' })])
+    expect(answered).toHaveBeenCalledOnce()
     tray.dispose()
   })
 
@@ -271,7 +272,7 @@ describe('post inline choices and corrections', () => {
     createdAt: '2026-12-30T00:00:00Z', modifiedAt: '2026-12-31T00:00:00Z',
   } as KanbanCard
 
-  it('renders inline options with default-running hint, challenge button, and correction link', () => {
+  it('renders inline options with default-running hint and correction link', () => {
     const onChoose = vi.fn()
     const onJumpCorrection = vi.fn()
     const dot = document.createElement('span')
@@ -304,11 +305,9 @@ describe('post inline choices and corrections', () => {
     expect(onJumpCorrection).toHaveBeenCalledWith('rec-2')
 
     const opts = [...row.querySelectorAll<HTMLButtonElement>('.kbn-ch-opt')]
-    expect(opts.map(b => b.textContent)).toEqual(['Linear IA · running', 'Spline IA', '⚑ Challenge premise'])
+    expect(opts.map(b => b.textContent)).toEqual(['Linear IA · running', 'Spline IA'])
     opts[1].click()
     expect(onChoose).toHaveBeenCalledWith({ id: 'spline', label: 'Spline IA', mode: 'hold' })
-    opts[2].click()
-    expect(onChoose).toHaveBeenCalledWith('challenge')
   })
 })
 

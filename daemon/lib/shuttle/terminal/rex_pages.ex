@@ -63,7 +63,7 @@ defmodule Shuttle.Terminal.RexPages do
     if [ -n "$local_base" ]; then
       printf '\\n'
       row=5
-      for pair in "Desk:${local_base}/desk" "Channels:${local_base}/channels" "Map:${local_base}/map"; do
+      for pair in "Desk:${local_base}/desk" "Queue:${local_base}/queue" "Channels:${local_base}/channels" "Map:${local_base}/map"; do
         lbl=${pair%%:*}; u=${pair#*:}
         [ "$u" = "$open_url" ] && continue
         printf '  \\033]8;;%s\\033\\\\%s\\033]8;;\\033\\\\\\n' "$u" "$lbl"
@@ -254,7 +254,7 @@ defmodule Shuttle.Terminal.RexPages do
   def url(base, uid, host_id \\ Shuttle.Poller.own_host_id()),
     do: "#{base}/thread?f=#{enc(uid)}@#{enc(host_id)}&in=rex"
 
-  @surfaces [desk: "Desk", map: "Fleet Map", channels: "Channels"]
+  @surfaces [desk: "Desk", map: "Fleet Map", channels: "Channels", queue: "Queue"]
 
   @doc """
   The global pages, in tab order with their labels. Rex holds them as the
