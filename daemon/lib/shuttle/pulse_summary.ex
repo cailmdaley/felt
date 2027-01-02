@@ -15,7 +15,7 @@ defmodule Shuttle.PulseSummary do
   alias Shuttle.{
     Board,
     BoardFamily,
-    BuildInfo,
+    BuildStamp,
     Palette,
     Poller,
     Quota,
@@ -47,7 +47,7 @@ defmodule Shuttle.PulseSummary do
             :miss ->
               now_ms = System.system_time(:millisecond)
               own_host = safe_own_host()
-              own_sha = short_sha(BuildInfo.git_sha())
+              own_sha = short_sha(BuildStamp.git_sha())
               snapshots = safe_remote_snapshots()
               threads = safe_threads()
               records = safe_board_records(now_ms)
@@ -265,6 +265,7 @@ defmodule Shuttle.PulseSummary do
 
   defp snapshot_short_sha(_), do: nil
 
+  defp short_sha("unknown"), do: nil
   defp short_sha(sha) when is_binary(sha) and byte_size(sha) >= 7, do: String.slice(sha, 0, 7)
   defp short_sha(sha) when is_binary(sha) and sha != "", do: sha
   defp short_sha(_), do: nil

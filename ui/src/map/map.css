@@ -2515,7 +2515,7 @@ html.map-page body {
   background: color-mix(in srgb, var(--slab) 94%, transparent);
   border: 1px solid var(--hud-line);
   color: var(--hud);
-  font: 500 11px/1.2 var(--font-mono);
+  font: 500 var(--type-meta)/var(--leading-tight) var(--font-mono);
   white-space: nowrap;
   pointer-events: none;
   opacity: 0;
@@ -2540,8 +2540,7 @@ html.map-page body {
   -webkit-backdrop-filter: blur(6px);
   border: 1px solid rgba(114, 224, 245, 0.45);
   color: var(--hud);
-  font: 500 11px/1.25 var(--font-mono);
-  letter-spacing: 0.01em;
+  font: 500 var(--type-meta)/var(--leading-tight) var(--font-mono);
   white-space: nowrap;
   pointer-events: auto;
   cursor: pointer;

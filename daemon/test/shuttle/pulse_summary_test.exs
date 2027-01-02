@@ -149,4 +149,13 @@ defmodule Shuttle.PulseSummaryTest do
     assert fuel.antigravity.remaining_pct == 61.4
     assert fuel.copilot == nil
   end
+
+  test "build ignores unknown own build SHA instead of flagging every peer as skewed" do
+    snapshots = %{
+      "node-a" => %{stale: false, snapshot: %{"build" => %{"git_short_sha" => "abc1234"}}}
+    }
+
+    pulse = PulseSummary.build("hub-a", "unknown", snapshots, [], [], %{}, @now)
+    assert pulse.hosts == %{up: 2, total: 2, skewed: [], unreachable: []}
+  end
 end

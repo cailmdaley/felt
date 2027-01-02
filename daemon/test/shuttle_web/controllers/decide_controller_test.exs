@@ -59,6 +59,13 @@ defmodule ShuttleWeb.DecideControllerTest do
         "decision" => %{"id" => "temp", "choice" => ""}
       },
       %{
+        "id" => "s1",
+        "kind" => "skeptic",
+        "fiber" => "U1",
+        "timestamp" => 300,
+        "skeptic" => %{"verdict" => "caveat", "holes" => ["historical entry"]}
+      },
+      %{
         "id" => "p1",
         "kind" => "post",
         "fiber" => "U1",
