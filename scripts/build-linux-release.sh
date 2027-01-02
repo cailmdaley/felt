@@ -95,12 +95,18 @@ echo "build-linux-release: daemon release in $image" >&2
 "$runtime" run --rm "${platform[@]}" ${limits[@]+"${limits[@]}"} \
   -v "$tree:$tree" -v "$common:$common" -v "$out:/out" -v "$cache:/cache" \
   -e MIX_DEPS_PATH=/cache/deps -e MIX_BUILD_ROOT=/cache/_build -e HEX_HOME=/cache/hex \
-  -e SHUTTLE_VERSION="${SHUTTLE_VERSION:-}" -e COMMIT="$(git -C "$tree" rev-parse HEAD)" -w "$tree/daemon" "$image" bash -euc '
+  -e SHUTTLE_VERSION="${SHUTTLE_VERSION:-}" -e COMMIT="$(git -C "$tree" rev-parse HEAD)" \
+  -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -w "$tree/daemon" "$image" bash -euc '
+    trap "rm -f lib/shuttle/build_info.ex; rm -rf /out/rel" EXIT
     sh ../scripts/build-daemon-release.sh /out/rel
     grep -q "\"$COMMIT\"" lib/shuttle/build_info.ex || { echo "build_info.ex does not name $COMMIT" >&2; exit 1; }
+    rm -f lib/shuttle/build_info.ex
     /out/rel/bin/shuttled eval "32 = byte_size(:crypto.hash(:sha256, \"x\"))"
     bash ../scripts/check-glibc-floor.sh /out/rel
     tar -C /out/rel -czf /out/rel.tar.gz .
+    if [ "$(id -u)" -eq 0 ] && [ "${HOST_UID:-0}" -ne 0 ]; then
+      chown "$HOST_UID:$HOST_GID" /out/rel.tar.gz 2>/dev/null || true
+    fi
     rm -rf /out/rel
     echo "build-linux-release: container CPU time (user, system; shell then children):" >&2
     times >&2
