@@ -67,7 +67,7 @@ const (
 func (p *Prober) Collect(ctx context.Context, host string, now time.Time, noNetwork bool) *Report {
 	report := &Report{Host: host, CheckedAt: now.UTC().Format(time.RFC3339)}
 	var wg sync.WaitGroup
-	wg.Go(func() { report.Claude = p.probeClaude(ctx, noNetwork) })
+	wg.Go(func() { report.Claude = p.probeClaude(ctx, now, noNetwork) })
 	wg.Go(func() { report.Antigravity = p.probeAntigravity(ctx, noNetwork) })
 	wg.Go(func() { report.Copilot = p.probeCopilot(ctx, noNetwork) })
 	wg.Wait()

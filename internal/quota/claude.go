@@ -24,10 +24,31 @@ type Claude struct {
 
 type claudeCredentialsFile struct {
 	ClaudeAiOauth *struct {
-		AccessToken      string `json:"accessToken"`
-		SubscriptionType string `json:"subscriptionType"`
-		RateLimitTier    string `json:"rateLimitTier"`
+		AccessToken           string `json:"accessToken"`
+		RefreshToken          string `json:"refreshToken"`
+		ExpiresAt             int64  `json:"expiresAt"`
+		RefreshTokenExpiresAt int64  `json:"refreshTokenExpiresAt"`
+		SubscriptionType      string `json:"subscriptionType"`
+		RateLimitTier         string `json:"rateLimitTier"`
 	} `json:"claudeAiOauth"`
+}
+
+type claudeCredentials struct {
+	token                 string
+	refreshToken          string
+	expiresAt             int64
+	refreshTokenExpiresAt int64
+	plan                  string
+}
+
+func (c claudeCredentials) hasValidRefreshToken(now time.Time) bool {
+	if c.refreshToken == "" {
+		return false
+	}
+	if c.refreshTokenExpiresAt <= 0 {
+		return true
+	}
+	return now.UnixMilli() < c.refreshTokenExpiresAt
 }
 
 type claudeUsageWindowPayload struct {
@@ -56,20 +77,20 @@ type claudeUsagePayload struct {
 	} `json:"limits"`
 }
 
-func (p *Prober) readClaudeCredentials(ctx context.Context) (token, plan string) {
+func (p *Prober) readClaudeCredentials(ctx context.Context) claudeCredentials {
 	if raw := p.readClaudeCredentialsFile(); len(raw) > 0 {
-		if tok, p := parseClaudeCredentials(raw); tok != "" {
-			return tok, p
+		if creds := parseClaudeCredentials(raw); creds.token != "" {
+			return creds
 		}
 	}
 	if p.GOOS == "darwin" {
 		if raw := p.readClaudeKeychain(ctx); len(raw) > 0 {
-			if tok, p := parseClaudeCredentials(raw); tok != "" {
-				return tok, p
+			if creds := parseClaudeCredentials(raw); creds.token != "" {
+				return creds
 			}
 		}
 	}
-	return "", ""
+	return claudeCredentials{}
 }
 
 func (p *Prober) readClaudeCredentialsFile() []byte {
@@ -101,15 +122,19 @@ func (p *Prober) readClaudeKeychain(ctx context.Context) []byte {
 	return bytes.TrimSpace(out)
 }
 
-func parseClaudeCredentials(data []byte) (token, plan string) {
+func parseClaudeCredentials(data []byte) claudeCredentials {
 	var creds claudeCredentialsFile
 	if err := json.Unmarshal(data, &creds); err != nil || creds.ClaudeAiOauth == nil {
-		return "", ""
+		return claudeCredentials{}
 	}
 	oauth := creds.ClaudeAiOauth
-	token = strings.TrimSpace(oauth.AccessToken)
-	plan = normalizeClaudePlan(oauth.RateLimitTier, oauth.SubscriptionType)
-	return token, plan
+	return claudeCredentials{
+		token:                 strings.TrimSpace(oauth.AccessToken),
+		refreshToken:          strings.TrimSpace(oauth.RefreshToken),
+		expiresAt:             oauth.ExpiresAt,
+		refreshTokenExpiresAt: oauth.RefreshTokenExpiresAt,
+		plan:                  normalizeClaudePlan(oauth.RateLimitTier, oauth.SubscriptionType),
+	}
 }
 
 func normalizeClaudePlan(tier, subType string) string {
@@ -120,29 +145,41 @@ func normalizeClaudePlan(tier, subType string) string {
 	return strings.TrimSpace(subType)
 }
 
-func (p *Prober) probeClaude(ctx context.Context, noNetwork bool) *Claude {
-	token, plan := p.readClaudeCredentials(ctx)
-	if token == "" {
+func (p *Prober) probeClaude(ctx context.Context, now time.Time, noNetwork bool) *Claude {
+	creds := p.readClaudeCredentials(ctx)
+	if creds.token == "" {
 		return &Claude{Status: "unauthenticated", Authenticated: false}
 	}
 	if noNetwork {
-		return &Claude{Status: "offline", Authenticated: true, Plan: plan}
+		return &Claude{Status: "offline", Authenticated: true, Plan: creds.plan}
 	}
 
 	code, body, err := p.get(ctx, cmp.Or(p.ClaudeURL, defaultClaudeURL), map[string]string{
-		"Authorization":  "Bearer " + token,
+		"Authorization":  "Bearer " + creds.token,
 		"anthropic-beta": "oauth-2025-04-20",
 		"Accept":         "application/json",
 		"User-Agent":     "claude-code/2.1.0",
 	})
 	if err != nil {
-		return &Claude{Status: "error", Authenticated: true, Plan: plan, Error: err.Error()}
+		return &Claude{Status: "error", Authenticated: true, Plan: creds.plan, Error: err.Error()}
 	}
 	if code == http.StatusUnauthorized {
+		// Short-lived OAuth access tokens expire on hosts with no recent Claude
+		// session while the refresh token remains valid for weeks. Do not
+		// rotate Claude Code's refresh token out from under it; report a stale
+		// cached token instead of claiming the host is logged out.
+		if creds.hasValidRefreshToken(now) && (creds.expiresAt <= 0 || now.UnixMilli() >= creds.expiresAt) {
+			return &Claude{
+				Status:        "error",
+				Authenticated: true,
+				Plan:          creds.plan,
+				Error:         "cached OAuth access token expired (refresh token valid; refreshes on next claude run)",
+			}
+		}
 		return &Claude{
 			Status:        "unauthenticated",
 			Authenticated: false,
-			Plan:          plan,
+			Plan:          creds.plan,
 			Error:         httpStatusError(code, body),
 		}
 	}
@@ -150,21 +187,21 @@ func (p *Prober) probeClaude(ctx context.Context, noNetwork bool) *Claude {
 		return &Claude{
 			Status:        "error",
 			Authenticated: true,
-			Plan:          plan,
+			Plan:          creds.plan,
 			Error:         httpStatusError(code, body),
 		}
 	}
 
 	var payload claudeUsagePayload
 	if err := json.Unmarshal(body, &payload); err != nil {
-		return &Claude{Status: "error", Authenticated: true, Plan: plan, Error: fmt.Sprintf("invalid JSON response: %v", err)}
+		return &Claude{Status: "error", Authenticated: true, Plan: creds.plan, Error: fmt.Sprintf("invalid JSON response: %v", err)}
 	}
 
 	windows := parseClaudeWindows(&payload)
 	return &Claude{
 		Status:        claudeStatusFromWindows(windows),
 		Authenticated: true,
-		Plan:          plan,
+		Plan:          creds.plan,
 		Windows:       windows,
 	}
 }
