@@ -3,8 +3,8 @@ import '@ui-sdk/web/tooltip'
 import { retime } from '../elements/time.js'
 import { getDaemonJson, postDaemonJson } from '../daemonApi.js'
 import { postDecisions, requestSkeptic, type BoardOption } from '../decisions.js'
-import { writeVerdict } from '../lifecycleWrites.js'
-import type { KanbanCard } from '../KanbanTypes.js'
+import { withdrawQuestion, writeVerdict } from '../lifecycleWrites.js'
+import { hasLiveWorker, type KanbanCard } from '../KanbanTypes.js'
 import { boardCards, threadIndexFor } from '../threads.js'
 import { isMobileViewport } from '../mobile.js'
 import {
@@ -163,6 +163,8 @@ export class ChannelsView implements BoardViewPlugin {
   private moved = new Map<string, { to: string | null; at: number }>()
   /** Constitutions with an inline verdict in flight (`flight`) or settled awaiting the next poll (`done`), by fiber uid. */
   private readonly verdicting = new Map<string, 'flight' | 'done'>()
+  /** Constitutions whose open question is being marked answered (`flight`) or settled awaiting the next poll (`done`), by fiber uid. */
+  private readonly answering = new Map<string, { phase: 'flight' | 'done'; askAt?: string; at: number }>()
   private confirming: ConfirmDialog | null = null
   private pinned = new Map<string, number>()
   /** The human's order of the channels, and when it was written. */
@@ -291,6 +293,8 @@ export class ChannelsView implements BoardViewPlugin {
       lead: card => this.ctx!.workspace!.feeds.lead(card),
       said: card => this.ctx?.workspace?.said(card),
       clearLine: item => this.markLineRead(item.card),
+      answerQuestion: (item, done) => { void this.answerQuestion(item, done) },
+      answerBusy: card => this.answering.get(fiberOf(card))?.phase === 'flight',
       verdict: (item, target, done) => { void this.verdict(item, target, done) },
       verdictBusy: card => this.verdicting.has(fiberOf(card)),
       itemMenu: (card, anchor, point) => {
@@ -359,22 +363,58 @@ export class ChannelsView implements BoardViewPlugin {
     const board = ctx.workspace!.board
     board.read(this.compose(ctx).filter(channel => channel.listed || channel.key === this.current || channel.members.some(card => board.waiting.has(fiberOf(card)))).flatMap(channel => channel.families))
   }
+  /** Board waits less any open question just marked answered here, until the poll reflects it. */
+  private waitsFor(waits: Waits): Waits {
+    let filtered: Map<string, NonNullable<ReturnType<Waits['get']>>> | null = null
+    const now = Date.now()
+    for (const [uid, entry] of this.answering) {
+      if (entry.phase !== 'done') continue
+      if (now - entry.at > MOVED_MS) { this.answering.delete(uid); continue }
+      const wait = waits.get(uid)
+      const askMs = Date.parse(entry.askAt ?? '') || entry.at
+      if (wait && (!wait.kind || wait.kind === 'asked') && wait.at <= askMs) {
+        filtered ??= new Map(waits)
+        filtered.delete(uid)
+      }
+    }
+    return filtered ?? waits
+  }
   /** The channels the board's cards make, with what the daemon keeps of their order, pins and hides. */
   private compose(ctx: ViewContext): Channel[] {
-    const index = threadIndexFor(ctx.response)
-    // A channel written here stands until the feed carries it.
+    const index = threadIndexFor(ctx.response), rawWaits = ctx.workspace!.board.waiting
+    const waits = this.waitsFor(rawWaits), now = Date.now()
+    // A channel written here, or a question just answered here, stands until the feed carries it.
     const patched = new Map<string, KanbanCard>()
     const patch = (card: KanbanCard): KanbanCard => {
       const uid = fiberOf(card)
+      const cached = patched.get(uid)
+      if (cached) return cached
+      let next = card
       const move = this.moved.get(uid)
-      if (!move) return card
-      const want = move.to ?? undefined
-      if ((card.shuttleChannel?.trim() || undefined) === want || Date.now() - move.at > MOVED_MS) { this.moved.delete(uid); return card }
-      return patched.get(uid) ?? patched.set(uid, { ...card, shuttleChannel: want }).get(uid)!
+      if (move) {
+        const want = move.to ?? undefined
+        if ((next.shuttleChannel?.trim() || undefined) === want || now - move.at > MOVED_MS) this.moved.delete(uid)
+        else next = { ...next, shuttleChannel: want }
+      }
+      const ans = this.answering.get(uid)
+      if (ans?.phase === 'done') {
+        const sameAsk = !!next.ask && next.ask.at === ans.askAt
+        const staleWait = rawWaits.get(uid)
+        const waitMatches = !!staleWait && (!staleWait.kind || staleWait.kind === 'asked') && staleWait.at <= (Date.parse(ans.askAt ?? '') || ans.at)
+        if ((!sameAsk && !waitMatches) || now - ans.at > MOVED_MS) this.answering.delete(uid)
+        else if (sameAsk) {
+          const live = hasLiveWorker(next)
+          const turn = next.turn === 'question' && !(live && next.runtimePhase === 'attention')
+            ? (live ? (next.runtimePhase === 'working' ? 'working' : next.runtimePhase === 'waiting' ? 'idle' : 'no-signal') : 'none')
+            : next.turn
+          next = { ...next, ask: undefined, turn }
+        }
+      }
+      return next === card ? card : patched.set(uid, next).get(uid)!
     }
     return composeChannels({
       cards: boardCards(ctx.response).map(patch), parentOf: card => { const parent = index.parentOf(card); return parent && patch(parent) },
-      dismissed: [...this.dismissed, ...this.pending], pinned: this.pinned, waits: ctx.workspace!.board.waiting, now: Date.now(),
+      dismissed: [...this.dismissed, ...this.pending], pinned: this.pinned, waits, now,
       readLine: uid => ctx.workspace!.board.readLine(uid), reachMs: ctx.workspace!.board.reachMs,
     })
   }
@@ -383,7 +423,7 @@ export class ChannelsView implements BoardViewPlugin {
   private streamInput(channel: Channel): StreamInput {
     const ctx = this.ctx!, workspace = ctx.workspace!
     return {
-      channel, records: workspace.board.records(channel.families), files: ctx.sends?.files ?? [], waits: workspace.board.waiting,
+      channel, records: workspace.board.records(channel.families), files: ctx.sends?.files ?? [], waits: this.waitsFor(workspace.board.waiting),
       read: { channel: this.readUpTo(channel.key), line: uid => workspace.board.readLine(uid) },
       supersededBy: workspace.board.allSuperseded(),
       launches: card => workspace.feeds.marks(card)?.launches ?? [],
@@ -555,7 +595,7 @@ export class ChannelsView implements BoardViewPlugin {
     if (rail.moving) return
     const unread = new Map(listed.map(channel => [channel.key, this.unread(channel)]))
     // A poll that changed nothing in the rail leaves it be.
-    const sig = JSON.stringify([this.query, this.current, listed.map(channel => [channel.key, channel.name, channel.title, channel.misc, channel.waiting, !!channel.hidden, unread.get(channel.key), channel.owed, channel.open])])
+    const sig = JSON.stringify([this.query, this.current, listed.map(channel => [channel.key, channel.name, channel.title, channel.misc, channel.waiting, !!channel.hidden, unread.get(channel.key), channel.owed, channel.asks, channel.open])])
     if (sig === this.sigs.rail) return
     this.sigs.rail = sig
     for (const unbind of this.railBindings) unbind()
@@ -626,11 +666,12 @@ export class ChannelsView implements BoardViewPlugin {
     } else this.pages?.refresh()
     const workspace = this.ctx!.workspace!
     const index = threadIndexFor(this.ctx!.response)
+    const waits = this.waitsFor(workspace.board.waiting)
     // Prune settled verdict guards once the feed no longer shows those cards as awaiting review.
     for (const [uid, phase] of this.verdicting) {
       if (phase !== 'done') continue
       const card = channel.everyone.find(each => fiberOf(each) === uid)
-      if (!card || wantOf(card, workspace.board.waiting)?.kind !== 'review') this.verdicting.delete(uid)
+      if (!card || wantOf(card, waits)?.kind !== 'review') this.verdicting.delete(uid)
     }
     // Every thread in a channel is its chair's: a parent reaches to a sub-thread only below the chair.
     const parentOf = (card: KanbanCard): KanbanCard | undefined => { const parent = index.parentOf(card); return parent && (!seat || fiberOf(parent) !== fiberOf(seat)) ? parent : undefined }
@@ -640,7 +681,7 @@ export class ChannelsView implements BoardViewPlugin {
       whole,
       everyone: channel.everyone,
       running: runningIn(channel),
-      waits: workspace.board.waiting,
+      waits,
       records: workspace.board.records(channel.families),
       launches: card => workspace.feeds.marks(card)?.launches ?? [],
       parentOf,
@@ -690,8 +731,42 @@ export class ChannelsView implements BoardViewPlugin {
       this.status(`Skeptic failed on ${slug(card)}: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
-  /** Puts one waiting line down ({@link markRead}). */
+  /** Puts one waiting non-question line down ({@link markRead}). */
   private markLineRead(card: KanbanCard): void { this.markRead([], [card], `Marked ${slug(card)}'s line read.`) }
+  /**
+   * Marks an unanswered question as answered through its owner (`ask-clear`),
+   * leaving the question in the stream as calm history.
+   */
+  private async answerQuestion(item: Item, done: HTMLButtonElement): Promise<void> {
+    const ctx = this.ctx, { card } = item, uid = fiberOf(card)
+    if (!ctx || this.answering.get(uid)?.phase === 'flight') return
+    const generation = this.generation
+    const askAt = card.ask?.at
+    if (!card.ask?.text?.trim()) {
+      const undo = ctx.workspace?.board.clear(uid)
+      showToast(`Marked ${slug(card)}'s question answered.`, 'success', undo ? CLEAR_UNDO_MS : undefined, undo)
+      this.draw()
+      return
+    }
+    this.answering.set(uid, { phase: 'flight', askAt, at: Date.now() })
+    done.disabled = true
+    try {
+      await withdrawQuestion(ctx.shuttleBase, card, 'Mark answered failed')
+    } catch (error) {
+      if (generation !== this.generation) return
+      this.answering.delete(uid)
+      done.disabled = false
+      this.status(`Could not mark ${slug(card)}'s question answered: ${error instanceof Error ? error.message : String(error)}`)
+      return
+    }
+    if (generation !== this.generation) return
+    this.answering.set(uid, { phase: 'done', askAt, at: Date.now() })
+    showToast(`Marked ${slug(card)}'s question answered.`)
+    this.draw()
+    const channel = this.channels.find(each => each.everyone.some(member => fiberOf(member) === uid))
+    if (channel) ctx.workspace?.board.read(channel.families)
+    ctx.requestRefresh()
+  }
   /**
    * Gives a close for review its verdict, `tempered` or `composted`, through
    * its owner (`/transition`), asking first when that would stop a live
@@ -740,18 +815,18 @@ export class ChannelsView implements BoardViewPlugin {
     const feeds = this.ctx?.workspace?.feeds
     return feeds ? channel.everyone.flatMap(card => feeds.files(card)) : []
   }
-  /** Whether marking a channel read would change anything: a line or a file in it is unread. */
+  /** Whether marking a channel read would change anything: a non-question line or a file in it is unread. */
   private markable(channel: Channel): boolean {
-    return this.unread(channel) > 0 || this.sendsOf(channel).some(file => file.unread)
+    return this.unread(channel) > channel.asks || this.sendsOf(channel).some(file => file.unread)
   }
   /**
-   * Reads `channels` through, and puts down what waits in them and with
-   * `cards`, on every device: nothing of it counts again, and only a line not
-   * shown here yet can. Nothing is decided: a question stays unanswered and a
-   * close unjudged, here and on the Desk, which the toast counts. Its undo
-   * brings back what waited.
+   * Reads `channels` through, and puts down non-question waits in them and with
+   * `cards`, on every device: nothing of those counts again, and only a line
+   * not shown here yet can. Unanswered questions stay loud until answered.
+   * Nothing is decided: a close stays unjudged, here and on the Desk, which the
+   * toast counts. Its undo brings back what waited.
    */
-  private markRead(channels: readonly Channel[], cards: readonly KanbanCard[], said: string): void {
+  private markRead(channels: readonly Channel[], cards: readonly KanbanCard[], said: string, remainingAsks?: number): void {
     const board = this.ctx?.workspace?.board
     if (!board) return
     // Each channel is read up to its newest line as this page holds it, never up to now: a line on its way here stays new.
@@ -761,19 +836,40 @@ export class ChannelsView implements BoardViewPlugin {
       markSeen(this.sendsOf(channel).map(({ key, at }) => ({ key, at })))
       if (channel.key === this.current) this.streamView?.clearNewDivider()
     }
-    const waits = board.waiting
-    const wants = [...channels.flatMap(channel => channel.members), ...cards].flatMap(card => { const want = wantOf(card, waits); return want ? [{ card, want }] : [] })
-      .filter(({ card, want }) => unreadWant(wantReach(card, want, waits), board.readLine(fiberOf(card)), Date.now() - board.reachMs))
+    const waits = this.waitsFor(board.waiting)
+    const wants = [...channels.flatMap(channel => channel.members), ...cards]
+      .flatMap(card => { const want = wantOf(card, waits); return want && want.kind !== 'ask' ? [{ card, want }] : [] })
+      .filter(({ card, want }) => unreadWant(want, wantReach(card, want, waits), board.readLine(fiberOf(card)), Date.now() - board.reachMs))
     const open = wants.filter(({ want }) => want.kind !== 'post').length
+    const asks = remainingAsks ?? channels.reduce((sum, channel) => sum + channel.asks, 0)
     const undo = wants.length ? board.putDown(wants.map(({ card, want }) => ({ uid: fiberOf(card), at: wantReach(card, want, waits), post: want.kind === 'post' }))) : undefined
-    const left = open ? ` ${open === 1 ? (wants.length === 1 ? 'It is' : '1 is') : `${open} are`} still open on the Desk.` : ''
-    showToast(said + left, 'success', undo ? CLEAR_UNDO_MS : undefined, undo)
+    const notes = [
+      open ? `${open === 1 ? (wants.length === 1 ? 'It is' : '1 is') : `${open} are`} still open on the Desk.` : '',
+      asks ? `${asks === 1 ? '1 unanswered question stays' : `${asks} unanswered questions stay`} loud.` : '',
+    ].filter(Boolean)
+    showToast(said + (notes.length ? ` ${notes.join(' ')}` : ''), 'success', undo ? CLEAR_UNDO_MS : undefined, undo)
     this.draw()
+    if (channels.some(channel => channel.key === this.current && channel.asks > 0)) this.streamView?.toFoot()
   }
-  /** Marks a channel read ({@link markRead}). */
-  private markChannelRead(channel: Channel): void { if (this.markable(channel)) this.markRead([channel], [], `Marked #${channel.name} read.`) }
-  /** Marks every channel read ({@link markRead}), under one undo. */
-  private markAllChannelsRead(): void { this.markRead(this.channels, [], 'Marked all channels read.') }
+  /** Marks a channel read ({@link markRead}); if only unanswered questions remain, brings them into view. */
+  private markChannelRead(channel: Channel): void {
+    const clearDivider = channel.key === this.current && !!this.streamView?.hasNewDivider
+    if (this.markable(channel) || clearDivider) { this.markRead([channel], [], `Marked #${channel.name} read.`); return }
+    if (channel.asks > 0) {
+      if (channel.key === this.current) this.streamView?.toFoot()
+      showToast(`#${channel.name} has ${channel.asks === 1 ? '1 unanswered question' : `${channel.asks} unanswered questions`} — click Answered to clear.`, 'warning')
+    }
+  }
+  /** Marks every markable channel read ({@link markRead}), under one undo. */
+  private markAllChannelsRead(): void {
+    const targets = this.channels.filter(each => this.markable(each))
+    const asks = this.channels.reduce((sum, each) => sum + each.asks, 0)
+    if (targets.length) { this.markRead(targets, [], 'Marked all channels read.', asks); return }
+    if (asks > 0) {
+      if (this.channel?.asks) this.streamView?.toFoot()
+      showToast(`${asks === 1 ? '1 unanswered question stays' : `${asks} unanswered questions stay`} loud — click Answered to clear.`, 'warning')
+    }
+  }
 
   /** Writes a channel's unpin, hide or show, counting at once here; a write that fails is taken back and said. */
   private async dismiss(channel: Channel, key: string): Promise<void> {
@@ -1111,8 +1207,8 @@ export class ChannelsView implements BoardViewPlugin {
     if (event.key === 'k') { this.step(-1); return true }
     if (event.key === '[') { this.moveRail(this.railShown()); return true }
     if (event.key === 'Enter' && !active?.closest('button, a, input') && this.channel) { this.dock?.focus(); return true }
-    // e settles the waiting line in focus, as its ✓ does.
-    const check = event.key === 'e' ? active?.closest('.kbn-ch-item')?.querySelector<HTMLButtonElement>('.kbn-ch-clear:not(:disabled)') : null
+    // e settles the waiting line in focus, as its ✓ or Answered button does.
+    const check = event.key === 'e' ? active?.closest('.kbn-ch-item')?.querySelector<HTMLButtonElement>(':is(.kbn-ch-clear, .kbn-ch-answer):not(:disabled)') : null
     if (check) { check.click(); return true }
     return false
   }
@@ -1123,6 +1219,7 @@ export class ChannelsView implements BoardViewPlugin {
     this.query = ''
     this.confirming?.close(); this.confirming = null
     this.verdicting.clear()
+    this.answering.clear()
     this.streamView?.dispose(); this.streamView = null
     this.generation++
     for (const stop of this.unsubscribe) stop()

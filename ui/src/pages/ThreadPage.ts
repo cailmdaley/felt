@@ -302,6 +302,11 @@ export class ThreadPage {
       lead: card => this.leads.of(card),
       said: card => { const root = feed.index.rootOf(card); return lastSaid(card, feed.index, feed.board.records([root.uid ?? root.id])) },
       clearLine: item => this.markLineRead(item),
+      answerQuestion: (item, done) => {
+        if (item.card.ask?.text?.trim()) this.acts.run(item.card, 'ask-clear')
+        else this.feed.board.clear(fiberOf(item.card))
+        done.disabled = false
+      },
       verdict: (item, target, done) => {
         this.acts.run(item.card, target === 'tempered' ? 'temper' : 'discard')
         for (const node of done.closest('.kbn-ch-actions')?.querySelectorAll<HTMLButtonElement>('.kbn-ch-verdict') ?? [done]) node.disabled = false
@@ -967,6 +972,7 @@ export class ThreadPage {
       newest: 0,
       waiting: false,
       owed: 0,
+      asks: 0,
       open: 0,
       active: 0,
       pinned: false,
@@ -1004,10 +1010,10 @@ export class ThreadPage {
     })
   }
 
-  /** Puts a waiting line down, which stays in the Posts: a post is handled, a question or a close stays open. */
+  /** Puts a waiting non-question line down, which stays in the Posts: a post is handled, a close stays open. */
   private markLineRead({ card }: Item): void {
     const board = this.feed.board, want = wantOf(card, board.waiting)
-    if (want) board.putDown([{ uid: fiberOf(card), at: wantReach(card, want, board.waiting), post: want.kind === 'post' }])
+    if (want && want.kind !== 'ask') board.putDown([{ uid: fiberOf(card), at: wantReach(card, want, board.waiting), post: want.kind === 'post' }])
   }
 
   private checkAutoAdvance(card: KanbanCard): void {

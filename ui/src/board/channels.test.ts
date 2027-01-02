@@ -500,7 +500,7 @@ it('counts a channel\'s unread as its stream does, whatever arrived and whenever
     const before = count(readLine, mark)
     // Putting one line down, or reading the channel through, never raises either count.
     for (const after of [count(uid => uid === next ? now : readLine(uid), mark), count(readLine, { ...mark, here: now })]) after.forEach((each, kind) => expect(each).toBeLessThanOrEqual(before[kind]))
-    // Both together leave nothing.
-    expect(count(() => now, { here: now })).toStrictEqual([0, 0])
+    // Both together leave only unanswered questions loud (here `modes`), and zero calm unread.
+    expect(count(() => now, { here: now })).toStrictEqual([1, 0])
   }))
 })

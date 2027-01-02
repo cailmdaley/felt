@@ -1568,6 +1568,20 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     for (const key of (body().keys ?? [body().key]) as string[]) channelsFixture?.dismissed.push(String(key))
     return json({ ok: true })
   }
+  if (url.endsWith('/api/v1/lifecycle') && method === 'POST' && body().action === 'ask-clear') {
+    const target = String(body().fiber ?? '')
+    const feed = (workspaceFixture?.feed ?? docsExample?.feed ?? MOCK_FEED) as { fibers: Array<{ fiber: { id?: string; uid?: string; shuttle?: { ask?: unknown } }; turn?: unknown }> }
+    const row = feed.fibers.find(entry => entry.fiber.id === target || entry.fiber.uid === target)
+    if (row?.fiber.shuttle) {
+      delete row.fiber.shuttle.ask
+      if (row.turn === 'question') row.turn = 'none'
+    }
+    if (channelsFixture && row) {
+      const uid = row.fiber.uid ?? row.fiber.id ?? target
+      delete channelsFixture.waiting[uid]
+    }
+    return json({ ok: true })
+  }
   if (url.includes('/api/v1/channels/pin')) {
     if (channelsFixture) channelsFixture.pinned[String(body().key)] = Date.now()
     return json({ ok: true })

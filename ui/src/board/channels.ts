@@ -38,6 +38,8 @@ export interface Channel {
   waiting: boolean
   /** How many of its members wait on the human, unread. */
   owed: number
+  /** How many of those are unanswered questions, which stay loud until answered. */
+  asks: number
   /** How many wait on the human still, already read. */
   open: number
   /** Its members' latest activity, drafts aside. */
@@ -171,7 +173,8 @@ export function composeChannels(input: {
     const seat = misc ? undefined : eldest(seats.filter(card => card.shuttleKind !== 'standing')) ?? eldest(seats) ?? eldest(heads) ?? eldest(members)!
     const wantAt = (card: KanbanCard): number => wantOf(card, input.waits)?.at ?? 0
     const wants = members.flatMap(card => { const want = wantOf(card, input.waits); return want ? [{ card, want }] : [] })
-    const unread = wants.filter(({ card, want }) => unreadWant(wantReach(card, want, input.waits), input.readLine?.(fiberOf(card)) ?? -Infinity, now - (input.reachMs ?? Infinity)))
+    const unread = wants.filter(({ card, want }) => unreadWant(want, wantReach(card, want, input.waits), input.readLine?.(fiberOf(card)) ?? -Infinity, now - (input.reachMs ?? Infinity)))
+    const asks = unread.filter(({ want }) => want.kind === 'ask').length
     const newest = Math.max(0, ...unread.map(({ want }) => want.at))
     const past = members.filter(card => card.column !== 'drafts')
     const active = Math.max(0, ...past.map(lastActive))
@@ -185,7 +188,7 @@ export function composeChannels(input: {
       key, name: misc ? MISC : key.slice(8).replace(/ /g, '-'), title: seat?.name ?? 'Every constitution without a channel', misc, seat, spelling,
       declarers, members, heads, everyone,
       families: [...new Set(speaking.map(card => fiberOf(topOf(card))))],
-      newest, waiting, owed: unread.length, open: wants.length - unread.length, active, pinned: isPinned, hidden,
+      newest, waiting, owed: unread.length, asks, open: wants.length - unread.length, active, pinned: isPinned, hidden,
       listed: !hidden && (wants.length > 0 || isPinned || now - active <= RECENT_MS),
     })
   }
@@ -468,7 +471,7 @@ function isRead(input: StreamInput, item: Item): boolean {
   const line = input.read?.line(fiberOf(item.card)) ?? -Infinity
   if (!item.waiting) return item.at <= line || readBy(input.read?.channel ?? {}, item)
   const want = wantOf(item.card, input.waits)
-  return !!want && !unreadWant(wantReach(item.card, want, input.waits), line, input.now - input.reachMs)
+  return !!want && !unreadWant(want, wantReach(item.card, want, input.waits), line, input.now - input.reachMs)
 }
 
 /**

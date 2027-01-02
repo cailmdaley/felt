@@ -21,7 +21,7 @@ const worker = card({ id: 'fam/sub', uid: 'S', name: 'Sub worker', orchestrator:
 const channel: Channel = {
   key: 'family:F', name: 'fam', title: 'Family chair', misc: false, seat: chair, spelling: '',
   declarers: [], members: [chair, worker], heads: [chair], everyone: [chair, worker], families: ['F'],
-  newest: 0, waiting: true, owed: 0, open: 0, active: now, pinned: false, hidden: 0, listed: true,
+  newest: 0, waiting: true, owed: 0, asks: 0, open: 0, active: now, pinned: false, hidden: 0, listed: true,
 }
 const post = (id: string, ago: number, over: Partial<BoardRecord> = {}): BoardRecord =>
   ({ id, kind: 'post', fiber: 'S', by: { fiber: 'S' }, to: { label: 'human' }, text: `Line ${id}.`, timestamp: now - ago, originName: 'local', ...over })
@@ -38,11 +38,13 @@ function drawn(records: BoardRecord[], { files = [], host = {}, seen, scope = ch
   return { stream, input }
 }
 
-it('ChannelStream renders posts, asks, stations and margin ink; a post that waits on nothing is history with no ✓, and an ask\'s ✓ puts it down', () => {
-  const openCard = vi.fn(), clearLine = vi.fn()
-  const { stream } = drawn([post('r1', 10_000, { text: 'First measurement done.' })], { host: { openCard, clearLine } })
+it('ChannelStream renders posts, floats open questions to the foot with Answered, and keeps history calm with no ✓', () => {
+  const openCard = vi.fn(), clearLine = vi.fn(), answerQuestion = vi.fn()
+  const { stream } = drawn([post('r1', 10_000, { text: 'First measurement done.' }), post('r2', 1_000, { text: 'Later post after ask.' })], { host: { openCard, clearLine, answerQuestion } })
   const items = [...stream.el.querySelectorAll<HTMLElement>('.kbn-ch-item')]
-  expect(items.map(el => el.dataset.kind)).toStrictEqual(['post', 'ask'])
+  // Even though the ask is older than r2, it floats to the foot under the Open question separator.
+  expect(items.map(el => [el.dataset.kind, el.hasAttribute('data-floated')])).toStrictEqual([['post', false], ['post', false], ['ask', true]])
+  expect(stream.el.querySelector('.kbn-ch-asks-sep')?.textContent).toBe('Open question')
   expect(stream.el.querySelector('.kbn-ch-margin svg')).not.toBeNull()
   expect(stream.el.querySelector('.kbn-ch-count-n')!.textContent).toBe('2')
 
@@ -50,11 +52,13 @@ it('ChannelStream renders posts, asks, stations and margin ink; a post that wait
   expect(openCard).toHaveBeenCalledWith(worker, 'item:r1')
 
   expect(items[0]!.querySelector('.kbn-ch-clear')).toBeNull()
-  const check = items[1]!.querySelector<HTMLButtonElement>('.kbn-ch-clear')!
-  expect([check.title, check.getAttribute('aria-label')]).toStrictEqual(['Mark read: the question stays open, here and on the Desk', 'Mark Sub worker\'s question read'])
-  check.click()
-  expect(clearLine).toHaveBeenCalledTimes(1)
-  expect([clearLine.mock.calls[0][0].kind, check.disabled]).toStrictEqual(['ask', true])
+  expect(items[2]!.querySelector('.kbn-ch-clear')).toBeNull()
+  const answer = items[2]!.querySelector<HTMLButtonElement>('.kbn-ch-answer')!
+  expect([answer.textContent, answer.title, answer.getAttribute('aria-label')]).toStrictEqual(['Answered', 'Mark answered: clears the question, stays in channel', 'Mark Sub worker\'s question answered'])
+  answer.click()
+  expect(answerQuestion).toHaveBeenCalledTimes(1)
+  expect([answerQuestion.mock.calls[0][0].kind, answer.disabled]).toStrictEqual(['ask', true])
+  expect(clearLine).not.toHaveBeenCalled()
   expect(openCard).toHaveBeenCalledTimes(1)
 })
 
@@ -149,7 +153,8 @@ it('reads what it shows once it rests: the newest arrival in sight and its files
   vi.advanceTimersByTime(150)
   expect(onSeen).toHaveBeenCalledTimes(1)
   const [{ upTo, files: read }] = onSeen.mock.calls[0]
-  expect(upTo).toBe(Math.max(now - 8_000, new Date(worker.ask!.at!).getTime()))
+  // Floated open questions are excluded from sight-read settlement; upTo tracks the newest chronological line (deck.html).
+  expect(upTo).toBe(now - 8_000)
   expect(read).toStrictEqual([{ key: expect.stringContaining('deck.html'), at: now - 8_000 }])
   // Asleep (the reader over it), it reads nothing.
   awake = false

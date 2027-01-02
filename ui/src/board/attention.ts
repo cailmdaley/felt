@@ -84,14 +84,15 @@ export const wantReach = (card: KanbanCard, want: Want, waits: Waits): number =>
   Math.max(want.at, lineAt(want, waits.get(fiber(card))), instant(card.ask?.at), instant(card.closedAt), instant(card.reviewMark?.at))
 
 /**
- * Whether a want still counts as unread: not put down since its newest line
- * (`reach`, {@link wantReach}; `readLine`, up to when its fiber's lines are
- * read), so a post after a question put down counts again; and within the
- * board's reach, which is as long as the daemon keeps what was put down. One
- * that no longer counts waits all the same, here and on the Desk.
+ * Whether a want still counts as unread: an unanswered question always counts
+ * until answered or cleared; anything else (a close for review, a post, a
+ * blocked turn) counts until put down since its newest line (`reach`,
+ * {@link wantReach}; `readLine`, up to when its fiber's lines are read) and
+ * within the board's reach, which is as long as the daemon keeps what was put
+ * down. One that no longer counts waits all the same, here and on the Desk.
  */
-export const unreadWant = (reach: number, readLine: number, reachSince: number): boolean =>
-  reach > readLine && (reach > reachSince || reach <= 1)
+export const unreadWant = (want: Want, reach: number, readLine: number, reachSince: number): boolean =>
+  want.kind === 'ask' || (reach > readLine && (reach > reachSince || reach <= 1))
 
 /** The one state of a constitution (see {@link Attention}). */
 export function attentionOf(card: KanbanCard, waits: Waits): Attention {

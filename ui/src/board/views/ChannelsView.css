@@ -161,6 +161,14 @@ button.kbn-ch-handle:hover { color: var(--kbn-ink-soft); }
   color: var(--kbn-owed-deep, var(--kbn-ink));
 }
 .kbn-ch-stream > .kbn-ch-new::after { content: ''; flex: 1; border-top: 1px solid color-mix(in srgb, var(--kbn-owed-deep, var(--kbn-ink)) 45%, transparent); }
+/* Open questions floated to the foot of the stream: the same quiet hairline grammar as New, below the chronological margin. */
+.kbn-ch-stream > .kbn-ch-asks-sep {
+  flex: none; list-style: none; display: flex; align-items: center; gap: 8px;
+  margin: 12px 20px 2px calc(var(--kbn-ch-tube) + 6px);
+  font: 600 var(--type-note)/var(--leading-solid) var(--font-serif); font-variant-caps: all-small-caps; letter-spacing: var(--track-kicker);
+  color: var(--kbn-owed-deep, var(--kbn-ink));
+}
+.kbn-ch-stream > .kbn-ch-asks-sep::after { content: ''; flex: 1; border-top: 1px solid color-mix(in srgb, var(--kbn-owed-deep, var(--kbn-ink)) 45%, transparent); }
 /* Folded by Find: a quiet line where rows folded away; the line's ink runs on through it. */
 .kbn-ch-stream > .kbn-ch-folded {
   flex: none; list-style: none; padding: 6px 0 6px calc(var(--kbn-ch-tube) + 4px);

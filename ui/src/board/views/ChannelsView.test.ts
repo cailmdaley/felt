@@ -121,8 +121,9 @@ it('lists the recent channels, the newest wait first, and reads a channel as wha
   expect(host.querySelector('[data-channel="channel:cmbx"]')!.hasAttribute('data-waiting')).toBe(true)
   expect(families).toContain('C')
   expect(shown(host)).toBe('cmbx')
-  // Human's own lines stay out; internal posts render calm, the expert's files are one item on its line, the mask's ask waits, the beam's hand-off is a tick.
-  expect(stream(host)).toStrictEqual([['tsz', 'start'], ['tsz', 'post', false], ['mask', 'ask', true], ['tsz', 'file', false], ['beam', 'tick']])
+  // Human's own lines stay out; internal posts render calm, the expert's files are one item on its line, the beam's hand-off is a tick, and the mask's open ask floats to the foot.
+  expect(stream(host)).toStrictEqual([['tsz', 'start'], ['tsz', 'post', false], ['tsz', 'file', false], ['beam', 'tick'], ['mask', 'ask', true]])
+  expect(host.querySelector('.kbn-ch-asks-sep')?.textContent).toBe('Open question')
   expect(item(host, 'mask').querySelector('.kbn-ch-item-text strong')?.textContent).toBe('5σ')
   expect(item(host, 'mask').querySelector('.kbn-ch-kind')?.textContent).toBe('asks')
   // Its files are previews in one sideways row below its words, every kind of file alike.
@@ -179,13 +180,16 @@ it('speaks to the channel\'s chair by its slug, and keeps the console\'s draft b
   expect(field().textContent).toBe('for the chair')
 })
 
-it('counts what is unread, what waits on the human in gold beside the rest in ink, and never counts marks', async () => {
-  daemon([], undefined, {}, { read: { 'channel:van': { here: Date.now() }, R: { here: Date.now() }, 'channel:cmbx': { here: Date.now() - 16 * minute } } })
+it('counts what is unread, what waits on the human in gold beside the rest in ink, keeps unanswered questions loud, and shows a hollow ring for a read close', async () => {
+  const reviewed = card({ id: 'review-ch', uid: 'RV', name: 'Reviewed close', shuttleChannel: 'reviewed', column: 'awaitingReview', status: 'closed', closedAt: at(40) })
+  daemon([], undefined, {}, { read: { 'channel:van': { here: Date.now() }, R: { here: Date.now() }, 'channel:reviewed': { here: Date.now() }, RV: { here: Date.now() }, 'channel:cmbx': { here: Date.now() - 16 * minute } } })
   const science = card({ id: 'science', uid: 'S', name: 'Science desk', shuttleChannel: 'Science', ...working(3) })
-  const { host } = await mount([chair, tsz, mask, beam, van, notes, science], undefined, SENT, { S: [Date.now() - minute] })
+  const { host } = await mount([chair, tsz, mask, beam, van, reviewed, notes, science], undefined, SENT, { S: [Date.now() - minute] })
   const dot = (key: string) => host.querySelector(`[data-channel="${key}"]`)!
-  // Moving house's question was put down and is still open: a mark, no number. Science's only news is a thread starting.
-  expect([dot('channel:van').hasAttribute('data-unread'), dot('channel:van').querySelector('.kbn-ch-pick-open') && dot('channel:van').getAttribute('title'), dot('channel:van').textContent]).toStrictEqual([false, 'Moving house — 1 read and still open', '#van'])
+  // A close for review put down and still open carries a hollow gold ring and no number.
+  expect([dot('channel:reviewed').hasAttribute('data-unread'), dot('channel:reviewed').querySelector('.kbn-ch-pick-open') && dot('channel:reviewed').getAttribute('title'), dot('channel:reviewed').textContent]).toStrictEqual([false, 'Reviewed close — 1 read and still open', '#reviewed'])
+  // An unanswered question stays loud even if a read mark was recorded for its fiber.
+  expect([dot('channel:van').hasAttribute('data-unread'), dot('channel:van').querySelector('.kbn-ch-pick-mark')?.textContent]).toStrictEqual([true, '1'])
   expect(dot('channel:science').hasAttribute('data-unread')).toBe(false)
   // cmbx holds a question and the files sent since it was read: each has its count.
   const mark = (of: string) => dot('channel:cmbx').querySelector(`.kbn-ch-pick-${of}`)?.textContent
@@ -560,15 +564,39 @@ it('marks a waiting post read with one press of its ✓: it stays in the stream,
   expect(posts.at(-1)?.[1]).toStrictEqual({ keys: [`unclear:C:${posted}`, `unread:C:${posted}`] })
   expect(item(host, 'cmbx').hasAttribute('data-waiting')).toBe(true)
 })
-it('puts a question down with its ✓ and withdraws nothing: it stays open, out of the count, until undone', async () => {
+it('marks a question answered in one click via Answered (ask-clear), clearing the floated question and count, and recovers if refused', async () => {
   const { posts } = daemon()
-  const { host } = await mount()
+  const { ctx, host } = await mount()
   const row = () => item(host, 'mask'), pick = () => host.querySelector('[data-channel="channel:cmbx"]')!
+  expect([row().hasAttribute('data-waiting'), row().hasAttribute('data-floated'), row().querySelector('.kbn-ch-clear'), pick().querySelector('.kbn-ch-pick-mark')?.textContent]).toStrictEqual([true, true, null, '1'])
+  const answerBtn = row().querySelector<HTMLButtonElement>('.kbn-ch-answer')!
+  expect(answerBtn.textContent).toBe('Answered')
+  answerBtn.click()
+  await settle(); await settle()
+  expect(posts.filter(([url]) => url.endsWith('/lifecycle'))).toStrictEqual([['/api/v1/lifecycle', { action: 'ask-clear', fiber: 'cmbx/mask', origin: mask.originId }]])
+  expect([pick().hasAttribute('data-waiting'), pick().querySelector('.kbn-ch-pick-mark'), host.querySelector('.kbn-ch-asks-sep')]).toStrictEqual([false, null, null])
+  expect(document.querySelector('.shuttle-toast')?.textContent).toContain("Marked mask's question answered.")
+  expect(vi.mocked(ctx.requestRefresh)).toHaveBeenCalled()
+  // Refused by the daemon: the button comes back enabled and the error is shown.
+  daemon(['/api/v1/lifecycle'])
+  const refused = await mount([chair, tsz, mask], new ChannelsView())
+  const btn = item(refused.host, 'mask').querySelector<HTMLButtonElement>('.kbn-ch-answer')!
+  btn.click()
+  expect(btn.disabled).toBe(true)
+  await settle(); await settle()
+  expect([btn.disabled, refused.host.querySelector('.kbn-ch-note')!.textContent]).toStrictEqual([false, expect.stringContaining("Could not mark mask's question answered")])
+})
+
+it('puts a close for review down with its ✓ without judging it: it stays open with Temper/Discard until undone', async () => {
+  const cov = card({ id: 'cmbx/cov', uid: 'V', name: 'Covariance', orchestrator: 'C', column: 'awaitingReview', status: 'closed', closedAt: at(40), outcome: 'Validated.', reviewMark: { note: 'Agrees to 4%.', at: at(40) } })
+  const { posts } = daemon()
+  const { host } = await mount([chair, tsz, beam, cov])
+  const row = () => item(host, 'cov'), pick = () => host.querySelector('[data-channel="channel:cmbx"]')!
   expect([row().hasAttribute('data-waiting'), pick().querySelector('.kbn-ch-pick-mark')?.textContent]).toStrictEqual([true, '1'])
   row().querySelector<HTMLButtonElement>('.kbn-ch-clear')!.click()
   await settle(); await settle()
-  expect(posts.map(([url, body]) => [url, body])).toStrictEqual([['/api/v1/channels/dismiss', { keys: [`read:M:${Date.parse(mask.ask!.at!)}`] }]])
-  expect([row().hasAttribute('data-waiting'), row().hasAttribute('data-open'), row().querySelector('.kbn-ch-clear'), row().querySelector('.kbn-ch-kind')?.textContent]).toStrictEqual([false, true, null, 'asks'])
+  expect(posts.map(([url, body]) => [url, body])).toStrictEqual([['/api/v1/channels/dismiss', { keys: [`read:V:${Date.parse(cov.closedAt!)}`] }]])
+  expect([row().hasAttribute('data-waiting'), row().hasAttribute('data-open'), row().querySelector('.kbn-ch-clear'), [...row().querySelectorAll('.kbn-ch-verdict')].map(b => b.textContent)]).toStrictEqual([false, true, null, ['Temper', 'Discard']])
   expect([pick().hasAttribute('data-waiting'), pick().querySelector('.kbn-ch-pick-mark'), pick().querySelector('.kbn-ch-pick-open') !== null]).toStrictEqual([false, null, true])
   document.querySelector<HTMLButtonElement>('.shuttle-toast .toast-undo')!.click()
   await settle(); await settle()
@@ -917,7 +945,7 @@ it('folds the open channel to what Find holds, each match marked, steps between 
   find!.input('nowhere at all')
   expect(host.querySelector('.kbn-ch-stream > .kbn-ch-hush')?.textContent).toBe('Nothing in #cmbx says “nowhere at all”.')
   find!.clear()
-  expect(stream(host)).toStrictEqual([['tsz', 'start'], ['tsz', 'post', false], ['mask', 'ask', true], ['tsz', 'file', false], ['beam', 'tick']])
+  expect(stream(host)).toStrictEqual([['tsz', 'start'], ['tsz', 'post', false], ['tsz', 'file', false], ['beam', 'tick'], ['mask', 'ask', true]])
   expect([folds(), marks(), found()]).toStrictEqual([[], [], undefined])
 })
 
@@ -997,30 +1025,37 @@ it('reads what the stream shows once it rests: the channel\'s mark moves up, and
   expect(host.querySelector('[data-channel="channel:cmbx"] .kbn-ch-pick-unread')).toBeNull()
 })
 
-it('draws New before what arrived since the channel was last read, keeps it for the visit, and Escape marks the channel read', async () => {
+it('draws New before what arrived since the channel was last read, keeps it for the visit, and Escape marks non-question lines read while keeping unanswered questions loud', async () => {
   const { read } = daemon([], undefined, {}, { read: { 'channel:cmbx': { here: Date.now() - 16 * minute }, 'channel:van': { here: Date.now() - 60 * minute } } })
   const { view, host } = await mount()
   const divider = () => host.querySelector<HTMLElement>('.kbn-ch-stream > .kbn-ch-new')
   expect(divider()?.textContent).toBe('New')
   expect((divider()!.nextElementSibling as HTMLElement).dataset.slug).toBe('tsz')
-  expect((divider()!.previousElementSibling as HTMLElement).dataset.slug).toBe('mask')
+  expect((divider()!.previousElementSibling as HTMLElement).dataset.slug).toBe('tsz')
   // Reading moves the seen mark, and New stands until the visit ends.
   await settled()
   expect(divider()).not.toBeNull()
   expect(view.keydown(new KeyboardEvent('keydown', { key: 'Escape' }))).toBe(true)
   await settle()
-  expect([divider(), read.M !== undefined, read.R]).toStrictEqual([null, true, undefined])
-  expect(document.querySelector('.shuttle-toast')?.textContent).toContain('Marked #cmbx read. It is still open on the Desk.')
-  // Shift-Escape marks every channel read.
+  // Calm lines are marked read and New clears, while mask's unanswered question stays loud.
+  expect([divider(), read.M, read.R, host.querySelector('[data-channel="channel:cmbx"] .kbn-ch-pick-mark')?.textContent]).toStrictEqual([null, undefined, undefined, '1'])
+  expect(document.querySelector('.shuttle-toast')?.textContent).toContain('Marked #cmbx read. 1 unanswered question stays loud.')
+  // Pressing Escape again when only unanswered questions remain warns instead of marking read.
+  expect(view.keydown(new KeyboardEvent('keydown', { key: 'Escape' }))).toBe(true)
+  await settle()
+  expect(document.querySelector('.shuttle-toast')?.textContent).toContain('#cmbx has 1 unanswered question')
+  // Shift-Escape when only unanswered questions remain leaves them loud.
   expect(view.keydown(new KeyboardEvent('keydown', { key: 'Escape', shiftKey: true }))).toBe(true)
   await settle()
-  expect(read.R).toBeDefined()
-  expect([...document.querySelectorAll('.shuttle-toast')].at(-1)?.textContent).toContain('Marked all channels read.')
+  expect(read.R).toBeUndefined()
+  expect([...document.querySelectorAll('.shuttle-toast')].at(-1)?.textContent).toContain('2 unanswered questions stay loud')
 })
 
-it('offers Mark as read and Mark all read in a channel\'s menu while something in it is unread, and neither once nothing is', async () => {
+it('offers Mark as read and Mark all read in a channel\'s menu while something quietable is unread, and omits Mark as read when only unanswered questions remain', async () => {
+  const cov = card({ id: 'cmbx/cov', uid: 'V', name: 'Covariance', orchestrator: 'C', column: 'awaitingReview', status: 'closed', closedAt: at(40) })
+  const vanClose = card({ id: 'van', uid: 'R', name: 'Moving house', shuttleChannel: 'van', column: 'awaitingReview', status: 'closed', closedAt: at(30) })
   daemon()
-  const { host } = await mount()
+  const { host } = await mount([chair, tsz, mask, beam, cov, vanClose])
   const labels = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].map(each => each.textContent)
   const menuOf = async (name: string) => {
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
@@ -1033,12 +1068,14 @@ it('offers Mark as read and Mark all read in a channel\'s menu while something i
   await menuItem('Mark as read')
   await settle()
   await menuOf('van')
-  // #cmbx still has something to read.
+  // #cmbx still has cov (close for review) to mark read.
   expect(labels().slice(0, 2)).toStrictEqual(['Mark all read', 'Hide'])
   await menuItem('Mark all read')
   await settle()
-  await menuOf('van')
+  await menuOf('cmbx')
+  // #cmbx still has mask's unanswered question, so Mark as read is not offered.
   expect(labels()[0]).toBe('Hide')
+  expect(host.querySelector('[data-channel="channel:cmbx"] .kbn-ch-pick-mark')?.textContent).toBe('1')
 })
 
 it('gives a close for review its verdict in place: Temper and Discard write the transition and open nothing, and the close stays in the stream', async () => {
@@ -1163,10 +1200,11 @@ it('leaves a channel marked read with no count on every device, and only what th
   expect([count(host), [...host.querySelectorAll<HTMLElement>('.kbn-ch-item[data-waiting]')].map(each => each.dataset.slug)]).toStrictEqual([['1', '1'], ['tests']])
 })
 
-it('counts a thread again when it posts to the human after its question was put down', async () => {
+it('counts a thread again when it posts to the human after its close for review was put down', async () => {
   const posted = Date.now() - minute
-  daemon([], undefined, {}, { read: { 'channel:cmbx': { here: Date.now() }, M: { here: Date.parse(mask.ask!.at!) } }, board: { C: [...BOARD.C, { ...record({ id: 'b6', kind: 'post', fiber: 'M', to: { label: 'Sam' }, text: 'It is urgent now.' }, 1), timestamp: posted }] }, waiting: { M: { id: 'b6', at: posted } } })
-  const { view, host } = await mount([chair, mask])
+  const cov = card({ id: 'cmbx/cov', uid: 'V', name: 'Covariance', orchestrator: 'C', column: 'awaitingReview', status: 'closed', closedAt: at(40) })
+  daemon([], undefined, {}, { read: { 'channel:cmbx': { here: Date.now() }, V: { here: Date.parse(cov.closedAt!) } }, board: { C: [...BOARD.C, { ...record({ id: 'b6', kind: 'post', fiber: 'V', to: { label: 'Sam' }, text: 'It is urgent now.' }, 1), timestamp: posted }] }, waiting: { V: { id: 'b6', at: posted } } })
+  const { view, host } = await mount([chair, cov])
   const gold = () => host.querySelector('[data-channel="channel:cmbx"] .kbn-ch-pick-mark')?.textContent
   expect(gold()).toBe('1')
   view.keydown(new KeyboardEvent('keydown', { key: 'Escape' })); await settle()
@@ -1174,19 +1212,39 @@ it('counts a thread again when it posts to the human after its question was put 
 })
 
 it('a mark the daemon does not take stands, says so, and is written by the next page', async () => {
+  const cov = card({ id: 'cmbx/cov', uid: 'V', name: 'Covariance', orchestrator: 'C', column: 'awaitingReview', status: 'closed', closedAt: at(40) })
   const fail = ['/channels/dismiss'], stored = new Map<string, string>()
   const { posts, read } = daemon(fail, stored)
-  const { view, host } = await mount()
+  const { view, host } = await mount([chair, tsz, beam, cov])
   const count = (from: HTMLElement) => from.querySelector('[data-channel="channel:cmbx"] .kbn-ch-pick-mark')
   expect(count(host)).not.toBeNull()
   view.keydown(new KeyboardEvent('keydown', { key: 'Escape' }))
   await settle(); await settle()
-  expect([count(host), host.querySelector('.kbn-ch-note')!.textContent, read.M]).toStrictEqual([null, expect.stringMatching(/not saved yet; trying again\.$/), undefined])
+  expect([count(host), host.querySelector('.kbn-ch-note')!.textContent, read.V]).toStrictEqual([null, expect.stringMatching(/not saved yet; trying again\.$/), undefined])
   // Reloaded while the daemon still refuses, the mark stands; once it answers, it is saved.
   fail.length = 0
-  const again = await mount(undefined, new ChannelsView())
+  const again = await mount([chair, tsz, beam, cov], new ChannelsView())
   expect([count(again.host), again.host.querySelector('.kbn-ch-note')!.textContent]).toStrictEqual([null, ''])
-  expect(read.M).toStrictEqual({ here: Date.parse(mask.ask!.at!) })
+  expect(read.V).toStrictEqual({ here: Date.parse(cov.closedAt!) })
   expect(posts.length).toBeGreaterThan(1)
   expect([...stored.keys()].filter(key => key.startsWith('shuttle.marks.unsaved:'))).toStrictEqual([])
+})
+
+it('floats multiple old open questions to the foot without pulling old history into the window, and e on a focused question answers it', async () => {
+  const human = { label: 'Sam' }
+  const oldAsk = card({ id: 'cmbx/old-ask', uid: 'OA', name: 'Old question', orchestrator: 'C', status: 'active', ask: { text: 'Still open from 12 rounds ago?', at: at(200) } })
+  const postsList = Array.from({ length: 12 }, (_, n) => record({ id: `p${n}`, kind: 'post', fiber: 'C', to: human, text: `Round ${n}.` }, 120 - n * 10))
+  const { posts } = daemon([], undefined, {}, { board: { C: postsList }, read: { 'channel:cmbx': { here: Date.now() - minute } } })
+  const { view, host } = await mount([chair, mask, oldAsk], undefined, [])
+  // The 200m-old open ask floats to the foot without pulling the 4 earlier posts into the initial 8-item window.
+  expect(host.querySelector('.kbn-ch-earlier-more')?.textContent).toBe('Earlier · 4 more')
+  expect(host.querySelector('.kbn-ch-asks-sep')?.textContent).toBe('2 open questions')
+  const floated = [...host.querySelectorAll<HTMLElement>('.kbn-ch-item[data-floated]')]
+  expect(floated.map(each => each.dataset.slug)).toStrictEqual(['old-ask', 'mask'])
+  // Focusing a floated question and pressing e marks it answered via ask-clear.
+  floated[0].querySelector<HTMLElement>('[data-item]')!.focus()
+  expect(view.keydown(new KeyboardEvent('keydown', { key: 'e' }))).toBe(true)
+  await settle(); await settle()
+  expect(posts.filter(([url]) => url.endsWith('/lifecycle')).at(-1)).toStrictEqual(['/api/v1/lifecycle', { action: 'ask-clear', fiber: 'cmbx/old-ask', origin: oldAsk.originId }])
+  expect(host.querySelector('.kbn-ch-asks-sep')?.textContent).toBe('Open question')
 })

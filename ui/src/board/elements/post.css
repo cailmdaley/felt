@@ -14,6 +14,7 @@
 .kbn-ch-item[data-waiting] {
   background: linear-gradient(to right, transparent var(--kbn-ch-tube), var(--kbn-owed-bright) 0, var(--kbn-owed-bright) calc(var(--kbn-ch-tube) + 2px), color-mix(in srgb, var(--kbn-owed-bright) 7%, transparent) 0);
 }
+.kbn-ch-item[data-floated] { padding-bottom: 8px; }
 /* Read but still open (a question unanswered, a close unjudged), it keeps a thin dashed edge of the gold. */
 .kbn-ch-item[data-open]:not([data-marked]) {
   background: repeating-linear-gradient(to bottom, var(--kbn-owed-bright) 0 4px, transparent 4px 8px) var(--kbn-ch-tube) 0 / 1px 100% no-repeat;
@@ -44,15 +45,16 @@
 .kbn-ch-item[data-grouped] :is(.kbn-ch-who, .kbn-ch-role) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .kbn-ch-item[data-grouped] .kbn-ch-age { color: transparent; }
 .kbn-ch-item[data-grouped]:is(:hover, :focus-within) .kbn-ch-age { color: var(--kbn-ink-muted); }
-/* What settles a waiting line, at the head's end: its check, or a review's Temper and Discard, small and in ink. */
+/* What settles a waiting line, at the head's end: its check, Answered on a question, or a review's Temper and Discard, small and in ink. */
 .kbn-ch-actions { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; flex: none; }
-:is(.kbn-ch-clear, .kbn-ch-verdict) {
+:is(.kbn-ch-clear, .kbn-ch-verdict, .kbn-ch-answer) {
   padding: 0 6px; border: 1px solid var(--kbn-rule-strong); border-radius: 3px; background: transparent; white-space: nowrap;
   font: var(--type-meta)/var(--leading-ui) var(--font-serif); color: var(--kbn-owed-deep, var(--kbn-ink)); cursor: pointer;
 }
+.kbn-ch-answer { border-color: color-mix(in srgb, var(--kbn-owed-deep, var(--kbn-owed-bright)) 55%, var(--kbn-rule-strong)); font-weight: 500; }
 .kbn-ch-verdict[data-verdict='composted'] { color: var(--kbn-ink-muted); }
-:is(.kbn-ch-clear, .kbn-ch-verdict):hover, :is(.kbn-ch-clear, .kbn-ch-verdict):focus-visible { background: color-mix(in srgb, var(--kbn-owed-bright) 18%, transparent); }
-:is(.kbn-ch-clear, .kbn-ch-verdict):disabled { opacity: 0.5; cursor: default; }
+:is(.kbn-ch-clear, .kbn-ch-verdict, .kbn-ch-answer):hover, :is(.kbn-ch-clear, .kbn-ch-verdict, .kbn-ch-answer):focus-visible { background: color-mix(in srgb, var(--kbn-owed-bright) 18%, transparent); }
+:is(.kbn-ch-clear, .kbn-ch-verdict, .kbn-ch-answer):disabled { opacity: 0.5; cursor: default; }
 .kbn-ch-item-text { margin: 2px 0 0; font: var(--type-prose)/var(--leading-prose) var(--font-serif); color: var(--kbn-ink); overflow-wrap: anywhere; }
 .kbn-ch-item[data-grouped] .kbn-ch-item-text { margin-top: 0; padding-right: 64px; }
 /* Its words as written, set close: paragraphs and lists a few pixels apart. */
@@ -152,8 +154,8 @@
 /* Under a finger the settling buttons stand apart and answer a full touch target, so Discard is not hit for Temper; the
    head keeps its height. The name opens its thread, from a little above and below its words too. */
 @media (pointer: coarse) {
-  :is(.kbn-ch-clear, .kbn-ch-verdict) { position: relative; min-width: 40px; min-height: 30px; margin-block: -4px; padding: 0 10px; font-size: var(--type-label); }
-  :is(.kbn-ch-clear, .kbn-ch-verdict)::after { content: ''; position: absolute; inset: -8px -5px; }
+  :is(.kbn-ch-clear, .kbn-ch-verdict, .kbn-ch-answer) { position: relative; min-width: 40px; min-height: 30px; margin-block: -4px; padding: 0 10px; font-size: var(--type-label); }
+  :is(.kbn-ch-clear, .kbn-ch-verdict, .kbn-ch-answer)::after { content: ''; position: absolute; inset: -8px -5px; }
   .kbn-ch-actions { gap: 12px; }
   .kbn-ch-who { padding-block: 9px; margin-block: -9px; }
 }

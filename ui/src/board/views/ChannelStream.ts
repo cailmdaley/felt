@@ -93,8 +93,12 @@ export interface ChannelStreamHost {
   lead(card: KanbanCard): Promise<MapFile | undefined | null>
   /** Return the last thing a card said, for the running-threads menu. */
   said?(card: KanbanCard): { text: string; at: number } | undefined
-  /** Puts a waiting line down (its ✓): it is read, and a question or a close for review stays open. Omit to draw no ✓. */
+  /** Puts a waiting non-question line down (its ✓): it is read, and a close for review stays open. Omit to draw no ✓. */
   clearLine?(item: Item): void
+  /** Marks an unanswered question as answered (`ask-clear`); the question stays in the stream as calm history. Omit to draw no Answered button. */
+  answerQuestion?(item: Item, done: HTMLButtonElement): void
+  /** Whether an answer write is already under way for `card`, keeping its Answered button disabled across redraws. */
+  answerBusy?(card: KanbanCard): boolean
   /** Gives a close for review its verdict (Temper, Discard); the close stays in the stream. Omit to draw no verdict buttons. */
   verdict?(item: Item, target: 'tempered' | 'composted', done: HTMLButtonElement): void
   /** Whether a verdict write is already under way for `card`, keeping its Temper and Discard buttons disabled across redraws. */
@@ -165,7 +169,9 @@ export class ChannelStream {
   private readonly tapestries = new Map<string, boolean>()
   /** The stream's rows as last drawn, by entry. */
   private readonly rows = new Map<string, { sig: string; node: HTMLLIElement }>()
-  /** The entries the stream last drew, row by row. */
+  /** The chronological rows laid out in `tube` (excludes open questions floated to the foot). */
+  private tubeEntries: Entry[] = []
+  /** The entries the stream last drew, row by row, chronological then floated open questions. */
   private entriesDrawn: Entry[] = []
   private readonly titles = new Map<string, string>()
   /** The stream's layout as last drawn, which the margin is painted from whenever a row's height moves. */
@@ -187,6 +193,8 @@ export class ChannelStream {
   private seenUpTo = -Infinity
   private settling = 0
   private readonly divider = el('li', 'kbn-ch-new')
+  private readonly asksSep = el('li', 'kbn-ch-asks-sep')
+  private readonly asksSepLabel = el('span', '', 'Open question')
   /** Where the stream's window starts once known: only moves back while open. */
   from = Infinity
   /** The stream follows what arrives while the reader is at its foot. */
@@ -205,6 +213,8 @@ export class ChannelStream {
     this.host = host
     this.el = el('ol', 'kbn-ch-stream')
     this.divider.setAttribute('role', 'separator')
+    this.asksSep.setAttribute('role', 'separator')
+    this.asksSep.append(this.asksSepLabel)
     document.addEventListener('visibilitychange', this.onVisibility)
     this.divider.append(el('span', '', 'New'))
     this.el.addEventListener('contextmenu', event => {
@@ -262,7 +272,10 @@ export class ChannelStream {
     const now = input.now ?? Date.now()
     const { whole, waits, failed = false } = input
     const folded = this.folding ? foldStream(whole, this.folding) : null
-    const { entries, hidden } = folded ? { entries: folded.entries, hidden: 0 } : this.window(whole)
+    // Unanswered questions always float to the foot of the channel (outside Find's fold, which searches chronologically).
+    const floated = folded ? [] : whole.filter((entry): entry is Item => entry.kind === 'ask' && entry.waiting)
+    const chronological = floated.length ? whole.filter(entry => !(entry.kind === 'ask' && entry.waiting)) : whole
+    const { entries, hidden } = folded ? { entries: folded.entries, hidden: 0 } : this.window(chronological)
     const running = ranked([...input.running], waits)
     const grouped = entries.map((entry, row) => { const before = entries[row - 1]; return entry.kind !== 'station' && before?.kind !== 'station' && groups(before, entry) })
     const newest = new Map<string, Item>()
@@ -270,14 +283,22 @@ export class ChannelStream {
     const last = whole.filter(entry => entry.kind === 'close').at(-1)
     const leading = new Map<Entry, 'page' | 'card'>([...newest.values()].filter(close => this.tapestries.get(tapestryKey(close.card)) !== false).map(close => [close, close === last ? 'page' : 'card']))
     const ready = input.ready ?? true
-    const said = entries.map((entry, row) => [entry.id, entry.kind, entry.at, entry.card.name, slug(entry.card), entry.card.shuttleRole, entry.line, entry.kind === 'station' ? [entry.what, entry.end] : [entry.text, entry.waiting, entry.waiting && entry.read, kindWord(entry), grouped[row], leading.get(entry), !!this.host.verdictBusy?.(entry.card), entry.supersededBy, entry.corrects, entry.options, this.host.decisionFor?.(entry)?.choice, this.host.skepticFor?.(entry.card)?.at, entry.files.map(file => [file.host, file.fullPath, file.timestamp])]])
+    const entrySig = (entry: Entry, isGrouped: boolean, isFloated: boolean) => [
+      entry.id, entry.kind, entry.at, entry.card.name, slug(entry.card), entry.card.shuttleRole, entry.line, isFloated,
+      entry.kind === 'station'
+        ? [entry.what, entry.end]
+        : [entry.text, entry.waiting, entry.waiting && entry.read, kindWord(entry), isGrouped, leading.get(entry), Boolean(entry.card.ask?.text?.trim()), !!this.host.verdictBusy?.(entry.card), !!this.host.answerBusy?.(entry.card), entry.supersededBy, entry.corrects, entry.options, this.host.decisionFor?.(entry)?.choice, this.host.skepticFor?.(entry.card)?.at, entry.files.map(file => [file.host, file.fullPath, file.timestamp])],
+    ]
+    const said = entries.map((entry, row) => entrySig(entry, grouped[row], false))
+    const floatedSaid = floated.map(entry => entrySig(entry, false, true))
     const margin = this.el.clientWidth && this.el.clientWidth < MARGIN.below ? MARGIN.narrow : MARGIN.wide
     const fold = foldPx()
     const runs = this.runs(input, now)
     const ran = [...new Set(entries.map(entry => entry.card))].map(card => runs(card).map(([from, to]) => [from, to === now ? 'now' : to]))
     const since = folded ? null : this.newSince
     const firstNew = since ? entries.findIndex(entry => entry.kind !== 'station' && !readBy(since, entry)) : -1
-    const sig = JSON.stringify([input.key, this.folding, ready, failed, hidden, firstNew, said, entries.map(entry => [attentionOf(entry.card, waits), turnOf(entry.card).turn]), fold, margin, ran, running.map(card => [fiberOf(card), attentionOf(card, waits)])])
+    const allDrawn = [...entries, ...floated]
+    const sig = JSON.stringify([input.key, this.folding, ready, failed, hidden, firstNew, said, floatedSaid, allDrawn.map(entry => [attentionOf(entry.card, waits), turnOf(entry.card).turn]), fold, margin, ran, running.map(card => [fiberOf(card), attentionOf(card, waits)])])
     if (sig !== this.sig) {
       this.sig = sig
       const heights = entries.map(entry => {
@@ -300,7 +321,8 @@ export class ChannelStream {
       const ink = el('li', 'kbn-ch-margin')
       ink.setAttribute('aria-hidden', 'true')
       ink.addEventListener('click', event => this.marginClick(event))
-      this.entriesDrawn = entries
+      this.tubeEntries = entries
+      this.entriesDrawn = allDrawn
       this.titles.clear()
       const kept = new Set<string>()
       const drawn = entries.map((entry, row) => {
@@ -310,15 +332,33 @@ export class ChannelStream {
         this.rows.set(key, { sig: rowSig, node })
         kept.add(key)
         if (was?.node === node && entry.kind !== 'station') node.querySelector(':scope > .constitution-state-dot')?.replaceWith(this.dot(entry, waits))
+        node.removeAttribute('data-floated')
         node.dataset.row = String(row)
         const line = entry.line ? tube.lines.find(each => each.id === entry.line) : undefined
         node.dataset.state = line ? this.lineState(line, waits) : ''
         if (line) node.dataset.hue = hue(line.card)
         return node
       })
+      const floatedNodes = floated.map((entry, index) => {
+        const key = rowKey(entry)
+        const rowSig = JSON.stringify(floatedSaid[index]), was = this.rows.get(key)
+        const node = was?.sig === rowSig ? was.node : this.itemRow(entry, now, waits, false)
+        this.rows.set(key, { sig: rowSig, node })
+        kept.add(key)
+        if (was?.node === node) node.querySelector(':scope > .constitution-state-dot')?.replaceWith(this.dot(entry, waits))
+        node.removeAttribute('data-row')
+        node.setAttribute('data-floated', '')
+        node.dataset.state = attentionOf(entry.card, waits)
+        node.dataset.hue = hue(entry.card)
+        return node
+      })
+      this.asksSepLabel.textContent = floatedNodes.length === 1 ? 'Open question' : `${floatedNodes.length} open questions`
       const gap = (rows: number): HTMLLIElement[] => rows ? [el('li', 'kbn-ch-folded', `· · · ${rows} ${rows === 1 ? 'row' : 'rows'} folded · · ·`)] : []
       const unfolded = firstNew < 0 ? drawn : [...drawn.slice(0, firstNew), this.divider, ...drawn.slice(firstNew)]
-      rebuildChildren(this.el, [count, ink, ...hidden ? [this.earlierRow(hidden)] : [], ...folded ? [...drawn.flatMap((node, row) => [...gap(folded.gaps[row]), node]), ...gap(folded.gaps.at(-1)!)] : unfolded])
+      const body = folded
+        ? [...drawn.flatMap((node, row) => [...gap(folded.gaps[row]), node]), ...gap(folded.gaps.at(-1)!)]
+        : [...unfolded, ...(floatedNodes.length && drawn.length ? [this.asksSep] : []), ...floatedNodes]
+      rebuildChildren(this.el, [count, ink, ...hidden ? [this.earlierRow(hidden)] : [], ...body])
       for (const id of this.rows.keys()) if (!kept.has(id)) this.rows.delete(id)
       for (const close of newest.values()) {
         const itemId = `item:${close.id}`
@@ -345,8 +385,8 @@ export class ChannelStream {
         this.pageCards.get(itemId)?.look(found)
       }
       this.sweep(new Set(whole.flatMap(entry => entry.kind === 'station' ? [] : [`item:${entry.id}`])), new Set([...newest.values()].map(close => tapestryKey(close.card))))
-      if (!entries.length) this.el.append(el('li', 'kbn-ch-hush', folded ? `Nothing in ${input.label} says “${this.folding}”.` : failed ? 'This channel\'s history could not be read; trying again.' : 'Nothing addressed to you here yet.'))
-      if (!this.initialScrolled && ready && entries.length && !folded) this.firstScroll()
+      if (!entries.length && !floated.length) this.el.append(el('li', 'kbn-ch-hush', folded ? `Nothing in ${input.label} says “${this.folding}”.` : failed ? 'This channel\'s history could not be read; trying again.' : 'Nothing addressed to you here yet.'))
+      if (!this.initialScrolled && ready && (entries.length || floated.length) && !folded) this.firstScroll()
       else if (this.initialScrolled && this.following && !folded) this.toFoot()
       this.mark()
       this.markFound(folded)
@@ -356,6 +396,9 @@ export class ChannelStream {
     }
     retime(this.el, now)
   }
+
+  /** Whether the New divider is currently shown in the stream. */
+  get hasNewDivider(): boolean { return this.divider.isConnected }
 
   /** The New divider is put away for this visit: the channel was marked read. */
   clearNewDivider(): void {
@@ -386,7 +429,7 @@ export class ChannelStream {
     if (!this.host.onSeen || this.folding || this.lastInput?.ready === false || !this.el.isConnected || document.visibilityState !== 'visible' || !canRead) return
     const box = this.el.getBoundingClientRect(), foot = this.atFoot()
     const seen: Item[] = [], unseen: Item[] = []
-    for (const entry of this.entriesDrawn) {
+    for (const entry of this.tubeEntries) {
       if (entry.kind === 'station') continue
       const node = this.rows.get(rowKey(entry))?.node
       if (!node?.isConnected) continue
@@ -609,10 +652,11 @@ export class ChannelStream {
   private paint(): void {
     const laid = this.tube, holder = this.el.querySelector(':scope > .kbn-ch-margin')
     if (!laid || !holder) return
+    if (!this.tubeEntries.length) { holder.replaceChildren(); return }
     const began = performance.now()
-    const nodes = this.entriesDrawn.map(entry => this.rows.get(rowKey(entry))?.node)
+    const nodes = this.tubeEntries.map(entry => this.rows.get(rowKey(entry))?.node)
     if (nodes.some(node => !node)) return
-    const rows: MarginRow[] = this.entriesDrawn.map((entry, row) => ({ entry, grouped: laid.grouped[row], top: nodes[row]!.offsetTop, height: nodes[row]!.offsetHeight }))
+    const rows: MarginRow[] = this.tubeEntries.map((entry, row) => ({ entry, grouped: laid.grouped[row], top: nodes[row]!.offsetTop, height: nodes[row]!.offsetHeight }))
     const heavier = Number(getComputedStyle(this.el).getPropertyValue('--kbn-ink-weight')) || 1
     const top = this.el.scrollTop, screen = this.el.clientHeight || 900, band = [top - screen, top + 2 * screen] as const
     const sig = `${heavier}:${rows.map(row => `${row.top},${row.height}`).join(';')}`
@@ -741,14 +785,29 @@ export class ChannelStream {
   }
 
   /**
-   * What a waiting line takes, none of it leaving the stream: a ✓ that puts
-   * it down while it is unread, and, before and after, a review's Temper and
+   * What a waiting line takes, none of it leaving the stream: Answered on an
+   * unanswered question (`ask-clear`), a ✓ that puts any other waiting line
+   * down while it is unread, and, before and after, a review's Temper and
    * Discard. A line that waits on nothing is history and has none.
    */
   private actions(item: Item): HTMLButtonElement[] {
     if (!item.waiting) return []
-    const { clearLine, verdict } = this.host, { card } = item
+    const { clearLine, verdict, answerQuestion } = this.host, { card } = item
     const buttons: HTMLButtonElement[] = []
+    if (item.kind === 'ask') {
+      const answerable = !card.from && (Boolean(card.ask?.text?.trim()) || this.lastInput?.waits.get(fiberOf(card))?.kind === 'asked')
+      if (answerable && answerQuestion) {
+        const done = button('kbn-ch-answer', 'Answered', () => {
+          done.disabled = true
+          answerQuestion(item, done)
+        })
+        done.disabled = !!this.host.answerBusy?.(card)
+        done.title = 'Mark answered: clears the question, stays in channel'
+        done.setAttribute('aria-label', `Mark ${card.name}'s question answered`)
+        buttons.push(done)
+      }
+      return buttons
+    }
     if (item.kind === 'close' && verdict) {
       const busy = !!this.host.verdictBusy?.(card)
       for (const [target, word] of VERDICTS) {
@@ -765,7 +824,7 @@ export class ChannelStream {
     }
     if (clearLine && !item.read) {
       const done = button('kbn-ch-clear', '✓', () => { done.disabled = true; clearLine(item) })
-      const what = { ask: 'question', close: 'close', post: 'post', file: 'files', blocked: 'stop' }[item.kind]
+      const what = { close: 'close', post: 'post', file: 'files', blocked: 'stop' }[item.kind]
       done.title = item.kind === 'post' ? 'Mark read' : `Mark read: the ${what} stays open, here and on the Desk`
       done.setAttribute('aria-label', `Mark ${card.name}'s ${what} read`)
       buttons.push(done)
