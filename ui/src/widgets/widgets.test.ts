@@ -7,7 +7,7 @@ import { servedFeed } from '../board/testFixtures.js'
 import type { Drawing } from '../drawn/page.js'
 import { seasonOf } from '../map/land/season.js'
 import { still } from '../map/land/still.js'
-import { shoreline } from './cells.js'
+import { quantize, shoreline } from './cells.js'
 import { scene, type Ask, type Op, type Scene, type Tap, type View } from './index.js'
 import { FRAMES, plain, type Size } from './scene.js'
 
@@ -156,9 +156,23 @@ describe('the Fleet Map', () => {
     for (const size of PHONE) expect(painted(s, shown(s, size)).filter(op => op[0] === 'cells')).toHaveLength(1)
   })
   it('asks for the terrain, and shows the same world while it stands', async () => {
-    const { read, asked } = daemon(NOW), draw = (): Promise<Scene> => drawn({ view: 'map', size: 'large' }, NOW, read)
-    expect((await draw()).parts).toEqual((await draw()).parts)
+    const { read, asked } = daemon(NOW)
+    const first = await drawn({ view: 'map', size: 'large' }, NOW, read)
+    const soon = await drawn({ view: 'map', size: 'large' }, NOW + 5 * 60_000, read)
+    expect(soon.parts['land:']).toEqual(first.parts['land:'])
     expect(asked.filter(path => path.includes('terrain'))).toHaveLength(2)
+  })
+  it('requests a stable since_ms=0 family URL across timestamps so the daemon and connector caches hit', async () => {
+    const { read, asked } = daemon(NOW)
+    await drawn({ view: 'desk', size: 'small' }, NOW, read)
+    await drawn({ view: 'posts', size: 'small' }, NOW + 13_456, read)
+    await drawn({ view: 'map', size: 'small' }, NOW + 99_999, read)
+    const familyPaths = asked.filter(path => path.startsWith('/api/v1/board/family'))
+    expect(familyPaths).toEqual([
+      '/api/v1/board/family?all=true&since_ms=0',
+      '/api/v1/board/family?all=true&since_ms=0',
+      '/api/v1/board/family?all=true&since_ms=0',
+    ])
   })
 })
 
@@ -326,6 +340,24 @@ it('a coast is one closed line round what stands above the sea', () => {
   for (const step of steps) for (let i = 0, all = numbers(step); i < all.length; i += 2) {
     x += all[i]; y += all[i + 1]
     expect(Math.hypot(x / 10 - 10, y / 10 - 10)).toBeCloseTo(6, 0)
+  }
+  const open = shoreline((x) => x - 9.5, 20, 12, 1, 0.5)
+  expect(open.match(/M/g)).toHaveLength(1)
+  expect(open.endsWith('z')).toBe(false)
+})
+
+it('quantize preserves exact colors for small palettes and handles empty input', () => {
+  expect(quantize(new Uint8Array(0), 4).index.length).toBe(0)
+  const colors = [[12, 34, 56], [200, 180, 140], [40, 120, 60]]
+  const rgb = new Uint8Array(300 * 3)
+  for (let i = 0; i < 300; i++) {
+    const c = colors[i % colors.length]
+    rgb[i * 3] = c[0]; rgb[i * 3 + 1] = c[1]; rgb[i * 3 + 2] = c[2]
+  }
+  const { palette, index } = quantize(rgb, 3)
+  for (let i = 0; i < 300; i++) {
+    const k = index[i] * 3
+    expect([palette[k], palette[k + 1], palette[k + 2]]).toEqual(colors[i % colors.length])
   }
 })
 

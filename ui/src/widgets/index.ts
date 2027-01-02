@@ -44,8 +44,8 @@ interface FamilyAnswer { records?: BoardRecord[]; reach_ms?: number; waiting?: R
 interface RailAnswer { dismissed?: string[]; pinned?: Record<string, number> }
 
 const REACH_MS = 14 * 86_400_000
-/** What the fleet's workers wrote. */
-const FAMILY = (now: number): string => `/api/v1/board/family?all=true&since_ms=${now - REACH_MS}`
+/** What the fleet's workers wrote across the board's retention window (`since_ms=0` clamps to the daemon's reach). */
+const FAMILY = '/api/v1/board/family?all=true&since_ms=0'
 
 const store: WorldStore = { shapes: new Map(), atlas: null, land: null, towns: null }
 interface Charted { from: unknown; bundle: TerrainBundle; atlas: AtlasLayout; land: Land }
@@ -79,13 +79,13 @@ async function subject(ask: Ask, now: number, read: Read, standing: readonly str
   const hour = localHour(now, zone(ask.zone ?? 'UTC')), night = isNightHour(hour)
   if (ask.view === 'tapestries') return tapestries(read, { now, night, standing, startOfDay: now - hour * 3_600_000 })
   if (ask.view === 'map') {
-    const [terrain, live, family] = await Promise.all([read('/api/v1/map/terrain'), read(LIVE_FEED), read(FAMILY(now)) as Promise<FamilyAnswer>]), { atlas, land, bundle } = world(terrain)
+    const [terrain, live, family] = await Promise.all([read('/api/v1/map/terrain'), read(LIVE_FEED), read(FAMILY) as Promise<FamilyAnswer>]), { atlas, land, bundle } = world(terrain)
     carryStates(atlas, { ...bundle, cities: mergeCompositeSnapshot(bundle.cities, live).cities })
     return withThreads(map({ atlas, land }, { now, hour }), boardCards(buildKanbanResponseFromComposite(parseCompositeFeed(live), { nowMs: now })), family.records ?? [], { now, night })
   }
   const [live, family, rail] = await Promise.all([
     read(LIVE_FEED),
-    read(FAMILY(now)) as Promise<FamilyAnswer>,
+    read(FAMILY) as Promise<FamilyAnswer>,
     ask.view === 'posts' ? read('/api/v1/channels/dismissed') as Promise<RailAnswer> : undefined,
   ])
   const board = buildKanbanResponseFromComposite(parseCompositeFeed(live), { nowMs: now }), index = threadIndexFor(board)

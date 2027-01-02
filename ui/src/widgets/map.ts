@@ -57,7 +57,7 @@ export function map({ atlas, land }: { atlas: AtlasLayout; land: Land }, o: { no
   const threads = new Map(atlas.fibers.map(city => [threadKey(city), city])), needs = needsYou(atlas.fibers), working = atlas.fibers.filter(city => city.state === 'working')
   const busy = atlas.continents.map(({ id, name }) => ({ name, n: working.filter(city => city.continent === id).length })).filter(each => each.n).sort((a, b) => b.n - a.n)
   const asked = needs.length === 1 ? '1 needs you' : `${needs.length} need you`, keys = new Map<string, Listed[]>()
-  const day = dayOfYear(new Date(now)), light = day * 24 + hour, whole = boundsOf(atlas.tiles)
+  const day = floor(dayOfYear(new Date(now))), light = day * 24 + hour, whole = boundsOf(atlas.tiles)
   const grounds = lit.get(atlas)?.light === light ? lit.get(atlas)!.grounds : new Map<string, Ground>()
   lit.set(atlas, { light, grounds })
   const landOf = (place: string): PlacedContinent | undefined => atlas.continents.find(each => each.id === place)
@@ -95,30 +95,53 @@ export function map({ atlas, land }: { atlas: AtlasLayout; land: Land }, o: { no
   }
   /** Turns the picture's outer `shelf` cells bit by bit into the color its rim of sea has, which it answers. */
   function dissolve(rgb: Uint8Array, columns: number, rows: number, shelf: number): string {
-    const rim = [0, 0, 0], away = (i: number, j: number): number => min(i, j, columns - 1 - i, rows - 1 - j)
-    let seen = 0
-    for (let j = 0; j < rows; j++) for (let i = 0; i < columns; i++) {
-      const at = (j * columns + i) * 3
-      if (away(i, j) > 1 || rgb[at + 2] <= rgb[at]) continue
-      for (let c = 0; c < 3; c++) rim[c] += rgb[at + c]
-      seen++
+    let rSum = 0, gSum = 0, bSum = 0, seen = 0
+    for (let j = 0; j < rows; j++) {
+      const dj = j < rows - 1 - j ? j : rows - 1 - j
+      const rowOff = j * columns * 3
+      for (let i = 0; i < columns; i++) {
+        const di = i < columns - 1 - i ? i : columns - 1 - i
+        if ((di < dj ? di : dj) > 1) continue
+        const at = rowOff + i * 3
+        if (rgb[at + 2] <= rgb[at]) continue
+        rSum += rgb[at]; gSum += rgb[at + 1]; bSum += rgb[at + 2]
+        seen++
+      }
     }
-    const sea = seen ? rim.map(v => Math.round(v / seen)) : [10, 44, 68]
-    for (let j = 0; j < rows; j++) for (let i = 0; i < columns; i++) {
-      const t = shelf ? min(1, away(i, j) / shelf) : 1, here = t * t * (3 - 2 * t), at = (j * columns + i) * 3
-      if (here < 1) for (let c = 0; c < 3; c++) rgb[at + c] = Math.round(sea[c] + (rgb[at + c] - sea[c]) * here)
+    const sea0 = seen ? Math.round(rSum / seen) : 10
+    const sea1 = seen ? Math.round(gSum / seen) : 44
+    const sea2 = seen ? Math.round(bSum / seen) : 68
+    if (shelf) {
+      const invShelf = 1 / shelf
+      for (let j = 0; j < rows; j++) {
+        const dj = j < rows - 1 - j ? j : rows - 1 - j
+        const rowOff = j * columns * 3
+        for (let i = 0; i < columns; i++) {
+          const di = i < columns - 1 - i ? i : columns - 1 - i
+          const away = di < dj ? di : dj
+          if (away >= shelf) continue
+          const t = away * invShelf, here = t * t * (3 - 2 * t), at = rowOff + i * 3
+          rgb[at] = Math.round(sea0 + (rgb[at] - sea0) * here)
+          rgb[at + 1] = Math.round(sea1 + (rgb[at + 1] - sea1) * here)
+          rgb[at + 2] = Math.round(sea2 + (rgb[at + 2] - sea2) * here)
+        }
+      }
     }
-    return `#${sea.map(v => v.toString(16).padStart(2, '0')).join('')}`
+    return `#${sea0.toString(16).padStart(2, '0')}${sea1.toString(16).padStart(2, '0')}${sea2.toString(16).padStart(2, '0')}`
   }
   /** The coast, as crisp as the relief is soft: a pale rim of sand over the shelf's light. */
   function coast(x: number, z: number, upp: number, w: number, h: number): string {
-    const step = 2, height = (u: number, v: number): number => {
-      const a = ((u - land.x0) / land.size) * land.n - 0.5, b = ((v - land.z0) / land.size) * land.n - 0.5, i = floor(a), j = floor(b), p = a - i, q = b - j
-      if (i < 0 || j < 0 || i > land.n - 2 || j > land.n - 2) return -1
-      const at = land.height, k = j * land.n + i
-      return (at[k] * (1 - p) + at[k + 1] * p) * (1 - q) + (at[k + land.n] * (1 - p) + at[k + land.n + 1] * p) * q
-    }
-    return shoreline((i, j) => height(x + i * step * upp, z + j * step * upp), ceil(w / step), ceil(h / step), step, 0.5)
+    const step = 2, ln = land.n, ln2 = ln - 2, at = land.height
+    const scale = (step * upp * ln) / land.size
+    const ax0 = ((x - land.x0) * ln) / land.size - 0.5
+    const bz0 = ((z - land.z0) * ln) / land.size - 0.5
+    return shoreline((ci, cj) => {
+      const a = ax0 + ci * scale, b = bz0 + cj * scale
+      const i = floor(a), j = floor(b)
+      if (i < 0 || j < 0 || i > ln2 || j > ln2) return -1
+      const p = a - i, q = b - j, k = j * ln + i
+      return (at[k] * (1 - p) + at[k + 1] * p) * (1 - q) + (at[k + ln] * (1 - p) + at[k + ln + 1] * p) * q
+    }, ceil(w / step), ceil(h / step), step, 0.5)
   }
 
   function view(parts: Parts, frame: Frame, place: string): View {
