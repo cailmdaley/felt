@@ -40,24 +40,48 @@ defmodule Shuttle.Harness.Antigravity do
   @impl true
   def submits_at_once?, do: true
   @impl true
-  def composer(screen), do: Shuttle.Terminal.Composer.ruled(screen, ">", below_box?: &status_panel?/2)
+  def composer(screen) do
+    Shuttle.Terminal.Composer.ruled(screen, ">",
+      below_box?: &status_panel?/2,
+      blocked_footer?: &modal_footer?/1
+    )
+  end
 
-  # When background commands, timers, subagents, or a swarm are running, agy
-  # renders a ruled panel between the input box and the footer
-  # (`● [HH:MM:SS] ... running`, `● Agent(...) · ...`, or `● Swarm(...) ...`)
-  # and adds `N task(s) · /tasks`, `N subagent(s) · /agents`, or `alt+s board`.
+  # Active-items tray rows sit between full-width rules below the input box:
+  # background commands/timers (`● [HH:MM:SS] ...`), subagents (`● Agent(...)`),
+  # and swarms (`● Swarm(...) · alt+s board`, `✓ Swarm(...) · alt+x dismiss`,
+  # `⚠ 5 members fai… · alt+s board · alt+x dismiss`). Narrow panes drop the
+  # right-hand footer to `? for shortcuts`, so panel markers stand on their own.
+  @tray_glyph ~r/^\s*[●○✓✗⚠⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]\s/u
+  @tray_row ~r/^\s*(?:[●○✓✗⚠⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]\s+(?:\[\d{2}:\d{2}:\d{2}\]\s|(?:Agent|Swarm|Workflow)\(|\d+\s+members?\s+fai|\S+\s+failed\b|Swarm\b)|Swarm\b.*(?:✓\s*done|\balt\+s\s+board\b|\balt\+x\s+dismiss\b))/u
+  @tray_chrome ~r/\balt\+s\s+board\b|\balt\+x\s+dismiss\b/i
+  @tray_footer ~r/\btask\(s\)|\/tasks\b|\bsubagents?\b|\/agents\b|\balt\+s\s+board\b|\balt\+x\s+dismiss\b/i
+
   defp status_panel?(panel, footer) do
-    case Enum.find(panel, fn {text, _} -> String.trim(text) != "" end) do
-      {first, _} ->
-        first =~ ~r/^\s*●\s+(?:\[\d{2}:\d{2}:\d{2}\]\s|(?:Agent|Swarm)\()/u or
-          (first =~ ~r/^\s*[●○✓✗]\s/u and
-             Enum.any?(footer, fn {text, _} ->
-               text =~ ~r/\btask\(s\)|\/tasks\b|\bsubagents?\b|\/agents\b|\balt\+s\s+board\b/i
-             end))
+    non_empty = for {text, _} <- panel, String.trim(text) != "", do: text
 
-      nil ->
+    case non_empty do
+      [] ->
         false
+
+      [first | _] ->
+        not Enum.any?(non_empty, &(&1 =~ ~r/^\s*[>!]/)) and
+          (first =~ @tray_row or
+             (first =~ @tray_glyph and
+                (Enum.any?(non_empty, &(&1 =~ @tray_chrome)) or
+                   Enum.any?(footer, fn {text, _} -> text =~ @tray_footer end))))
     end
+  end
+
+  # An interactive menu drawn under the bottom rule (such as the quota-limit
+  # picker) takes Enter itself even while the dimmed input box stays visible
+  # above it; refuse to read the box as empty until the menu is closed.
+  defp modal_footer?(footer) do
+    Enum.any?(footer, fn {text, _} ->
+      text =~ ~r/^\s*Quota limit reached\b/i or
+        text =~ ~r/\bKeyboard:.*\b(?:enter|esc)\b/i or
+        text =~ ~r/↑\/↓\s+navigate\b.*\b(?:enter|esc)\b/iu
+    end)
   end
   # At its quota limit agy ends the turn on a menu with "Add AI credits"
   # selected, which a pasted message's Enter would choose. The menu stays after

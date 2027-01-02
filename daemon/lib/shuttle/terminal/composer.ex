@@ -20,23 +20,35 @@ defmodule Shuttle.Terminal.Composer do
   width above it, its first line opening with `prompt`. A rule of another width
   is text someone pasted into the box.
 
-  When `:below_box?` is given and returns true for the lines between the last
-  two rules of that width and the footer below them (such as Antigravity's
-  background-task panel), the box is the rule pair directly above that panel.
+  Options:
+
+  - `:below_box?` — `(panel, footer -> boolean)`: when true for the lines
+    between the last two rules of that width and the footer below them (such as
+    Antigravity's active-items tray), the box is the rule pair directly above
+    that panel.
+  - `:blocked_footer?` — `(footer -> boolean)`: when true for the lines below
+    the last rule (such as an open modal dialog that would take Enter), the
+    screen is `:unreadable` even when the dimmed box remains visible above it.
+  - `:labeled_top?` — when true, a full-width top border carrying an embedded
+    spinner label (such as Pi's `── ⠼ Working ───...`) counts as the top rule
+    of the box alongside pure horizontal rules.
   """
   @spec ruled(String.t(), String.t(), keyword()) :: t()
   def ruled(screen, prompt, opts \\ []) do
     lines = lines(screen)
     below_box? = Keyword.get(opts, :below_box?)
+    blocked_footer? = Keyword.get(opts, :blocked_footer?)
+    labeled_top? = Keyword.get(opts, :labeled_top?, false)
 
     rules =
       for {{text, _}, at} <- Enum.with_index(lines),
-          text =~ ~r/^─{3,}/u,
-          do: {String.length(text), at}
+          kind = rule_kind(text, labeled_top?),
+          do: {String.length(text), at, kind}
 
-    with {width, bottom} <- List.last(rules),
-         same_width = for({^width, at} <- rules, do: at),
-         {:ok, top, box_bottom} <- box_bounds(lines, same_width, bottom, below_box?) do
+    with {width, bottom, :pure} <- List.last(Enum.filter(rules, &(elem(&1, 2) == :pure))),
+         same_width = for({^width, at, _} <- rules, at <= bottom, do: at),
+         {:ok, top, box_bottom} <-
+           box_bounds(lines, same_width, bottom, below_box?, blocked_footer?) do
       [first | rest] = Enum.slice(lines, (top + 1)..(box_bottom - 1))
       read(first, prompt, &blank?([&1 | Enum.map(rest, fn {_, typed} -> typed end)]))
     else
@@ -44,11 +56,22 @@ defmodule Shuttle.Terminal.Composer do
     end
   end
 
-  defp box_bounds(lines, same_width, bottom, below_box?) do
+  defp rule_kind(text, labeled_top?) do
+    cond do
+      text =~ ~r/^─{3,}/u -> :pure
+      labeled_top? and text =~ ~r/^─{1,2}\s?[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏].*─{2,}$/u -> :labeled
+      true -> nil
+    end
+  end
+
+  defp box_bounds(lines, same_width, bottom, below_box?, blocked_footer?) do
     case Enum.reverse(same_width) do
       [^bottom, _ | _] = descending ->
         footer = Enum.slice(lines, (bottom + 1)..-1//1)
-        step_above_panels(lines, descending, footer, below_box?)
+
+        if is_function(blocked_footer?, 1) and blocked_footer?.(footer),
+          do: :error,
+          else: step_above_panels(lines, descending, footer, below_box?)
 
       _ ->
         :error

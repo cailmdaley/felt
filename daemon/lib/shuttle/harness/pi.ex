@@ -31,7 +31,7 @@ defmodule Shuttle.Harness.Pi do
   @impl true
   def submits_at_once?, do: false
   @impl true
-  def composer(screen), do: Shuttle.Terminal.Composer.ruled(screen, "")
+  def composer(screen), do: Shuttle.Terminal.Composer.ruled(screen, "", labeled_top?: true)
 
   # Never stdin: piped stdin switches pi from interactive to print mode, so the
   # prompt is the positional `[messages...]` argument.

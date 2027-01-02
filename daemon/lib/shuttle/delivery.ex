@@ -156,9 +156,13 @@ defmodule Shuttle.Delivery do
   def pulse_beside_composer(_result, _entry, _text), do: nil
 
   @doc "What a message kept out of a worker's terminal for `refusal` waits for."
-  def composer_wait(refusal),
-    do:
+  def composer_wait(refusal) do
+    if refusal == Shuttle.Terminal.composer_refusal(:unreadable) do
+      refusal <> "; the message goes in once the prompt is visible again, and is tried on every poll"
+    else
       refusal <> "; the message goes in when that is sent or cleared, and is tried on every poll"
+    end
+  end
 
   # A human's line in the mode the worker's state chooses, through `dispatch`
   # (a function of the resume mode): typed into a live worker (`previous`),
@@ -769,9 +773,12 @@ defmodule Shuttle.Delivery do
   defp note_held(_entry, _failure), do: :ok
 
   defp tell_held(entry, detail) do
-    text =
-      "A message for this worker has waited an hour because #{detail}. " <>
-        "Send or clear what is in its terminal and the message goes in."
+    action =
+      if detail == Shuttle.Terminal.composer_refusal(:unreadable),
+        do: "Dismiss any dialog or return its terminal to the prompt and the message goes in.",
+        else: "Send or clear what is in its terminal and the message goes in."
+
+    text = "A message for this worker has waited an hour because #{detail}. #{action}"
 
     fiber = entry.fiber["uid"] || entry.fiber["id"]
 

@@ -348,6 +348,46 @@ defmodule Shuttle.InboxLaunchTest do
     for _ <- 1..2, do: Delivery.flush_context(entry)
     assert [%{"text" => text, "to" => %{"label" => "human"}}] = posts.()
     assert text =~ "it holds unsent text"
+    assert text =~ "Send or clear what is in its terminal"
+  end
+
+  defmodule UnreadableHeldRunner do
+    alias Shuttle.Test.DispatchIntegrationCase.IntegrationRunner
+
+    def cmd(command, args, opts) do
+      if command == "shuttle" and Enum.take(args, 2) == ["inbox", "consume"] do
+        detail = Shuttle.Terminal.composer_refusal(:unreadable)
+        {Jason.encode!(%{action: "wait", held: "composer", detail: detail}), 0}
+      else
+        IntegrationRunner.cmd(command, args, opts)
+      end
+    end
+  end
+
+  test "an unreadable composer wait tells the human to dismiss any dialog, not clear typed text",
+       %{host: host} do
+    unreadable = Shuttle.Terminal.composer_refusal(:unreadable)
+    typed = Shuttle.Terminal.composer_refusal(:typed)
+
+    assert Delivery.composer_wait(unreadable) =~ "once the prompt is visible again"
+    refute Delivery.composer_wait(unreadable) =~ "sent or cleared"
+    assert Delivery.composer_wait(typed) =~ "when that is sent or cleared"
+
+    id = armed(host, "tests/kept-waiting-unreadable")
+    events = serve_api!(host)
+    poller = poller!(host)
+    assert {:ok, _} = Poller.dispatch_fiber(poller, id, force: true)
+    Shuttle.Test.Env.put_app_env(:felt_runner, UnreadableHeldRunner)
+    Shuttle.Test.Env.put_app_env(:composer_held_told_ms, 0)
+    entry = entry(host, id)
+
+    assert {:ok, %{"held" => "composer"}} = Delivery.flush_context(entry)
+    assert [%{"text" => text, "to" => %{"label" => "human"}}] =
+             Enum.filter(board_rows(events), &(&1["kind"] == "post"))
+
+    assert text =~ unreadable
+    assert text =~ "Dismiss any dialog or return its terminal to the prompt"
+    refute text =~ "Send or clear what is in its terminal"
   end
 
   test "a pulse kept out by the human's unsent text waits in the inbox, once a day", %{host: host} do

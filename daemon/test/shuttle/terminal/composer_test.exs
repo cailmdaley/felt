@@ -127,5 +127,82 @@ defmodule Shuttle.Terminal.ComposerTest do
     assert read("antigravity", swarm_panel) == :empty
   end
 
+  test "antigravity input box is readable above failed, done, or narrow swarm tray panels" do
+    narrow = String.duplicate("─", 48)
+
+    # Real Rex VT capture from a 48-column split window whose swarm members failed on quota.
+    failed_swarm_narrow =
+      "\e[0m\e[38;5;8m\e]8;;\e\\#{narrow}\e[0m\n" <>
+        "\e[0m\e[38;5;12m>\e[0m \e[0m\e[38;5;8mAccept-edits mode: file edits auto-approve...\e[0m\n" <>
+        "\e[0m\e[38;5;8m#{narrow}\e[0m\n" <>
+        "  \e[0m\e[1m\e[38;5;1m⚠ 5 members fai…\e[0m\e[38;5;8m · \e[0m\e[38;5;12malt+s\e[0m\e[38;5;8m board · \e[0m\e[38;5;12malt+x\e[0m\e[38;5;8m dismiss\e[0m\n" <>
+        "\e[0m\e[38;5;8m#{narrow}\e[0m\n" <>
+        "\e[0m\e[38;5;8m? for shortcuts\e[0m\n"
+
+    typed_above_failed_swarm =
+      "#{narrow}\n\e[0m\e[38;5;12m>\e[0m hold on\n#{narrow}\n" <>
+        "  ⚠ 5 members fai… · alt+s board · alt+x dismiss\n#{narrow}\n? for shortcuts\n"
+
+    done_swarm =
+      "#{narrow}\n\e[0m\e[38;5;12m>\e[0m\n#{narrow}\n" <>
+        "  ✓ Swarm(Window 1) · alt+s board · alt+x dismiss\n#{narrow}\n? for shortcuts\n"
+
+    single_member_failed =
+      "#{narrow}\n\e[0m\e[38;5;12m>\e[0m\n#{narrow}\n" <>
+        "  ⚠ researcher failed · alt+s board · alt+x dismiss\n#{narrow}\n? for shortcuts\n"
+
+    pasted_rule_mentioning_swarm =
+      "#{narrow}\n\e[0m\e[38;5;12m>\e[0m\n#{narrow}\n" <>
+        "press alt+s board to check the swarm\n#{narrow}\n? for shortcuts\n"
+
+    assert read("antigravity", failed_swarm_narrow) == :empty
+    assert read("antigravity", typed_above_failed_swarm) == :typed
+    assert read("antigravity", done_swarm) == :empty
+    assert read("antigravity", single_member_failed) == :empty
+    assert read("antigravity", pasted_rule_mentioning_swarm) == :unreadable
+  end
+
+  test "antigravity refuses an empty dimmed box while a modal quota dialog sits below it" do
+    rule = String.duplicate("─", 80)
+
+    styled_quota_dialog =
+      "#{rule}\n" <>
+        "\e[0m\e[38;5;12m>\e[0m \e[0m\e[38;5;8mAccept-edits mode: file edits auto-approved (shift+tab to cycle)\e[0m\n" <>
+        "#{rule}\n" <>
+        "Antigravity CLI  quota limit reached\n" <>
+        "\e[0m\e[1mQuota limit reached\e[0m  \e[0m\e[2m(Google AI Ultra)\e[0m\n" <>
+        "\e[0m\e[38;5;12m> Add AI credits\e[0m\n" <>
+        "\e[0m\e[1mKeyboard: \e[0m\e[38;5;12m↑/↓\e[0m \e[0m\e[38;5;8mnavigate\e[0m  \e[0m\e[38;5;12menter\e[0m \e[0m\e[38;5;8mselect\e[0m  \e[0m\e[38;5;12mesc\e[0m \e[0m\e[38;5;8mclose\e[0m\n" <>
+        "  \e[0m\e[38;5;2maccept-edits\e[0m\e[2m · Gemini Neon · xhigh\e[0m\n"
+
+    assert read("antigravity", styled_quota_dialog) == :unreadable
+
+    # A quoted quota menu scrolled above the input box does not block reading the box.
+    quoted_above_box =
+      "Quota limit reached  (Google AI Ultra)\n" <>
+        "Keyboard: ↑/↓ navigate  enter select  esc close\n" <>
+        "#{rule}\n" <>
+        "\e[0m\e[38;5;12m>\e[0m \e[0m\e[38;5;8mAccept-edits mode: file edits auto-approved (shift+tab to cycle)\e[0m\n" <>
+        "#{rule}\n" <>
+        "\e[0m\e[38;5;8m? for shortcuts\e[0m\n"
+
+    assert read("antigravity", quoted_above_box) == :empty
+  end
+
+  test "pi input box is readable while its top border carries the working spinner" do
+    top =
+      "\e[0m\e[38;2;171;128;191m── ⠼\e[0m \e[0m\e[38;2;171;128;191mWorking " <>
+        String.duplicate("─", 62) <> "\e[0m"
+
+    bottom = "\e[0m\e[38;2;171;128;191m" <> String.duplicate("─", 75) <> "\e[0m"
+    footer = "\e[0m\e[38;2;134;134;134m/work/project (main)\e[0m\n"
+
+    working_empty = "#{top}\n\e[0m\e[7m \e[0m\n#{bottom}\n#{footer}"
+    working_typed = "#{top}\nwait a minute\e[0m\e[7m \e[0m\n#{bottom}\n#{footer}"
+
+    assert read("pi", working_empty) == :empty
+    assert read("pi", working_typed) == :typed
+  end
+
   defp read(harness, screen), do: Shuttle.Harness.module(harness).composer(screen)
 end
