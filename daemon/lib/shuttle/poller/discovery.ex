@@ -18,14 +18,14 @@ defmodule Shuttle.Poller.Discovery do
   # No tag predicate — the shuttle: block is the source of truth, matching the
   # same contract every other surface reads.
   #
-  # Returns {fibers, store_map, store_listings, full_listings, discovery} where:
+  # Returns {fibers, store_map, store_listings, full_ids, discovery} where:
   #   fibers        — [%{"id" => id, "uid" => uid, "status" => status, "path" => …}] across all stores
   #   store_map     — %{fiber_id => felt_store} for store resolution
   #                   (both from `candidates/2`)
   #   store_listings — %{store => rows} for stores successfully listed this poll.
   #                   Hot listings are merged with retained rows; full listings
   #                   replace them. A failed store is absent.
-  #   full_listings — %{store => rows} only for successful full scans; this is
+  #   full_ids      — %{store => [id]} only for successful full scans; this is
   #                   the fixed source for future hot-set ids.
   #   discovery     — updated per-store mode and full-scan cadence, returned as
   #                   plain data for `apply_poll_cycle/2` to install.
@@ -62,7 +62,7 @@ defmodule Shuttle.Poller.Discovery do
   # enumerates it. Ownership is read from felt's path, never reverse-derived.
   @doc "One poll's discovery over every configured store, as described above."
   def discover(state, discovery_plan) do
-    {rows_by_store, store_listings, full_listings, discovery} =
+    {rows_by_store, store_listings, full_ids, discovery} =
       Enum.reduce(state.felt_stores, {%{}, %{}, %{}, %{}}, fn store,
                                                               {all, listings, fulls, modes} ->
         previous = Map.get(state.discovery, store, %{})
@@ -118,7 +118,7 @@ defmodule Shuttle.Poller.Discovery do
                   next_info
                 end
 
-              next_fulls = if full?, do: Map.put(fulls, store, listed), else: fulls
+              next_fulls = if full?, do: Map.put(fulls, store, row_ids(listed)), else: fulls
               {merged, Map.put(listings, store, merged), next_fulls, next_info}
 
             {:error, reason} ->
@@ -147,13 +147,13 @@ defmodule Shuttle.Poller.Discovery do
               {retained, listings, fulls, next_info}
           end
 
-        baseline = Map.get(next_fulls, store, Map.get(state.last_full_listings, store, []))
+        baseline = Map.get(next_fulls, store, Map.get(state.last_full_ids, store, []))
         info = Map.put(info, :hot_size, length(baseline))
         {Map.put(all, store, rows), next_listings, next_fulls, Map.put(modes, store, info)}
       end)
 
     {fibers, store_map} = candidates(rows_by_store, state.felt_stores)
-    {fibers, store_map, store_listings, full_listings, discovery}
+    {fibers, store_map, store_listings, full_ids, discovery}
   end
 
   @doc """
@@ -189,7 +189,7 @@ defmodule Shuttle.Poller.Discovery do
   end
 
   defp seed_store(store, acc) do
-    if Map.has_key?(acc.last_full_listings, store) do
+    if Map.has_key?(acc.last_full_ids, store) do
       acc
     else
       now = System.system_time(:millisecond)
@@ -200,6 +200,7 @@ defmodule Shuttle.Poller.Discovery do
       case result do
         {:ok, %{rows: rows}} ->
           due = full_scan_due_at(now, duration, acc, store)
+          ids = row_ids(rows)
 
           info = %{
             mode: if(is_nil(due), do: :full, else: :hot),
@@ -207,14 +208,14 @@ defmodule Shuttle.Poller.Discovery do
             last_full_completed_at: now + duration,
             next_full_due_at: due,
             last_full_timed_out: false,
-            hot_size: length(rows),
+            hot_size: length(ids),
             boot_seeded: true
           }
 
           %{
             acc
             | last_known_listings: Map.put(acc.last_known_listings, store, rows),
-              last_full_listings: Map.put(acc.last_full_listings, store, rows),
+              last_full_ids: Map.put(acc.last_full_ids, store, ids),
               discovery: Map.put(acc.discovery, store, info)
           }
 
@@ -325,21 +326,24 @@ defmodule Shuttle.Poller.Discovery do
   defp hot_ids_for_store(store, _previous, state) do
     announced = state.announced_ids |> Map.get(store, %{}) |> Map.keys()
 
-    state.last_full_listings
+    state.last_full_ids
     |> Map.get(store, [])
-    |> Enum.map(&Map.get(&1, "id"))
     |> Enum.concat(announced)
     |> Enum.filter(&is_binary/1)
     |> Enum.uniq()
   end
 
+  defp row_ids(rows) do
+    for %{"id" => id} <- rows, is_binary(id), uniq: true, do: id
+  end
+
   # A full listing that began at or after an announcement saw the document on
   # disk, so its baseline now carries the id (or its absence is real).
   @doc false
-  def retire_announced_ids(announced, full_listings, discovery) do
+  def retire_announced_ids(announced, full_ids, discovery) do
     announced
     |> Map.new(fn {store, ids} ->
-      case {Map.has_key?(full_listings, store), Map.get(discovery, store, %{})} do
+      case {Map.has_key?(full_ids, store), Map.get(discovery, store, %{})} do
         {true, %{last_full_completed_at: done, last_full_duration_ms: duration}}
         when is_integer(done) and is_integer(duration) ->
           started = done - duration

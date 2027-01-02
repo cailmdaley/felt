@@ -61,7 +61,7 @@ defmodule Shuttle.Poller.SessionReconciliation do
               adopt_known_orphan_session(state_acc, lookup, session)
             end)
 
-          listings_ok? = Enum.all?(state.felt_stores, &Map.has_key?(state.last_full_listings, &1))
+          listings_ok? = Enum.all?(state.felt_stores, &Map.has_key?(state.last_full_ids, &1))
           if complete == :ok, do: complete_adoption(state, listings_ok?), else: state
 
         {:error, :unknown} ->

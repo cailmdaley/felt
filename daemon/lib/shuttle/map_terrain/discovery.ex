@@ -429,9 +429,9 @@ defmodule Shuttle.MapTerrain.Discovery do
        when is_binary(id) and id != "" do
     with false <- excluded?(id, excludes),
          false <- Enum.any?(String.split(id, "/"), &(&1 in ["", ".", ".."])),
-         {:ok, path} <- locate_fiber_file(base_ctx.felt_real, id),
+         {:ok, path, stamp} <- locate_fiber_file(base_ctx.felt_real, id),
          {{:ok, real}, dirs} <- realpath_under(path, base_ctx.felt_real, dirs) do
-      {allow_file(row, real, base_ctx, substores, excludes), dirs}
+      {allow_file(row, real, stamp, base_ctx, substores, excludes), dirs}
     else
       {{:error, _}, dirs} -> {:skip, dirs}
       _ -> {:skip, dirs}
@@ -440,7 +440,7 @@ defmodule Shuttle.MapTerrain.Discovery do
 
   defp allowlist_row(_row, _base_ctx, _substores, _excludes, dirs), do: {:skip, dirs}
 
-  defp allow_file(row, real, base_ctx, substores, excludes) do
+  defp allow_file(row, real, stamp, base_ctx, substores, excludes) do
     with {:ok, owner} <- owning_context(real, base_ctx, substores),
          rel_repo = Path.relative_to(real, owner.repo_root),
          rel_felt = Path.relative_to(real, owner.felt_real),
@@ -452,6 +452,7 @@ defmodule Shuttle.MapTerrain.Discovery do
        %{
          row: row,
          file: real,
+         stamp: stamp,
          store_name: owner.store_name,
          shared?: owner.shared?
        }}
@@ -492,10 +493,25 @@ defmodule Shuttle.MapTerrain.Discovery do
     folder_file = Path.join([felt_real, id, leaf <> ".md"])
     flat_file = Path.join(felt_real, id <> ".md")
 
-    cond do
-      FS.regular?(folder_file) -> {:ok, folder_file}
-      FS.regular?(flat_file) -> {:ok, flat_file}
-      true -> :error
+    case stat_regular(folder_file) do
+      {:ok, stamp} ->
+        {:ok, folder_file, stamp}
+
+      :error ->
+        case stat_regular(flat_file) do
+          {:ok, stamp} -> {:ok, flat_file, stamp}
+          :error -> :error
+        end
+    end
+  end
+
+  defp stat_regular(path) do
+    case FS.stat(path, time: :posix) do
+      {:ok, %File.Stat{type: :regular, mtime: mtime, ctime: ctime, size: size, inode: inode}} ->
+        {:ok, {mtime, ctime, size, inode}}
+
+      _ ->
+        :error
     end
   end
 

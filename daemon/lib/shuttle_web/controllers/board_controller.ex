@@ -25,23 +25,24 @@ defmodule ShuttleWeb.BoardController do
 
   def family(conn, params) do
     versions = family_versions(params)
-    key = {__MODULE__, :family_response, etag_hash(versions)}
+    version_hash = etag_hash(versions)
+    cache_key = {__MODULE__, :family_response, family_scope(params)}
 
-    case RuntimeCache.peek(key) do
-      {:ok, cached} ->
+    case RuntimeCache.peek(cache_key) do
+      {:ok, {^version_hash, cached}} ->
         serve_cached_json(conn, cached)
 
-      :miss ->
-        SingleFlight.run(key, fn ->
-          case RuntimeCache.peek(key) do
-            {:ok, cached} ->
+      _ ->
+        SingleFlight.run({cache_key, version_hash}, fn ->
+          case RuntimeCache.peek(cache_key) do
+            {:ok, {^version_hash, cached}} ->
               {:cached, cached}
 
-            :miss ->
+            _ ->
               case build_family_body(params, versions) do
                 {:ok, body} ->
                   cached = pack_cached_json(weak_etag(body), Jason.encode!(body))
-                  RuntimeCache.put(key, cached, @family_cache_ms)
+                  RuntimeCache.put(cache_key, {version_hash, cached}, @family_cache_ms)
                   {:cached, cached}
 
                 error ->
@@ -56,6 +57,21 @@ defmodule ShuttleWeb.BoardController do
           {:error, reason} -> conn |> put_status(503) |> json(%{error: reason})
         end
     end
+  end
+
+  # Stable per-scope cache key so version bumps overwrite in place instead of
+  # piling up expired multi-MB copies until RuntimeCache's periodic prune.
+  defp family_scope(params) do
+    since_bucket = if params["since_ms"] in [nil, "", "0"], do: :full, else: :cursor
+
+    {
+      params["all"],
+      params["fiber"],
+      params["session"],
+      params["viewer"],
+      params["since_by"],
+      since_bucket
+    }
   end
 
   # Everything `build_family_body/2` reads, by version where it is many records.
@@ -145,19 +161,20 @@ defmodule ShuttleWeb.BoardController do
     index_versions =
       Map.take(versions, [:host, :fibers, :remote_fibers, :sessions, :bindings])
 
-    key = {__MODULE__, :family_index, etag_hash(index_versions)}
+    version_hash = etag_hash(index_versions)
+    cache_key = {__MODULE__, :family_index}
 
-    case RuntimeCache.peek(key) do
-      {:ok, cached} ->
+    case RuntimeCache.peek(cache_key) do
+      {:ok, {^version_hash, cached}} ->
         {:ok, cached}
 
-      :miss ->
-        SingleFlight.run(key, fn ->
-          case RuntimeCache.peek(key) do
-            {:ok, cached} ->
+      _ ->
+        SingleFlight.run({cache_key, version_hash}, fn ->
+          case RuntimeCache.peek(cache_key) do
+            {:ok, {^version_hash, cached}} ->
               {:ok, cached}
 
-            :miss ->
+            _ ->
               with {:ok, {entries, _, _}} <- thread_inputs() do
                 host = versions.host
                 sessions = BoardFamily.session_index(entries, host, versions.bindings)
@@ -169,7 +186,7 @@ defmodule ShuttleWeb.BoardController do
                   host: host
                 }
 
-                RuntimeCache.put(key, built, @family_cache_ms)
+                RuntimeCache.put(cache_key, {version_hash, built}, @family_cache_ms)
                 {:ok, built}
               end
           end
@@ -178,21 +195,22 @@ defmodule ShuttleWeb.BoardController do
   end
 
   defp family_board_data(versions, reach) do
-    key =
-      {__MODULE__, :family_board_data,
-       etag_hash({div(reach, 60_000), versions.records, versions.remote_records})}
+    version_hash =
+      etag_hash({div(reach, 60_000), versions.records, versions.remote_records})
 
-    case RuntimeCache.peek(key) do
-      {:ok, cached} ->
+    cache_key = {__MODULE__, :family_board_data}
+
+    case RuntimeCache.peek(cache_key) do
+      {:ok, {^version_hash, cached}} ->
         cached
 
-      :miss ->
-        SingleFlight.run(key, fn ->
-          case RuntimeCache.peek(key) do
-            {:ok, cached} ->
+      _ ->
+        SingleFlight.run({cache_key, version_hash}, fn ->
+          case RuntimeCache.peek(cache_key) do
+            {:ok, {^version_hash, cached}} ->
               cached
 
-            :miss ->
+            _ ->
               remote =
                 RemoteTemporalRegistry.entries_nowait(:board)
                 |> Map.values()
@@ -211,7 +229,7 @@ defmodule ShuttleWeb.BoardController do
                 superseded_by: BoardFamily.superseded_by(all_records)
               }
 
-              RuntimeCache.put(key, built, @family_cache_ms)
+              RuntimeCache.put(cache_key, {version_hash, built}, @family_cache_ms)
               built
           end
         end)

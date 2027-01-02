@@ -200,6 +200,7 @@ defmodule Shuttle.MapTerrain do
       ArgumentError -> :ok
     end
 
+    Citations.clear_file_links_cache(@table, key)
     FS.rm(snapshot_path())
 
     :ok
@@ -640,10 +641,28 @@ defmodule Shuttle.MapTerrain do
       area_decisions: %{}
     }
 
+    init_cache()
+    link_cache_key = cache_key()
+
     links =
-      extract_all_links(active_allowed, fn %{row: r, file: file} ->
-        Citations.extract_links(r, file, allowed_ids, slugs, mount_prefixes, places, excludes)
+      extract_all_links(active_allowed, fn %{row: r, file: file} = candidate ->
+        Citations.extract_links(
+          r,
+          file,
+          allowed_ids,
+          slugs,
+          mount_prefixes,
+          places,
+          excludes,
+          {@table, link_cache_key, Map.get(candidate, :stamp)}
+        )
       end)
+
+    Citations.prune_file_links_cache(
+      @table,
+      link_cache_key,
+      MapSet.new(active_allowed, & &1.file)
+    )
 
     final =
       Enum.reduce(Enum.zip(active_allowed, links), state, fn {candidate, targets}, acc ->

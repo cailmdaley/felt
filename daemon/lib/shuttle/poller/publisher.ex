@@ -21,7 +21,9 @@ defmodule Shuttle.Poller.Publisher do
     :persistent_term.put({@published_state_key, self()}, table)
 
     state =
-      publish_projection(%{state | published_table: table, published_incarnation: incarnation})
+      %{state | published_table: table, published_incarnation: incarnation}
+      |> sync_document_refs()
+      |> publish_projection()
 
     %{state | published_signature: publication_signature(state)}
   end
@@ -102,11 +104,10 @@ defmodule Shuttle.Poller.Publisher do
   def feed_cache(server \\ Shuttle.Env.server(Poller)),
     do: published_lookup(server, :feed_cache, nil)
 
-  def published_worker_view(server, fiber_id) do
-    server
-    |> published_lookup(:worker_views, %{})
-    |> Map.get(fiber_id)
-  end
+  def published_worker_view(_server, nil), do: nil
+
+  def published_worker_view(server, fiber_id),
+    do: published_lookup(server, {:worker_view, fiber_id}, nil)
 
   def log_cold_feed_once(server, %{state: "cold"}) do
     case published_lookup(server, :cold_feed_logged, nil) do
@@ -137,6 +138,7 @@ defmodule Shuttle.Poller.Publisher do
   def schedule_or_publish(%State{published_table: nil} = state, _message), do: state
 
   def schedule_or_publish(%State{} = state, message) do
+    state = sync_document_refs(state)
     signature = publication_signature(state)
     state = publish_changed_reader_projections(state)
 
@@ -157,6 +159,37 @@ defmodule Shuttle.Poller.Publisher do
     end
   end
 
+  @doc false
+  def sync_document_refs(%State{} = state) do
+    state
+    |> sync_ref(:document_cache, :document_cache_ref, :published_last_doc_cache)
+    |> sync_ref(:document_fiber_index, :document_index_ref, :published_last_doc_index)
+  end
+
+  defp sync_ref(state, field, ref_field, pdict_key) do
+    value = Map.fetch!(state, field)
+    ref = Map.fetch!(state, ref_field)
+
+    case Process.get({__MODULE__, pdict_key}) do
+      {^value, ^ref} when is_reference(ref) ->
+        state
+
+      {^value, tracked_ref} when is_reference(tracked_ref) ->
+        Map.put(state, ref_field, tracked_ref)
+
+      previous ->
+        next_ref =
+          case {ref, previous} do
+            {r, {_prev, r}} when is_reference(r) -> make_ref()
+            {r, _} when is_reference(r) -> r
+            _ -> make_ref()
+          end
+
+        Process.put({__MODULE__, pdict_key}, {value, next_ref})
+        Map.put(state, ref_field, next_ref)
+    end
+  end
+
   def publication_signature(state) do
     Map.take(state, [
       :running,
@@ -166,9 +199,9 @@ defmodule Shuttle.Poller.Publisher do
       :pulse_jobs,
       :orphans,
       :fiber_store_cache,
-      :document_cache,
+      :document_cache_ref,
       :notes_only_rows,
-      :document_fiber_index,
+      :document_index_ref,
       :document_cache_stats,
       :document_cache_ready,
       :document_cache_partial,
@@ -196,6 +229,7 @@ defmodule Shuttle.Poller.Publisher do
   end
 
   def publish_projection(%State{} = state) do
+    state = sync_document_refs(state)
     table = state.published_table
     generation = state.published_generation + 1
     started = System.monotonic_time(:microsecond)
@@ -276,24 +310,65 @@ defmodule Shuttle.Poller.Publisher do
   end
 
   # The state body is debounced and the reader projections are not, so by the
-  # time a change's body is published its projections usually already are.
+  # time a change's body is published its projections usually already are. Each
+  # projection group updates only when its own signature moves, so a quiet poll
+  # tick that only advances cache timestamps skips rebuilding feed inputs,
+  # worker views, and fiber views.
   defp publish_changed_reader_projections(state) do
-    feed = feed_signature(state)
-    signature = {feed, reader_projection_signature(state)}
+    cache_sig = cache_meta_signature(state)
+    feed_sig = feed_signature(state)
+    worker_sig = worker_signature(state)
+    fiber_sig = state.document_index_ref
+    signature = {cache_sig, feed_sig, worker_sig, fiber_sig}
 
     if signature === state.published_reader_signature do
       state
     else
-      state = publish_reader_projections(state)
+      {prev_cache, prev_feed, prev_worker, prev_fiber} =
+        case state.published_reader_signature do
+          {_, _, _, _} = prev -> prev
+          _ -> {nil, nil, nil, nil}
+        end
 
-      if not match?({^feed, _}, state.published_reader_signature),
-        do: :ets.insert(state.published_table, {:feed_version, make_ref()})
+      state = if cache_sig !== prev_cache, do: publish_cache_meta(state), else: state
+
+      state =
+        if feed_sig !== prev_feed do
+          state = publish_feed_projections(state)
+          :ets.insert(state.published_table, {:feed_version, make_ref()})
+          state
+        else
+          state
+        end
+
+      if worker_sig !== prev_worker, do: publish_worker_views(state)
+      if fiber_sig !== prev_fiber, do: publish_fiber_views(state)
 
       %{state | published_reader_signature: signature}
     end
   end
 
-  defp publish_reader_projections(state) do
+  defp publish_cache_meta(state) do
+    table = state.published_table
+    cache_meta = Poller.document_cache_meta(state)
+    previous_ready = table_lookup(table, :feed_ready, nil)
+
+    if state.document_cache_ready or previous_ready == true do
+      case table_lookup(table, :cold_feed_logged, nil) do
+        nil -> :ok
+        logged -> :atomics.put(logged, 1, 0)
+      end
+    end
+
+    :ets.insert(table, [
+      {:feed_cache, cache_meta},
+      {:feed_ready, state.document_cache_ready}
+    ])
+
+    state
+  end
+
+  defp publish_feed_projections(state) do
     table = state.published_table
 
     {base_entries, state} =
@@ -301,15 +376,6 @@ defmodule Shuttle.Poller.Publisher do
 
     state = write_local_feed(state, base_entries)
     cache_meta = Poller.document_cache_meta(state)
-
-    previous_ready = published_lookup(self(), :feed_ready, nil)
-
-    if state.document_cache_ready or previous_ready == true do
-      case published_lookup(self(), :cold_feed_logged, nil) do
-        nil -> :ok
-        logged -> :atomics.put(logged, 1, 0)
-      end
-    end
 
     feed_inputs = %{
       entries: base_entries,
@@ -325,6 +391,18 @@ defmodule Shuttle.Poller.Publisher do
       unreadable: Poller.unreadable_entries(state)
     }
 
+    :ets.insert(table, [
+      {:feed_inputs, feed_inputs},
+      {:thread_inputs, published_thread_inputs(state)},
+      {:fiber_stores, published_fiber_stores(state)},
+      {:parked_index, Snapshot.parked_index(state.parked_launches)}
+    ])
+
+    state
+  end
+
+  defp publish_worker_views(state) do
+    table = state.published_table
     binding = Poller.session_bindings()
 
     worker_entries =
@@ -333,7 +411,7 @@ defmodule Shuttle.Poller.Publisher do
         fiber_id = Poller.fiber_address(worker)
 
         fiber_document =
-          Poller.cached_fiber(state, fiber_id) || Poller.cached_fiber(state, uid) || %{}
+          Poller.cached_fiber(state, uid) || Poller.cached_fiber(state, fiber_id) || %{}
 
         fiber = Map.take(fiber_document, ["shuttle"])
         uuid = Poller.worker_session_uuid(worker, fiber_document)
@@ -382,34 +460,46 @@ defmodule Shuttle.Poller.Publisher do
         end)
       end)
 
+    old_worker_keys = table_lookup(table, :worker_view_keys, MapSet.new())
+    new_worker_keys = MapSet.new(Map.keys(worker_views))
+
+    worker_view_objects =
+      Enum.map(worker_views, fn {id, projection} -> {{:worker_view, id}, projection} end)
+
+    :ets.insert(table, [{:worker_view_keys, new_worker_keys} | worker_view_objects])
+
+    Enum.each(old_worker_keys, fn id ->
+      if not MapSet.member?(new_worker_keys, id), do: :ets.delete(table, {:worker_view, id})
+    end)
+
+    :ok
+  end
+
+  defp publish_fiber_views(state) do
+    table = state.published_table
+    old_fiber_keys = table_lookup(table, :fiber_view_keys, MapSet.new())
+
     fiber_view_objects =
       Enum.map(state.document_fiber_index, fn {fiber_id, fiber} ->
         {{:fiber_view, fiber_id}, Map.take(fiber, ["shuttle"])}
       end)
 
-    old_fiber_keys =
-      Enum.map(:ets.match_object(table, {{:fiber_view, :_}, :_}), &elem(&1, 0))
+    new_fiber_keys = MapSet.new(Map.keys(state.document_fiber_index))
+    :ets.insert(table, [{:fiber_view_keys, new_fiber_keys} | fiber_view_objects])
 
-    new_fiber_keys = MapSet.new(Enum.map(fiber_view_objects, &elem(&1, 0)))
-
-    :ets.insert(
-      table,
-      [
-        {:feed_inputs, feed_inputs},
-        {:feed_cache, cache_meta},
-        {:feed_ready, state.document_cache_ready},
-        {:thread_inputs, published_thread_inputs(state)},
-        {:fiber_stores, published_fiber_stores(state)},
-        {:parked_index, Snapshot.parked_index(state.parked_launches)},
-        {:worker_views, worker_views}
-      ] ++ fiber_view_objects
-    )
-
-    Enum.each(old_fiber_keys, fn key ->
-      if not MapSet.member?(new_fiber_keys, key), do: :ets.delete(table, key)
+    Enum.each(old_fiber_keys, fn fiber_id ->
+      if not MapSet.member?(new_fiber_keys, fiber_id),
+        do: :ets.delete(table, {:fiber_view, fiber_id})
     end)
 
-    state
+    :ok
+  end
+
+  defp table_lookup(table, key, default) do
+    case :ets.lookup(table, key) do
+      [{^key, value}] -> value
+      _ -> default
+    end
   end
 
   defp write_local_feed(%State{document_cache_refreshed_at: nil} = state, _base), do: state
@@ -450,7 +540,7 @@ defmodule Shuttle.Poller.Publisher do
     state
     |> Map.take([
       :running,
-      :document_cache,
+      :document_cache_ref,
       :notes_only_rows,
       :document_cache_ready,
       :document_cache_partial,
@@ -467,15 +557,18 @@ defmodule Shuttle.Poller.Publisher do
     |> Map.put(:unreadable, Poller.unreadable_entries(state))
   end
 
-  # What else the reader projections hold.
-  defp reader_projection_signature(state) do
-    Map.take(state, [
-      :document_fiber_index,
-      :document_cache_refreshed_at,
-      :document_cache_last_refresh_ms,
-      :document_cache_stats,
-      :task_reads
-    ])
+  defp cache_meta_signature(state) do
+    {
+      state.document_cache_ready,
+      state.document_cache_partial,
+      state.document_cache_refreshed_at,
+      state.document_cache_last_refresh_ms,
+      map_size(state.document_cache)
+    }
+  end
+
+  defp worker_signature(state) do
+    {state.running, state.document_index_ref, state.task_reads}
   end
 
   defp immediate_publication?(message) do

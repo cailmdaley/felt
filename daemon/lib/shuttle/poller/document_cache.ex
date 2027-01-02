@@ -38,8 +38,9 @@ defmodule Shuttle.Poller.DocumentCache do
   def refresh(state, candidates, store_map) do
     previous = state.document_cache
 
-    {cache, stats} =
-      Enum.reduce(candidates, {%{}, %{hits: 0, misses: 0}}, fn candidate, {cache_acc, stats} ->
+    {cache, stats, changed?} =
+      Enum.reduce(candidates, {%{}, %{hits: 0, misses: 0}, false}, fn candidate,
+                                                                     {cache_acc, stats, changed?} ->
         key = cache_key(candidate)
         modified_at = Map.get(candidate, "modified_at")
         cached = Map.get(previous, key)
@@ -50,12 +51,14 @@ defmodule Shuttle.Poller.DocumentCache do
           # entry's `:report_path` against the candidate row's native field
           # before reusing (put when the field is present, drop when absent).
           reused = reconcile_report_path(cached, candidate)
-          {Map.put(cache_acc, key, reused), Map.update!(stats, :hits, &(&1 + 1))}
+
+          {Map.put(cache_acc, key, reused), Map.update!(stats, :hits, &(&1 + 1)),
+           changed? or reused !== cached}
         else
           case build_entry(candidate, store_map) do
             {:ok, entry} ->
               cached = %{modified_at: modified_at, entry: entry}
-              {Map.put(cache_acc, key, cached), Map.update!(stats, :misses, &(&1 + 1))}
+              {Map.put(cache_acc, key, cached), Map.update!(stats, :misses, &(&1 + 1)), true}
 
             {:error, reason} ->
               Logger.warning(
@@ -63,13 +66,15 @@ defmodule Shuttle.Poller.DocumentCache do
               )
 
               if cached do
-                {Map.put(cache_acc, key, cached), Map.update!(stats, :hits, &(&1 + 1))}
+                {Map.put(cache_acc, key, cached), Map.update!(stats, :hits, &(&1 + 1)), changed?}
               else
-                {cache_acc, Map.update!(stats, :misses, &(&1 + 1))}
+                {cache_acc, Map.update!(stats, :misses, &(&1 + 1)), true}
               end
           end
         end
       end)
+
+    cache = if not changed? and map_size(cache) == map_size(previous), do: previous, else: cache
 
     stats =
       stats
@@ -231,18 +236,34 @@ defmodule Shuttle.Poller.DocumentCache do
   # are kept — a fiber the Task evicted (deleted / uninstalled) is not
   # resurrected from the live cache.
   @doc false
-  def merge(live, task_built) do
-    Map.new(task_built, fn {key, task_entry} ->
-      case Map.get(live, key) do
-        %{modified_at: live_mt} = live_entry when is_binary(live_mt) ->
-          if modified_after?(live_mt, Map.get(task_entry, :modified_at)),
-            do: {key, live_entry},
-            else: {key, task_entry}
+  def merge(live, task_built) when live === task_built, do: live
 
-        _ ->
-          {key, task_entry}
-      end
-    end)
+  def merge(live, task_built) do
+    {changed?, merged} =
+      Enum.reduce(task_built, {map_size(live) != map_size(task_built), %{}}, fn {key, task_entry},
+                                                                               {changed?, acc} ->
+        chosen =
+          case Map.get(live, key) do
+            %{modified_at: live_mt} = live_entry when is_binary(live_mt) ->
+              if modified_after?(live_mt, Map.get(task_entry, :modified_at)),
+                do: live_entry,
+                else: task_entry
+
+            _ ->
+              task_entry
+          end
+
+        entry_changed? =
+          changed? or
+            case Map.fetch(live, key) do
+              {:ok, existing} -> existing != chosen
+              :error -> true
+            end
+
+        {entry_changed?, Map.put(acc, key, chosen)}
+      end)
+
+    if changed?, do: merged, else: live
   end
 
   @doc false

@@ -146,6 +146,23 @@ defmodule Shuttle.Harness.Antigravity do
     end
   end
 
+  @doc """
+  Conversation IDs currently locked by running `agy` processes in `procs`,
+  or `:unknown` when open files could not be read.
+  """
+  def locked_conversations(procs, runner \\ nil) when is_list(procs) do
+    case agy_pids(procs) do
+      [] ->
+        MapSet.new()
+
+      pids ->
+        case locked(pids, runner) do
+          ids when is_list(ids) -> MapSet.new(ids)
+          :unknown -> :unknown
+        end
+    end
+  end
+
   # agy keeps one lock, for the conversation on its screen: /clear and /resume
   # move it. A worker's descendants may include an agy of its own, whose
   # conversation another fiber's prompt or none began.
@@ -154,18 +171,33 @@ defmodule Shuttle.Harness.Antigravity do
     case is_binary(opts[:session]) and (opts[:procs] || WorkerProcess.scan(opts[:runner])) do
       {:ok, procs} ->
         # Finding a worker's processes reads the whole table; a known
-        # conversation some agy still holds needs none of that.
+        # conversation some agy still holds needs none of that. Callers
+        # checking many workers pass `:locked` from `locked_conversations/2`
+        # to share one process-table scan across all of them.
         known = opts[:known]
-        agys = for %{pid: pid, args: args} <- procs, args =~ ~r"^(\S*/)?agy(\s|$)", do: pid
 
-        if is_binary(known) and known in List.wrap(locked(agys, opts[:runner])),
-          do: {:ok, known},
-          else: worker_conversation(procs, opts)
+        if is_binary(known) and
+             locked_member?(
+               Keyword.get_lazy(opts, :locked, fn ->
+                 locked_conversations(procs, opts[:runner])
+               end),
+               known
+             ),
+           do: {:ok, known},
+           else: worker_conversation(procs, opts)
 
       _ ->
         :unknown
     end
   end
+
+  defp agy_pids(procs) do
+    for %{pid: pid, args: args} <- procs, args =~ ~r"^(\S*/)?agy(\s|$)", do: pid
+  end
+
+  defp locked_member?(%MapSet{} = set, known), do: MapSet.member?(set, known)
+  defp locked_member?(list, known) when is_list(list), do: known in list
+  defp locked_member?(_, _known), do: false
 
   defp locked(pids, runner) do
     case WorkerProcess.open_files(pids, runner) do

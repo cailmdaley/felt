@@ -1483,5 +1483,112 @@ defmodule Shuttle.MapTerrainTest do
       assert {:ok, %{"total" => 1, "citers" => [%{"id" => "proj/a", "count" => 1}]}} =
                MapTerrain.citers("proj/b", index: index)
     end
+
+    test "file wikilink cache skips unchanged reads, reloads modified files, and prunes deleted files",
+         %{tmp_dir: dir} do
+      store = Path.join(dir, "store")
+      felt = Path.join(store, ".felt")
+      File.mkdir_p!(felt)
+
+      a_path = write_fiber(felt, "proj/a", "---\nname: A\n---\nRef [[proj/b]].\n")
+      b_path = write_fiber(felt, "proj/b", "---\nname: B\n---\nPlain.\n")
+      c_path = write_fiber(felt, "proj/c", "---\nname: C\n---\nPlain.\n")
+
+      for n <- 1..3 do
+        write_fiber(felt, "proj/p#{n}", "---\nname: P#{n}\n---\nPlain.\n")
+      end
+
+      rows = [
+        fiber_row("proj/a"),
+        fiber_row("proj/b"),
+        fiber_row("proj/c")
+        | Enum.map(1..3, &fiber_row("proj/p#{&1}"))
+      ]
+
+      Env.put_app_env(:map_terrain_rows, %{store => rows})
+      MapTerrain.clear_cache()
+      on_exit(fn -> MapTerrain.clear_cache() end)
+
+      opts = [
+        stores: [store],
+        runner: CountingRunner,
+        composite: {%{}, %{}},
+        map_config: %{merge: %{}, display: %{}}
+      ]
+
+      Code.ensure_loaded!(Shuttle.FS)
+      real_a = Path.expand(a_path)
+      real_b = Path.expand(b_path)
+      real_c = Path.expand(c_path)
+      fiber_files = MapSet.new([real_a, real_b, real_c])
+
+      trace_reads = fn fun ->
+        tracer =
+          spawn(fn ->
+            loop = fn loop, paths ->
+              receive do
+                {:trace, _pid, :call, {Shuttle.FS, :read, [path]}} -> loop.(loop, [path | paths])
+                {:stop, from} -> send(from, {:traced_reads, paths})
+              end
+            end
+
+            loop.(loop, [])
+          end)
+
+        session_name = :"map_terrain_reads_#{System.unique_integer([:positive])}"
+        trace_session = :trace.session_create(session_name, tracer, [])
+        :trace.function(trace_session, {Shuttle.FS, :read, 1}, true, [:local])
+        :trace.process(trace_session, self(), true, [:call, :set_on_spawn])
+
+        result =
+          try do
+            fun.()
+          after
+            :trace.session_destroy(trace_session)
+          end
+
+        send(tracer, {:stop, self()})
+
+        paths =
+          receive do
+            {:traced_reads, paths} -> paths
+          end
+
+        {result, Enum.filter(paths, &MapSet.member?(fiber_files, Path.expand(&1)))}
+      end
+
+      # Cold build reads every fiber file once.
+      {{:ok, _terrain, index1}, cold_fiber_reads} =
+        trace_reads.(fn -> MapTerrain.build_with_index(opts) end)
+
+      assert MapSet.new(Enum.map(cold_fiber_reads, &Path.expand/1)) == fiber_files
+      assert {:ok, %{"total" => 1}} = MapTerrain.citers("proj/b", index: index1)
+      assert {:ok, %{"total" => 0}} = MapTerrain.citers("proj/c", index: index1)
+
+      # Warm rebuild reads zero fiber markdown files.
+      {{:ok, _terrain, index2}, warm_fiber_reads} =
+        trace_reads.(fn -> MapTerrain.build_with_index(opts) end)
+
+      assert warm_fiber_reads == []
+      assert {:ok, %{"total" => 1}} = MapTerrain.citers("proj/b", index: index2)
+
+      # Modifying a file invalidates its cache entry and reloads the new links.
+      File.write!(a_path, "---\nname: A\n---\nNow references [[proj/c]] instead.\n")
+      assert {:ok, _terrain, index3} = MapTerrain.build_with_index(opts)
+      assert {:ok, %{"total" => 0}} = MapTerrain.citers("proj/b", index: index3)
+      assert {:ok, %{"total" => 1}} = MapTerrain.citers("proj/c", index: index3)
+
+      # Deleting a file prunes its entry from the ETS file-link cache.
+      cache_key = Shuttle.Env.scope_key({MapTerrain, :cache})
+      assert :ets.select(:shuttle_map_terrain_cache, [{{{{:file_links, cache_key}, :"$1"}, :_, :_}, [], [:"$1"]}])
+             |> Enum.any?(&String.ends_with?(&1, "c.md"))
+
+      File.rm!(c_path)
+      Env.put_app_env(:map_terrain_rows, %{store => Enum.reject(rows, &(&1["id"] == "proj/c"))})
+      assert {:ok, _terrain, _index4} = MapTerrain.build_with_index(opts)
+
+      refute :ets.select(:shuttle_map_terrain_cache, [{{{{:file_links, cache_key}, :"$1"}, :_, :_}, [], [:"$1"]}])
+             |> Enum.any?(&String.ends_with?(&1, "c.md"))
+    end
   end
 end

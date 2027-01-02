@@ -36,6 +36,10 @@ defmodule Shuttle.WaitingTracker do
 
   @max_age_ms 48 * 60 * 60 * 1_000
   @remember_ms 30 * 24 * 60 * 60 * 1_000
+  # Bound retained per-session dedupe keys while keeping the latest frontier
+  # sequence and recent suffix available for replacement replays.
+  @max_events 64
+  @trim_events_at 128
   @unknown_session "unknown"
   # Of 7,756 messages on four hosts, three met a longer silence than this and
   # were answered without help, all during outages. Antigravity retries a stalled
@@ -231,6 +235,35 @@ defmodule Shuttle.WaitingTracker do
     )
   end
 
+  @doc """
+  The earliest unix-ms timestamp at which `prune/2` will drop an event or
+  session from `sessions`, or `nil` when `sessions` is empty.
+  """
+  @spec next_prune_at(sessions()) :: integer() | nil
+  def next_prune_at(sessions) when map_size(sessions) == 0, do: nil
+
+  def next_prune_at(sessions) do
+    :maps.fold(
+      fn _id, session, earliest ->
+        session_expiry = session.at + @max_age_ms + @remember_ms + 1
+        earliest = min_timestamp(earliest, session_expiry)
+
+        case session.oldest_event_at do
+          at when is_integer(at) ->
+            min_timestamp(earliest, at + @max_age_ms + 1)
+
+          nil when map_size(session.events) > 0 or map_size(session.child_events) > 0 ->
+            0
+
+          _ ->
+            earliest
+        end
+      end,
+      nil,
+      sessions
+    )
+  end
+
   @doc "Replays unseen suffix events onto known facts without rewinding retained prefixes."
   @spec replay_events(sessions(), [map()], integer()) :: sessions()
   def replay_events(known, events, now) do
@@ -281,14 +314,32 @@ defmodule Shuttle.WaitingTracker do
     at = event_at(event, now)
     events = Map.put(session.events, event_key(event), {sequence, at})
 
-    oldest =
-      cond do
-        is_integer(session.oldest_event_at) -> min(session.oldest_event_at, at)
-        map_size(session.events) == 0 and map_size(session.child_events) == 0 -> at
-        true -> nil
-      end
+    if map_size(events) > @trim_events_at do
+      events = trim_to_recent(events, @max_events)
+      oldest = oldest_event_timestamp(events, session.child_events)
+      %{session | events: events, sequence: sequence, oldest_event_at: oldest}
+    else
+      oldest =
+        cond do
+          is_integer(session.oldest_event_at) -> min(session.oldest_event_at, at)
+          map_size(session.events) == 0 and map_size(session.child_events) == 0 -> at
+          true -> nil
+        end
 
-    %{session | events: events, sequence: sequence, oldest_event_at: oldest}
+      %{session | events: events, sequence: sequence, oldest_event_at: oldest}
+    end
+  end
+
+  defp trim_to_recent(events, keep) do
+    events
+    |> Enum.sort_by(fn {_key, {seq, _at}} -> seq end, :desc)
+    |> Enum.take(keep)
+    |> Map.new()
+  end
+
+  defp oldest_event_timestamp(events, children) do
+    oldest = Enum.reduce(children, nil, fn {_id, at}, acc -> min_timestamp(acc, at) end)
+    Enum.reduce(events, oldest, fn {_key, {_seq, at}}, acc -> min_timestamp(acc, at) end)
   end
 
   defp transition(session, type, event, now) do

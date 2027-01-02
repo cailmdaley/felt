@@ -1568,6 +1568,46 @@ defmodule ShuttleWeb.FiberDocumentsControllerTest do
     assert poll.(etag) == {304, false, etag}
   end
 
+  test "composite_snapshot RuntimeCache key overwrites in place across version bumps", %{
+    store: store
+  } do
+    write = fn name ->
+      write_fiber!(
+        store,
+        "tests/singleton",
+        "---\nname: #{name}\nstatus: active\nshuttle:\n  host: test-host\n---\n"
+      )
+    end
+
+    Shuttle.Test.Env.start_scoped!(
+      {RemoteFiberRegistry, name: nil, remotes: [], auto_poll: false, store_dir: nil},
+      RemoteFiberRegistry
+    )
+
+    write.("v0")
+    poller = warm_poller!(store)
+
+    for n <- 1..10 do
+      write.("v#{n}")
+      Shuttle.Poller.refresh_document(poller, "tests/singleton")
+      conn = get(api_conn(), "/api/v1/fibers/composite?archived=false")
+      assert conn.status == 200
+      assert %{"fibers" => [%{"fiber" => %{"name" => name}}]} = Jason.decode!(conn.resp_body)
+      assert name == "v#{n}"
+    end
+
+    scope = Shuttle.Env.scope_key(:probe) |> elem(1)
+
+    composite_entries =
+      :ets.match_object(Shuttle.RuntimeCache, :_)
+      |> Enum.count(fn
+        {{{ShuttleWeb.FiberDocumentsController, :composite_snapshot, _}, ^scope}, _, _} -> true
+        _ -> false
+      end)
+
+    assert composite_entries == 1
+  end
+
   # Catches: an unchanged 5-second viewer poll copying and stamping every row.
   test "an owner feed poll builds the feed only once something in it changed", %{store: store} do
     write = fn name ->
@@ -2517,7 +2557,7 @@ defmodule ShuttleWeb.FiberDocumentsControllerTest do
             own_host_id: "test-host",
             full_scan_budget_ms: max(state.full_scan_budget_ms, 60_000),
             last_known_listings: %{},
-            last_full_listings: %{},
+            last_full_ids: %{},
             discovery: %{},
             document_cache_ready: false,
             document_cache: %{},

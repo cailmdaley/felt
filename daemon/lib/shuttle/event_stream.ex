@@ -113,15 +113,19 @@ defmodule Shuttle.EventStream do
       sent_live: [],
       board_rotated: %{},
       board_live: %{},
+      board_rotated_oldest: nil,
+      board_live_oldest: nil,
       board_version: nil,
       sent_version: nil,
       copies_rotated: %{},
       copies_live: %{},
       copies_published: {nil, nil, %{}},
-      received_published: [],
+      received_published: {nil, nil, []},
       waiting: %{},
+      waiting_next_prune_at: nil,
       seed_events: nil,
-      binding: SessionBinding.new()
+      binding: SessionBinding.new(),
+      binding_next_prune_at: nil
     ]
   end
 
@@ -345,8 +349,8 @@ defmodule Shuttle.EventStream do
   end
 
   def handle_call(:board_records, _from, state) do
-    state = state |> follow() |> publish()
-    records = state.board_rotated |> Map.merge(state.board_live) |> Board.prune(state.clock.())
+    state = state |> follow() |> prune_boards_due(state.clock.()) |> publish()
+    records = Map.merge(state.board_rotated, state.board_live)
     {:reply, records, state}
   end
 
@@ -384,14 +388,8 @@ defmodule Shuttle.EventStream do
   @impl true
   def handle_info(:poll, state) do
     state = follow(state)
-
-    state = %{
-      state
-      | board_rotated: Board.prune(state.board_rotated, state.clock.()),
-        board_live: Board.prune(state.board_live, state.clock.()),
-        waiting: WaitingTracker.prune(state.waiting, state.clock.()),
-        binding: SessionBinding.prune(state.binding, state.clock.())
-    }
+    now = state.clock.()
+    state = prune_due(state, now)
 
     schedule_poll(state.poll_interval_ms)
     {:noreply, publish(state)}
@@ -414,6 +412,8 @@ defmodule Shuttle.EventStream do
         sent_live: [],
         board_rotated: %{},
         board_live: %{},
+        board_rotated_oldest: nil,
+        board_live_oldest: nil,
         copies_rotated: %{},
         copies_live: %{},
         waiting: known,
@@ -445,15 +445,23 @@ defmodule Shuttle.EventStream do
         |> WaitingTracker.replay_events(Enum.reverse(state.seed_events), now)
         |> WaitingTracker.prune(now)
 
+      binding = SessionBinding.prune(state.binding, now)
+      board_rotated = Board.prune(state.board_rotated, now)
+      board_live = Board.prune(state.board_live, now)
+
       settle(%{
         state
         | offset: offset,
           inode: inode,
           waiting: waiting,
+          waiting_next_prune_at: WaitingTracker.next_prune_at(waiting),
           seed_events: nil,
-          binding: SessionBinding.prune(state.binding, now),
-          board_rotated: Board.prune(state.board_rotated, now),
-          board_live: Board.prune(state.board_live, now)
+          binding: binding,
+          binding_next_prune_at: binding_next_prune_at(binding),
+          board_rotated: board_rotated,
+          board_rotated_oldest: Board.oldest_timestamp(board_rotated),
+          board_live: board_live,
+          board_live_oldest: Board.oldest_timestamp(board_live)
       })
     end
   end
@@ -524,7 +532,9 @@ defmodule Shuttle.EventStream do
         | sent_rotated: state.sent_live,
           sent_live: [],
           board_rotated: state.board_live,
+          board_rotated_oldest: state.board_live_oldest,
           board_live: %{},
+          board_live_oldest: nil,
           copies_rotated: state.copies_live,
           copies_live: %{}
       }
@@ -541,15 +551,20 @@ defmodule Shuttle.EventStream do
 
   # Lines of the live file, in file order, decoded once and handed to every
   # projection.
+  defp ingest(state, []), do: state
+
   defp ingest(state, lines) do
     now = state.clock.()
 
-    Enum.reduce(lines, state, fn line, state ->
-      case decode(line) do
-        nil -> state
-        event -> ingest_event(state, event, now)
-      end
-    end)
+    next =
+      Enum.reduce(lines, state, fn line, acc ->
+        case decode(line) do
+          nil -> acc
+          event -> ingest_event(acc, event, now)
+        end
+      end)
+
+    refresh_prune_deadlines(state, next)
   end
 
   defp ingest_event(state, event, now) do
@@ -565,14 +580,87 @@ defmodule Shuttle.EventStream do
         state
       end
 
+    board_live = Board.fold(state.board_live, event)
+
+    board_live_oldest =
+      if board_live === state.board_live do
+        state.board_live_oldest
+      else
+        min_ts(state.board_live_oldest, event["timestamp"])
+      end
+
     %{
       state
       | sent_live: Enum.reverse(SentFiles.project(event), state.sent_live),
-        board_live: Board.fold(state.board_live, event),
+        board_live: board_live,
+        board_live_oldest: board_live_oldest,
         copies_live: SentFiles.index_copies(state.copies_live, event, copy_store(state)),
         binding: binding
     }
   end
+
+  defp prune_due(state, now) do
+    state = prune_boards_due(state, now)
+
+    state =
+      if is_integer(state.waiting_next_prune_at) and now >= state.waiting_next_prune_at do
+        waiting = WaitingTracker.prune(state.waiting, now)
+        %{state | waiting: waiting, waiting_next_prune_at: WaitingTracker.next_prune_at(waiting)}
+      else
+        state
+      end
+
+    if is_integer(state.binding_next_prune_at) and now >= state.binding_next_prune_at do
+      binding = SessionBinding.prune(state.binding, now)
+      %{state | binding: binding, binding_next_prune_at: binding_next_prune_at(binding)}
+    else
+      state
+    end
+  end
+
+  defp prune_boards_due(state, now) do
+    cutoff = now - Board.retention_ms()
+
+    state =
+      if is_integer(state.board_rotated_oldest) and state.board_rotated_oldest < cutoff do
+        pruned = Board.prune(state.board_rotated, now)
+        %{state | board_rotated: pruned, board_rotated_oldest: Board.oldest_timestamp(pruned)}
+      else
+        state
+      end
+
+    if is_integer(state.board_live_oldest) and state.board_live_oldest < cutoff do
+      pruned = Board.prune(state.board_live, now)
+      %{state | board_live: pruned, board_live_oldest: Board.oldest_timestamp(pruned)}
+    else
+      state
+    end
+  end
+
+  defp refresh_prune_deadlines(prev, next) do
+    next =
+      if next.waiting !== prev.waiting,
+        do: %{next | waiting_next_prune_at: WaitingTracker.next_prune_at(next.waiting)},
+        else: next
+
+    if next.binding !== prev.binding,
+      do: %{next | binding_next_prune_at: binding_next_prune_at(next.binding)},
+      else: next
+  end
+
+  defp binding_next_prune_at(%{processes: processes, launches: launches})
+       when map_size(processes) == 0 and map_size(launches) == 0,
+       do: nil
+
+  defp binding_next_prune_at(%{processes: processes, launches: launches}) do
+    oldest = Enum.reduce(processes, nil, fn {_k, p}, acc -> min_ts(acc, p.at) end)
+    oldest = Enum.reduce(launches, oldest, fn {_k, l}, acc -> min_ts(acc, l.at) end)
+    if is_integer(oldest), do: oldest + WaitingTracker.max_age_ms() + 1, else: nil
+  end
+
+  defp min_ts(nil, ts) when is_integer(ts), do: ts
+  defp min_ts(oldest, ts) when is_integer(oldest) and is_integer(ts), do: min(oldest, ts)
+  defp min_ts(oldest, _ts), do: oldest
 
   # A seed or a rotation reads a whole file into one binary; collect now rather
   # than carry it until the heap next fills.
@@ -593,7 +681,16 @@ defmodule Shuttle.EventStream do
   defp publish(state),
     do: state |> publish_activity() |> publish_copies() |> publish_received_posts()
 
-  defp publish_received_posts(%State{table: table, received_published: before} = state) do
+  defp publish_received_posts(
+         %State{
+           board_rotated: rotated,
+           board_live: live,
+           received_published: {rotated, live, _posts}
+         } = state
+       ),
+       do: state
+
+  defp publish_received_posts(%State{table: table, received_published: {_, _, before}} = state) do
     posts =
       for records <- [state.board_rotated, state.board_live],
           {_id, record} <- records,
@@ -601,7 +698,7 @@ defmodule Shuttle.EventStream do
           do: record
 
     if posts != before, do: :ets.insert(table, {:received_posts, posts})
-    %{state | received_published: posts}
+    %{state | received_published: {state.board_rotated, state.board_live, posts}}
   end
 
   defp publish_activity(

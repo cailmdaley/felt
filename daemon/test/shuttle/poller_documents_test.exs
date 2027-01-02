@@ -231,7 +231,7 @@ defmodule Shuttle.PollerDocumentsTest do
              :full_scan_budget_ms,
              :full_scan_min_interval_ms,
              :full_scan_timeout_ms,
-             :last_full_listings,
+             :last_full_ids,
              :last_known_listings,
              :runner,
              :running,

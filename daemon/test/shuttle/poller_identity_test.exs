@@ -1822,6 +1822,7 @@ defmodule Shuttle.PollerIdentityTest do
     end
 
     test "is known by the conversation its process holds, and follows a /resume", context do
+      Env.put_app_env(:session_capture_timeout_ms, 2_000)
       id = "tests/agy-no-hooks"
 
       [first, second] = [
@@ -1993,6 +1994,127 @@ defmodule Shuttle.PollerIdentityTest do
       # The cooldown, not the schedule, holds the next try.
       sync_poll_cycle!(poller)
       assert length(File.ls!(Path.join(context.proc, "launches"))) == 2
+    end
+
+    test "batched lock scan avoids N*M read_link calls across multiple Antigravity workers",
+         context do
+      convs =
+        for i <- 1..6 do
+          hex = String.pad_leading(Integer.to_string(i, 16), 12, "0") |> String.downcase()
+          "10000000-0000-4000-8000-#{hex}"
+        end
+
+      procs =
+        Enum.flat_map(Enum.with_index(convs, 1), fn {conv, i} ->
+          id = "tests/agy-batch-#{i}"
+          session = FiberUid.session(id)
+          sh_pid = 2000 + i * 2
+          agy_pid = 2000 + i * 2 + 1
+          script = "/tmp/shuttle-run-#{session}.1.sh"
+
+          for {pid, ppid, args} <- [{sh_pid, 1, "bash -l #{script}"}, {agy_pid, sh_pid, "agy -i hi"}] do
+            dir = Path.join(context.proc, to_string(pid))
+            File.mkdir_p!(Path.join(dir, "fd"))
+            File.write!(Path.join(dir, "stat"), "#{pid} (x) S #{ppid} 0 0")
+            File.write!(Path.join(dir, "cmdline"), String.replace(args, " ", <<0>>))
+          end
+
+          fd_dir = Path.join([context.proc, to_string(agy_pid), "fd"])
+          for fd <- 1..15, do: File.ln_s!("/dev/null", Path.join(fd_dir, to_string(fd)))
+          File.ln_s!("/home/me/.gemini/antigravity-cli/presence/#{conv}.lock", Path.join(fd_dir, "16"))
+
+          MockRunner.set_fiber(id, make_fiber(id))
+
+          MockRunner.set_shuttle(
+            id,
+            "kind: oneshot\nagent: agy-neon\nproject_dir: #{context.root}\nruntime:\n  dispatched_at: #{DateTime.to_iso8601(DateTime.utc_now())}\n  session_uuid: #{conv}\n"
+          )
+
+          MockRunner.add_tmux_session(session)
+          begin!(context, conv, "hello #{i}")
+
+          [
+            %{pid: sh_pid, ppid: 1, args: "bash -l #{script}"},
+            %{pid: agy_pid, ppid: sh_pid, args: "agy -i hi"}
+          ]
+        end)
+
+      # Direct batched API: one scan produces all 6 locks; per-worker checks read zero links.
+      Code.ensure_loaded!(Shuttle.FS)
+
+      direct_calls =
+        count_read_links(self(), context.proc, fn ->
+          locked = Shuttle.Harness.Antigravity.locked_conversations(procs, MockRunner)
+          assert MapSet.size(locked) == 6
+
+          for {conv, i} <- Enum.with_index(convs, 1) do
+            session = FiberUid.session("tests/agy-batch-#{i}")
+
+            assert {:ok, ^conv} =
+                     Shuttle.Harness.Antigravity.open_conversation(
+                       session: session,
+                       fiber_id: "tests/agy-batch-#{i}",
+                       runner: MockRunner,
+                       procs: {:ok, procs},
+                       known: conv,
+                       locked: locked
+                     )
+          end
+        end)
+
+      # 6 agy procs x 16 FDs = 96 calls once (instead of 6 * 96 = 576).
+      assert direct_calls == 96
+
+      # Poller end-to-end poll cycle also shares one scan across all 6 running workers.
+      {:ok, poller} =
+        start_poller!(
+          runner: MockRunner,
+          own_host_id: "test-host",
+          poll_interval_ms: 60_000,
+          max_concurrent_workers: 0,
+          felt_stores: [context.root]
+        )
+
+      settle_poller!(poller)
+      assert map_size(:sys.get_state(poller).running) == 6
+
+      poll_calls = count_read_links(poller, context.proc, fn -> sync_poll_cycle!(poller) end)
+      assert poll_calls == 96
+    end
+  end
+
+  defp count_read_links(target_pid, prefix, fun) do
+    tracer =
+      spawn(fn ->
+        loop = fn loop, n ->
+          receive do
+            {:trace, _pid, :call, {Shuttle.FS, :read_link, [path]}} ->
+              next = if is_binary(path) and String.starts_with?(path, prefix), do: n + 1, else: n
+              loop.(loop, next)
+
+            {:stop, from} ->
+              send(from, {:trace_count, n})
+          end
+        end
+
+        loop.(loop, 0)
+      end)
+
+    session_name = :"agy_batch_#{System.unique_integer([:positive])}"
+    trace_session = :trace.session_create(session_name, tracer, [])
+    :trace.function(trace_session, {Shuttle.FS, :read_link, 1}, true, [:local])
+    :trace.process(trace_session, target_pid, true, [:call])
+
+    try do
+      fun.()
+    after
+      :trace.session_destroy(trace_session)
+    end
+
+    send(tracer, {:stop, self()})
+
+    receive do
+      {:trace_count, count} -> count
     end
   end
 

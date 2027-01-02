@@ -126,9 +126,103 @@ defmodule Shuttle.MapTerrain.Citations do
     end
   end
 
-  def extract_links(row, file, allowed_ids, slugs, mount_prefixes, places, excludes) do
+  def extract_links(row, file, allowed_ids, slugs, mount_prefixes, places, excludes, cache \\ nil) do
     source = row["id"]
 
+    raw_targets =
+      file_wikilinks(file, cache) ++
+        depends_on_targets(row["depends_on"]) ++
+        input_targets(row["inputs"])
+
+    Enum.reduce(raw_targets, MapSet.new(), fn raw, acc ->
+      case resolve_target(raw, source, allowed_ids, slugs, mount_prefixes, places, excludes) do
+        nil -> acc
+        ^source -> acc
+        resolved -> MapSet.put(acc, resolved)
+      end
+    end)
+  end
+
+  @doc false
+  def prune_file_links_cache(table, cache_key, %MapSet{} = live_files) do
+    cached_files =
+      :ets.select(table, [{{{{:file_links, cache_key}, :"$1"}, :_, :_}, [], [:"$1"]}])
+
+    Enum.each(cached_files, fn file ->
+      unless MapSet.member?(live_files, file) do
+        :ets.delete(table, {{:file_links, cache_key}, file})
+      end
+    end)
+
+    :ok
+  rescue
+    ArgumentError -> :ok
+  end
+
+  @doc false
+  def clear_file_links_cache(table, cache_key) do
+    :ets.select_delete(table, [{{{{:file_links, cache_key}, :_}, :_, :_}, [], [true]}])
+    :ok
+  rescue
+    ArgumentError -> :ok
+  end
+
+  defp file_wikilinks(file, nil), do: read_file_wikilinks(file)
+
+  defp file_wikilinks(file, {table, cache_key}),
+    do: file_wikilinks(file, {table, cache_key, nil})
+
+  defp file_wikilinks(file, {table, cache_key, pre_stamp}) do
+    stamp_result =
+      case pre_stamp do
+        {_mtime, _ctime, _size, _inode} = stamp ->
+          {:ok, stamp}
+
+        nil ->
+          case FS.stat(file, time: :posix) do
+            {:ok, %File.Stat{mtime: mtime, ctime: ctime, size: size, inode: inode}} ->
+              {:ok, {mtime, ctime, size, inode}}
+
+            {:error, _} ->
+              :error
+          end
+      end
+
+    case stamp_result do
+      {:ok, stamp} ->
+        ets_key = {{:file_links, cache_key}, file}
+
+        case lookup_file_links(table, ets_key, stamp) do
+          {:ok, targets} ->
+            targets
+
+          :miss ->
+            targets = read_file_wikilinks(file)
+            put_file_links(table, ets_key, stamp, targets)
+            targets
+        end
+
+      :error ->
+        []
+    end
+  end
+
+  defp lookup_file_links(table, ets_key, stamp) do
+    case :ets.lookup(table, ets_key) do
+      [{^ets_key, ^stamp, targets}] -> {:ok, targets}
+      _ -> :miss
+    end
+  rescue
+    ArgumentError -> :miss
+  end
+
+  defp put_file_links(table, ets_key, stamp, targets) do
+    :ets.insert(table, {ets_key, stamp, targets})
+  rescue
+    ArgumentError -> :ok
+  end
+
+  defp read_file_wikilinks(file) do
     {fm_text, body_text} =
       case FS.read(file) do
         {:ok, raw} ->
@@ -145,19 +239,8 @@ defmodule Shuttle.MapTerrain.Citations do
           {"", ""}
       end
 
-    raw_targets =
-      wikilink_targets(body_text) ++
-        wikilink_targets(fm_text) ++
-        depends_on_targets(row["depends_on"]) ++
-        input_targets(row["inputs"])
-
-    Enum.reduce(raw_targets, MapSet.new(), fn raw, acc ->
-      case resolve_target(raw, source, allowed_ids, slugs, mount_prefixes, places, excludes) do
-        nil -> acc
-        ^source -> acc
-        resolved -> MapSet.put(acc, resolved)
-      end
-    end)
+    (wikilink_targets(body_text) ++ wikilink_targets(fm_text))
+    |> Enum.map(&:binary.copy/1)
   end
 
   defp tree_chain(id, _root, continent) when id == continent, do: []

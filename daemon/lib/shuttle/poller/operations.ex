@@ -53,6 +53,8 @@ defmodule Shuttle.Poller.Operations do
   @derived_fields [
     :document_fiber_index,
     :document_slug_collisions,
+    :document_cache_ref,
+    :document_index_ref,
     :change_write_ids,
     :pulses
   ]
@@ -308,7 +310,7 @@ defmodule Shuttle.Poller.Operations do
         launching: count_launches(state, active),
         change_indexes: %{},
         document_fiber_index: %{},
-        last_full_listings: %{},
+        last_full_ids: %{},
         unlaunched: [],
         local_feed: [],
         owner_feed_cache: nil,

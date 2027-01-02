@@ -111,7 +111,7 @@ defmodule Shuttle.Poller do
     :full_scan_budget_ms,
     :full_scan_min_interval_ms,
     :last_known_listings,
-    :last_full_listings,
+    :last_full_ids,
     :announced_ids,
     :runner,
     :document_cache,
@@ -210,6 +210,8 @@ defmodule Shuttle.Poller do
       # entries by modified_at.
       document_cache: %{},
       document_fiber_index: %{},
+      document_cache_ref: nil,
+      document_index_ref: nil,
       # Collisions still present in the installed cache; absent signatures clear
       # so a later recurrence is logged again.
       document_slug_collisions: MapSet.new(),
@@ -361,7 +363,7 @@ defmodule Shuttle.Poller do
       last_known_listings: %{},
       # The immutable id source for hot scans: only a successful full listing
       # replaces this map; successful hot rows never widen the hot set.
-      last_full_listings: %{},
+      last_full_ids: %{},
       # %{store => %{id => announced_at_ms}} — fibers this daemon wrote or
       # re-read (`refresh_document/2`) that a hot scan must list although its
       # full-listing baseline predates them: a constitution created through
@@ -445,7 +447,7 @@ defmodule Shuttle.Poller do
       %{
         entries: base_entries,
         last_known: last_known,
-        cache: cache,
+        cache: inputs_cache,
         felt_stores: default_stores,
         running: running,
         dispatch_failures: failures,
@@ -453,6 +455,7 @@ defmodule Shuttle.Poller do
         scheduled_messages: scheduled,
         pulses: pulses
       } = inputs ->
+        cache = published_lookup(server, :feed_cache, nil) || inputs_cache
         # `last_known: true` asks for the remembered feed until a listing has
         # succeeded (`last_known` is empty after). Remembered rows are not
         # observed, so they are served as "cold" even when a failed listing
@@ -1453,7 +1456,7 @@ defmodule Shuttle.Poller do
   end
 
   defp transition_info(:publish_state, state) do
-    state = %{state | published_timer_ref: nil}
+    state = %{state | published_timer_ref: nil} |> Publisher.sync_document_refs()
 
     if publication_signature(state) === state.published_signature do
       {:noreply, state}
@@ -2412,7 +2415,7 @@ defmodule Shuttle.Poller do
   # logged `{:error, _}` rather than a crash that would take the linked poller
   # down with the Task.
   defp poll_reads(state, discovery_plan) do
-    {candidates, store_map, store_listings, full_listings, discovery} =
+    {candidates, store_map, store_listings, full_ids, discovery} =
       Discovery.discover(state, discovery_plan)
 
     # The poll-cycle document cache lives in `Shuttle.Poller.DocumentCache`; the
@@ -2428,7 +2431,7 @@ defmodule Shuttle.Poller do
        candidates: candidates,
        store_map: store_map,
        store_listings: store_listings,
-       full_listings: full_listings,
+       full_ids: full_ids,
        discovery: discovery,
        document_cache: document_cache,
        document_cache_stats: document_cache_stats,
@@ -2456,20 +2459,20 @@ defmodule Shuttle.Poller do
            candidates: candidates,
            store_map: new_store_map,
            store_listings: store_listings,
-           full_listings: full_listings,
+           full_ids: full_ids,
            discovery: discovery,
            document_cache: document_cache,
            document_cache_stats: document_cache_stats,
            document_cache_refresh_ms: document_cache_refresh_ms
          } = world
        ) do
-    {candidates, new_store_map, store_listings, full_listings, document_cache} =
+    {candidates, new_store_map, store_listings, full_ids, document_cache} =
       overlay_discovery(
         state,
         candidates,
         new_store_map,
         store_listings,
-        full_listings,
+        full_ids,
         document_cache
       )
 
@@ -2503,11 +2506,11 @@ defmodule Shuttle.Poller do
       | felt_stores: felt_stores,
         last_known_listings:
           state.last_known_listings |> Map.merge(store_listings) |> Map.take(felt_stores),
-        last_full_listings:
-          state.last_full_listings |> Map.merge(full_listings) |> Map.take(felt_stores),
+        last_full_ids:
+          state.last_full_ids |> Map.merge(full_ids) |> Map.take(felt_stores),
         announced_ids:
           state.announced_ids
-          |> Discovery.retire_announced_ids(full_listings, discovery)
+          |> Discovery.retire_announced_ids(full_ids, discovery)
           |> Map.take(felt_stores),
         discovery: discovery
     }
@@ -2791,6 +2794,10 @@ defmodule Shuttle.Poller do
   defp iso8601_or_nil(_), do: nil
 
   @doc false
+  def install_document_cache(%State{document_cache: same, document_cache_ref: ref} = state, same)
+      when is_reference(ref),
+      do: state
+
   def install_document_cache(%State{} = state, document_cache) do
     {document_fiber_index, collisions} =
       Shuttle.Poller.DocumentCache.index_with_collisions(document_cache)
@@ -2815,6 +2822,8 @@ defmodule Shuttle.Poller do
       state
       | document_cache: document_cache,
         document_fiber_index: document_fiber_index,
+        document_cache_ref: make_ref(),
+        document_index_ref: make_ref(),
         document_slug_collisions: document_slug_collisions
     }
   end
@@ -3198,68 +3207,81 @@ defmodule Shuttle.Poller do
     binding = session_bindings()
     activity = session_activity()
 
-    Enum.reduce(state.running, state, fn {key, meta}, state ->
-      # A binding settles against every other one, so it waits for any being made.
-      if Map.get(meta, :dispatch_mirror_pending) ||
-           Operations.busy?(state, [:identity | worker_names(key, meta)]) do
-        state
-      else
-        fiber_id = fiber_address(meta)
-        fiber = cached_fiber(state, fiber_id) || Map.get(meta, :run_observation)
-        anchor = worker_session_uuid(meta, fiber)
-        cli = worker_cli(meta, fiber)
-        exclude = other_worker_sessions(state, binding, key)
-
-        current =
-          open_conversation(state, meta, anchor, cli, exclude, procs) ||
-            reconcile_worker_session(binding, activity, meta, anchor, cli, exclude, procs)
-
-        mirror = fiber && Shuttle.Continuation.resumable_session_id(fiber)
-
-        if current != nil and (current != anchor or mirror != current) and
-             is_binary(Map.get(meta, :felt_store)) and Map.get(meta, :felt_store) != "" do
-          case Shuttle.Continuation.backfill_session_uuid(
-                 state.runner,
-                 Map.get(meta, :felt_store),
-                 fiber_id,
-                 current
-               ) do
-            :ok ->
-              if current != anchor do
-                Shuttle.SessionLedger.record(
-                  fiber: fiber_id,
-                  uid: metadata_uid(meta),
-                  session: current,
-                  tmux: meta.session,
-                  harness: Shuttle.SessionLedger.harness_for_cli(cli),
-                  kind: :resume,
-                  agent: Map.get(meta, :agent_id),
-                  role: Map.get(meta, :role)
-                )
-              end
-
-              worker =
-                state.running[key]
-                |> Map.put(:session_uuid, current)
-                |> Map.put(:identity_captured, true)
-                |> Map.delete(:identity_error)
-
-              worker =
-                if current != anchor, do: Map.delete(worker, :start_stall), else: worker
-
-              state = put_running(state, key, worker)
-
-              refresh_worker_document(state, fiber_id)
-
-            {:error, reason} ->
-              worker = Map.put(state.running[key], :identity_error, inspect(reason))
-              %{state | running: Map.put(state.running, key, worker)}
-          end
+    {state, _locked_cache} =
+      Enum.reduce(state.running, {state, %{}}, fn {key, meta}, {state, locked_cache} ->
+        # A binding settles against every other one, so it waits for any being made.
+        if Map.get(meta, :dispatch_mirror_pending) ||
+             Operations.busy?(state, [:identity | worker_names(key, meta)]) do
+          {state, locked_cache}
         else
-          state
+          fiber_id = fiber_address(meta)
+
+          fiber =
+            cached_fiber(state, metadata_uid(meta)) || cached_fiber(state, fiber_id) ||
+              Map.get(meta, :run_observation)
+
+          anchor = worker_session_uuid(meta, fiber)
+          cli = worker_cli(meta, fiber)
+          exclude = other_worker_sessions(state, binding, key)
+
+          {open_id, locked_cache} =
+            open_conversation(state, meta, anchor, cli, exclude, procs, locked_cache)
+
+          current =
+            open_id ||
+              reconcile_worker_session(binding, activity, meta, anchor, cli, exclude, procs)
+
+          mirror = fiber && Shuttle.Continuation.resumable_session_id(fiber)
+
+          next_state =
+            if current != nil and (current != anchor or mirror != current) and
+                 is_binary(Map.get(meta, :felt_store)) and Map.get(meta, :felt_store) != "" do
+              case Shuttle.Continuation.backfill_session_uuid(
+                     state.runner,
+                     Map.get(meta, :felt_store),
+                     fiber_id,
+                     current
+                   ) do
+                :ok ->
+                  if current != anchor do
+                    Shuttle.SessionLedger.record(
+                      fiber: fiber_id,
+                      uid: metadata_uid(meta),
+                      session: current,
+                      tmux: meta.session,
+                      harness: Shuttle.SessionLedger.harness_for_cli(cli),
+                      kind: :resume,
+                      agent: Map.get(meta, :agent_id),
+                      role: Map.get(meta, :role)
+                    )
+                  end
+
+                  worker =
+                    state.running[key]
+                    |> Map.put(:session_uuid, current)
+                    |> Map.put(:identity_captured, true)
+                    |> Map.delete(:identity_error)
+
+                  worker =
+                    if current != anchor, do: Map.delete(worker, :start_stall), else: worker
+
+                  state = put_running(state, key, worker)
+
+                  refresh_worker_document(state, fiber_id)
+
+                {:error, reason} ->
+                  worker = Map.put(state.running[key], :identity_error, inspect(reason))
+                  %{state | running: Map.put(state.running, key, worker)}
+              end
+            else
+              state
+            end
+
+          {next_state, locked_cache}
         end
-      end
-    end)
+      end)
+
+    state
   end
 
   @doc false
@@ -3294,24 +3316,51 @@ defmodule Shuttle.Poller do
 
   # The conversation on a worker's screen, when its processes show one: /clear
   # or /resume there moves the worker to it. The poll waits for no `lsof`.
-  defp open_conversation(state, meta, anchor, cli, exclude, {:ok, list}) when is_binary(anchor) do
-    with true <- Shuttle.Harness.shows_conversation?(cli) and Shuttle.WorkerProcess.proc?(),
-         {:ok, id} <-
-           Shuttle.Harness.open_conversation(cli,
-             session: meta.session,
-             fiber_id: fiber_address(meta),
-             runner: state.runner,
-             procs: {:ok, list},
-             known: anchor
-           ),
-         false <- MapSet.member?(exclude, id) do
-      id
+  # Locked conversations are scanned once per harness per poll and reused across
+  # every running worker on that harness.
+  defp open_conversation(state, meta, anchor, cli, exclude, {:ok, list}, locked_cache)
+       when is_binary(anchor) do
+    if Shuttle.Harness.shows_conversation?(cli) and Shuttle.WorkerProcess.proc?() do
+      harness = Shuttle.Harness.normalize(cli)
+
+      {locked_opt, locked_cache} =
+        case Map.fetch(locked_cache, harness) do
+          {:ok, cached} ->
+            {cached, locked_cache}
+
+          :error ->
+            cached =
+              Shuttle.Harness.call(cli, :locked_conversations, [list, state.runner], :uncached)
+
+            {cached, Map.put(locked_cache, harness, cached)}
+        end
+
+      opts = [
+        session: meta.session,
+        fiber_id: fiber_address(meta),
+        runner: state.runner,
+        procs: {:ok, list},
+        known: anchor
+      ]
+
+      opts = if locked_opt == :uncached, do: opts, else: Keyword.put(opts, :locked, locked_opt)
+
+      result =
+        with {:ok, id} <- Shuttle.Harness.open_conversation(cli, opts),
+             false <- MapSet.member?(exclude, id) do
+          id
+        else
+          _ -> nil
+        end
+
+      {result, locked_cache}
     else
-      _ -> nil
+      {nil, locked_cache}
     end
   end
 
-  defp open_conversation(_state, _meta, _anchor, _cli, _exclude, _procs), do: nil
+  defp open_conversation(_state, _meta, _anchor, _cli, _exclude, _procs, locked_cache),
+    do: {nil, locked_cache}
 
   defp reconcile_worker_session(binding, activity, meta, anchor, cli, exclude, procs) do
     succeeded = Shuttle.SessionBinding.current(binding, anchor)
@@ -4996,6 +5045,19 @@ defmodule Shuttle.Poller do
       Enum.reject(Map.values(changes), &is_nil/1)
   end
 
+  defp overlay_ids(ids, changes) do
+    kept = Enum.reject(ids, &Map.has_key?(changes, &1))
+
+    added =
+      for {_id, row} <- changes,
+          is_map(row),
+          row_id = row["id"],
+          is_binary(row_id),
+          do: row_id
+
+    Enum.uniq(kept ++ added)
+  end
+
   # Incremental reads can finish while an older full/hot read is in flight.
   # Overlay every address they touched, including tombstones, before installing
   # that world's candidates and cache. A slow scan cannot resurrect old paths.
@@ -5021,7 +5083,7 @@ defmodule Shuttle.Poller do
       fulls =
         Enum.reduce(state.discovery_overrides, fulls, fn {store, changes}, acc ->
           if Map.has_key?(acc, store),
-            do: Map.update!(acc, store, &overlay_rows(&1, changes)),
+            do: Map.update!(acc, store, &overlay_ids(&1, changes)),
             else: acc
         end)
 

@@ -381,6 +381,104 @@ defmodule Shuttle.PollerPublicationTest do
     assert inspect(entry) =~ "no such agent"
   end
 
+  test "worker views store per-key ETS rows, resolve moved fibers by uid first, and skip quiet-tick rewrites",
+       %{root: root} do
+    id = "tests/moved-old"
+    new_id = "tests/moved-new"
+    put_fiber(id, "active")
+    {:ok, poller} = boot(root)
+    assert {:ok, session} = Poller.dispatch_fiber(poller, id, [])
+    uid = FiberUid.for(id)
+
+    table = :persistent_term.get({:shuttle_poller_published_state, poller})
+    assert :ets.lookup(table, :worker_views) == []
+    assert [{{:worker_view, ^uid}, %{worker: %{session: ^session}}}] =
+             :ets.lookup(table, {:worker_view, uid})
+    assert [{{:worker_view, ^id}, %{worker: %{session: ^session}}}] =
+             :ets.lookup(table, {:worker_view, id})
+
+    # Signatures carry lightweight refs instead of full cache/index maps.
+    state = :sys.get_state(poller)
+    refute Map.has_key?(state.published_signature, :document_cache)
+    refute Map.has_key?(state.published_signature, :document_fiber_index)
+    assert is_reference(state.published_signature.document_cache_ref)
+    assert is_reference(state.published_signature.document_index_ref)
+
+    # Simulate the fiber moving to a new path while another fiber takes its old path:
+    # uid-first resolution must bind the running worker to the moved document.
+    moved_fiber = %{
+      "id" => new_id,
+      "uid" => uid,
+      "slug" => new_id,
+      "name" => "Moved",
+      "status" => "active",
+      "path" => Path.join(root, ".felt/#{new_id}/moved-new.md"),
+      "shuttle" => %{
+        "host" => "test-host",
+        "kind" => "oneshot",
+        "resolved" => %{"agent" => %{"cli" => "codex"}},
+        "runtime" => %{"session_uuid" => "moved-uuid"}
+      }
+    }
+
+    squatter_fiber = %{
+      "id" => id,
+      "uid" => FiberUid.for("tests/squatter"),
+      "slug" => id,
+      "name" => "Squatter",
+      "status" => "open",
+      "path" => Path.join(root, ".felt/#{id}/moved-old.md"),
+      "shuttle" => %{
+        "host" => "test-host",
+        "kind" => "oneshot",
+        "resolved" => %{"agent" => %{"cli" => "pi"}},
+        "runtime" => %{"session_uuid" => "squatter-uuid"}
+      }
+    }
+
+    cache = %{
+      uid => %{modified_at: "2027-01-02T00:00:00Z", entry: %{felt_store: root, fiber: moved_fiber}},
+      squatter_fiber["uid"] => %{
+        modified_at: "2027-01-02T00:00:00Z",
+        entry: %{felt_store: root, fiber: squatter_fiber}
+      }
+    }
+
+    :sys.replace_state(poller, fn st ->
+      worker = st.running[uid] |> Map.delete(:context_harness) |> Map.delete(:session_uuid)
+      st = %{st | running: %{uid => worker}}
+      Poller.install_document_cache(st, cache)
+    end)
+
+    Poller.cpu_memory_measurements(poller)
+
+    assert %{session: ^session, session_uuid: "moved-uuid", cli: "codex"} =
+             Poller.live_worker(poller, uid)
+
+    assert %{session: ^session, session_uuid: "moved-uuid", cli: "codex"} =
+             Poller.live_worker(poller, new_id)
+
+    # A quiet tick that only advances `document_cache_refreshed_at` updates
+    # `feed_cache` without republishing parked/feed/fiber_view projections.
+    next_time = DateTime.add(DateTime.utc_now(), 30, :second)
+    session_name = :"quiet_pub_#{System.unique_integer([:positive])}"
+    trace_session = :trace.session_create(session_name, self(), [])
+    :trace.function(trace_session, {Shuttle.Poller.Snapshot, :parked_index, 1}, true, [])
+    :trace.process(trace_session, poller, true, [:call])
+
+    try do
+      :sys.replace_state(poller, fn st -> %{st | document_cache_refreshed_at: next_time} end)
+      Poller.cpu_memory_measurements(poller)
+    after
+      :trace.session_destroy(trace_session)
+    end
+
+    refute_received {:trace, ^poller, :call, {Shuttle.Poller.Snapshot, :parked_index, _}}
+    assert Poller.Publisher.feed_cache(poller).refreshed_at == DateTime.to_iso8601(next_time)
+    assert {:ok, %{cache: %{refreshed_at: refreshed_at}}} = Poller.cached_fiber_documents(poller)
+    assert refreshed_at == DateTime.to_iso8601(next_time)
+  end
+
   defp consumed_keys do
     receive do
       {:context_delivery, ["inbox", "consume", key | _]} -> [key | consumed_keys()]

@@ -381,19 +381,20 @@ defmodule ShuttleWeb.FiberDocumentsController do
   end
 
   defp composite_snapshot(versions, params) do
-    key = {__MODULE__, :composite_snapshot, etag_hash(versions)}
+    version_hash = etag_hash(versions)
+    cache_key = {__MODULE__, :composite_snapshot, params["archived"]}
 
-    case Shuttle.RuntimeCache.peek(key) do
-      {:ok, snap} ->
+    case Shuttle.RuntimeCache.peek(cache_key) do
+      {:ok, {^version_hash, snap}} ->
         snap
 
-      :miss ->
-        Shuttle.SingleFlight.run(key, fn ->
-          case Shuttle.RuntimeCache.peek(key) do
-            {:ok, snap} ->
+      _ ->
+        Shuttle.SingleFlight.run({cache_key, version_hash}, fn ->
+          case Shuttle.RuntimeCache.peek(cache_key) do
+            {:ok, {^version_hash, snap}} ->
               snap
 
-            :miss ->
+            _ ->
               :telemetry.execute([:shuttle, :composite, :build], %{count: 1}, %{
                 scope: Shuttle.Env.scope_key(:build)
               })
@@ -405,7 +406,7 @@ defmodule ShuttleWeb.FiberDocumentsController do
               RowChanges.remember(etag, hashes)
               cached = pack_cached_json(etag, Jason.encode!(body))
               snap = %{cached: cached, body: body, hashes: hashes}
-              Shuttle.RuntimeCache.put(key, snap, @composite_cache_ms)
+              Shuttle.RuntimeCache.put(cache_key, {version_hash, snap}, @composite_cache_ms)
               snap
           end
         end)

@@ -15,9 +15,33 @@ defmodule Shuttle.Board do
 
   def fold(records, _event), do: records
 
-  @doc "Discard records outside the retained window."
-  def prune(records, now),
-    do: Map.reject(records, fn {_id, record} -> record["timestamp"] < now - @retention_ms end)
+  @doc "Discard records outside the retained window, returning `records` unchanged when none expire."
+  def prune(records, _now) when map_size(records) == 0, do: records
+
+  def prune(records, now) do
+    cutoff = now - @retention_ms
+
+    :maps.fold(
+      fn id, record, acc ->
+        if record["timestamp"] < cutoff, do: Map.delete(acc, id), else: acc
+      end,
+      records,
+      records
+    )
+  end
+
+  @doc "The earliest record timestamp in `records`, or `nil` when empty."
+  def oldest_timestamp(records) when map_size(records) == 0, do: nil
+
+  def oldest_timestamp(records) do
+    :maps.fold(
+      fn _id, %{"timestamp" => ts}, earliest ->
+        if is_nil(earliest) or ts < earliest, do: ts, else: earliest
+      end,
+      nil,
+      records
+    )
+  end
 
   @doc """
   When a record reached its board: another person's post some time after they

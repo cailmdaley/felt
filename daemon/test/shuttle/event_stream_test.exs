@@ -570,4 +570,48 @@ defmodule Shuttle.EventStreamTest do
     _ = all(name)
     assert waiting(name) == %{a => "attention", b => "waiting"}
   end
+
+  test "quiet poll ticks skip board scans until TTL expiry and then prune on time", %{path: path} do
+    clock = start_supervised!({Agent, fn -> @t0 end})
+    name = :"event_stream_quiet_#{System.unique_integer([:positive])}"
+
+    board_lines =
+      for i <- 1..1_000 do
+        Jason.encode!(%{
+          "type" => "board",
+          "id" => "brd-#{i}",
+          "kind" => "post",
+          "fiber" => "f-#{rem(i, 10)}",
+          "timestamp" => @t0 - i
+        })
+      end
+
+    append(path, board_lines)
+
+    pid =
+      start_supervised!(
+        {EventStream,
+         events_file: path,
+         name: name,
+         clock: fn -> Agent.get(clock, & &1) end,
+         poll_interval_ms: 3_600_000}
+      )
+
+    :erlang.garbage_collect(pid)
+    {:reductions, reds_before} = Process.info(pid, :reductions)
+
+    for _ <- 1..50, do: send(pid, :poll)
+    :sys.get_state(pid)
+
+    {:reductions, reds_after} = Process.info(pid, :reductions)
+    # 50 quiet polls should cost only file-tail checks and deadline comparisons.
+    assert reds_after - reds_before < 50_000
+    assert map_size(EventStream.board_records(name)) == 1_000
+
+    # Advancing past the 14-day retention boundary prunes expired records on poll.
+    Agent.update(clock, fn _ -> @t0 + Shuttle.Board.retention_ms() + 1 end)
+    send(pid, :poll)
+    :sys.get_state(pid)
+    assert EventStream.board_records(name) == %{}
+  end
 end

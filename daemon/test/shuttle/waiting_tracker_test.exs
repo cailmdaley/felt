@@ -760,4 +760,29 @@ defmodule Shuttle.WaitingTrackerTest do
     assert replayed["fresh"] == fresh["fresh"]
     assert replayed["old"] == old["old"]
   end
+
+  test "bounds retained tool-use event ids while preserving frontier replay correctness" do
+    tools =
+      for n <- 1..2_000 do
+        type = if rem(n, 2) == 0, do: "post_tool_use", else: "pre_tool_use"
+        event(type, "heavy", %{"id" => "tool-#{n}", "timestamp" => @now + n})
+      end
+
+    sessions = fold(tools)
+    session = sessions["heavy"]
+
+    assert session.sequence == 2_000
+    assert map_size(session.events) <= 128
+    assert session.events[{:id, "tool-2000"}] == {2_000, @now + 2_000}
+    assert session.oldest_event_at > @now
+
+    # An equal-time stop after the frontier event replays cleanly without replaying older events.
+    stop = event("stop", "heavy", %{"id" => "stop-2001", "timestamp" => @now + 2_000})
+    replayed = Tracker.replay_events(sessions, tools ++ [stop], @now + 2_000)
+
+    assert replayed["heavy"].turn == :closed
+    assert replayed["heavy"].sequence == 2_001
+    assert phase(replayed, "heavy", @now + 2_000) == "waiting"
+    assert Tracker.replay_events(replayed, tools ++ [stop], @now + 2_000) == replayed
+  end
 end

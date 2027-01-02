@@ -477,4 +477,80 @@ defmodule ShuttleWeb.BoardControllerTest do
 
     refute_receive {:forwarded, _, _}, 50
   end
+
+  test "family RuntimeCache entries overwrite in place across version bumps and moving since_ms" do
+    path = Path.join(System.tmp_dir!(), "board-rc-singleton-#{System.unique_integer([:positive])}")
+    dir = path <> "-remote"
+    on_exit(fn -> Enum.each([path, dir], &File.rm_rf/1) end)
+    Shuttle.Test.Env.put_env("SHUTTLE_HOST", "host")
+    now = System.system_time(:millisecond)
+
+    say = fn id ->
+      rec = %{"type" => "board", "id" => id, "timestamp" => now, "kind" => "post", "fiber" => "root"}
+      File.write!(path, Jason.encode!(rec) <> "\n", [:append])
+    end
+
+    say.("init")
+    Shuttle.Test.EventFiles.scope!(path)
+
+    entries = [
+      %{
+        felt_store: "/store",
+        fiber: %{
+          "id" => "hub",
+          "slug" => "hub",
+          "uid" => "root",
+          "name" => "root",
+          "shuttle" => %{"host" => "host"}
+        }
+      }
+    ]
+
+    poller = start_supervised!({FakePoller, entries})
+    Shuttle.Test.Env.put_server(Shuttle.Poller, poller)
+    table = :persistent_term.get({:shuttle_poller_published_state, poller})
+
+    registry =
+      start_supervised!(
+        {Shuttle.RemoteTemporalRegistry,
+         name: nil, remotes: [], store_dir: dir}
+      )
+
+    Shuttle.Test.Env.put_server(Shuttle.RemoteTemporalRegistry, registry)
+
+    for n <- 1..10 do
+      :ets.insert(table, {:feed_version, make_ref()})
+      say.("post-#{n}")
+
+      body =
+        api_conn()
+        |> get("/api/v1/board/family?all=true&since_ms=0")
+        |> json_response(200)
+
+      assert Enum.any?(body["records"], &(&1["id"] == "post-#{n}"))
+
+      cursor_body =
+        api_conn()
+        |> get("/api/v1/board/family?all=true&since_ms=#{now - 10_000 + n}")
+        |> json_response(200)
+
+      assert Enum.any?(cursor_body["records"], &(&1["id"] == "post-#{n}"))
+    end
+
+    scope = Shuttle.Env.scope_key(:probe) |> elem(1)
+
+    count_tag = fn tag ->
+      :ets.match_object(Shuttle.RuntimeCache, :_)
+      |> Enum.count(fn
+        {{{ShuttleWeb.BoardController, ^tag}, ^scope}, _, _} -> true
+        {{{ShuttleWeb.BoardController, ^tag, _}, ^scope}, _, _} -> true
+        _ -> false
+      end)
+    end
+
+    assert count_tag.(:family_index) == 1
+    assert count_tag.(:family_board_data) == 1
+    # One :full slot (since_ms=0) and one :cursor slot overwritten across all 10 moving timestamps.
+    assert count_tag.(:family_response) == 2
+  end
 end
