@@ -62,8 +62,6 @@ defmodule ShuttleWeb.Router do
     get("/pulse", PulseController, :show)
     # Reversible structured human decisions (persisted in events.jsonl, optional delivery).
     post("/decide", DecideController, :create)
-    # On-demand cross-family hostile cold-read (owner-routed).
-    post("/skeptic", SkepticController, :create)
     # A global page in Rex reports the thread its lifecycle keys act on.
     post("/palette/focus", PaletteController, :focus)
     get("/map/terrain", MapTerrainController, :show)

@@ -214,7 +214,6 @@
   border-radius: 3px;
 }
 .pg-dc-titem[data-kind='correction'] { border-left-color: var(--kbn-you); }
-.pg-dc-titem[data-kind='skeptic'] { border-left-color: var(--kbn-owed-bright); }
 .pg-dc-titem[data-kind='fork'] { border-left-color: var(--kbn-agent); }
 .pg-dc-titem[data-kind='decision'] { border-left-color: var(--kbn-tempered); }
 .pg-dc-thead { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; margin-bottom: 4px; }

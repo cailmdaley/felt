@@ -1,11 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { BoardFeed } from './boardFeed.js'
-import { createDecisionHost, extractTensions, type SkepticVerdict } from './decisions.js'
+import { createDecisionHost, extractTensions } from './decisions.js'
 import { post } from './elements/post.js'
 import { FleetPulse } from './FleetPulse.js'
 import { buildHtmlViewer, type HtmlViewerHost } from './htmlViewer.js'
-import { skepticStrip } from './skepticStrip.js'
 import { DecisionTray } from './workspace/DecisionTray.js'
 import { documentMessage, envelope, withWorkspaceKeyBridge } from './workspace/DocumentBridge.js'
 import { isPageHref, linkedFile } from './workspace/documents.js'
@@ -258,7 +257,7 @@ describe('extractTensions', () => {
     path: `${id}.md`, createdAt: '2026-12-30T00:00:00Z', modifiedAt: '2026-12-31T00:00:00Z',
   } as KanbanCard)
 
-  it('surfaces explicit corrections, read-time retractions, buried forks, skeptic caveats and decisions', () => {
+  it('surfaces explicit corrections, read-time retractions, buried forks, and decisions', () => {
     const c1 = card('work/spectrum-fit', 'uid-1')
     const c2 = card('work/lens-mask', 'uid-2')
     const tensions = extractTensions({
@@ -269,42 +268,16 @@ describe('extractTensions', () => {
         { id: 'r3', kind: 'post', timestamp: 3000, fiber: 'uid-2', text: 'Most arguable choice: plain circles vs fitted ellipses. Choice is yours.' },
       ],
       supersededBy: { r1: 'r2' },
-      skeptics: {
-        'uid-1': { verdict: 'caveat', holes: ['Post-hoc sky adjustment'], alternative: 'Bracket IA amplitude', challenger: 'neon', at: 4000 },
-        'uid-2': { verdict: 'solid', holes: [], alternative: '', challenger: 'claude', at: 3500 },
-      },
       decisions: {
         'uid-2': { masks: { id: 'masks', choice: 'ellipses', label: 'Use fitted ellipses', kind: 'choice', delivered: true, at: 5000 } },
       },
     })
-    expect(tensions.map(t => t.kind)).toEqual(['decision', 'skeptic', 'fork', 'correction'])
+    expect(tensions.map(t => t.kind)).toEqual(['decision', 'fork', 'correction'])
     expect(tensions.find(t => t.kind === 'correction')?.priorText).toContain('All four validation tests pass')
   })
 })
 
-describe('skepticStrip and FleetPulse', () => {
-  it('expands caveat verdicts and passes force=true on Re-run only', async () => {
-    const onRun = vi.fn().mockResolvedValue(undefined)
-    const empty = skepticStrip({ onRun })
-    expect(empty.textContent).toContain('Run cross-family skeptic')
-    empty.querySelector('button')!.click()
-    expect(onRun).toHaveBeenCalledWith(false)
-
-    const verdict: SkepticVerdict = {
-      verdict: 'caveat',
-      holes: ['Uncalibrated redshift prior', 'Only tested on 5x2pt'],
-      alternative: 'Include 3x2pt recovery check',
-      challenger: 'neon',
-      at: 1000,
-    }
-    const strip = skepticStrip({ verdict, onRun, expandCautions: true })
-    expect(strip.querySelector('details')!.open).toBe(true)
-    expect(strip.textContent).toContain('Uncalibrated redshift prior')
-    expect(strip.textContent).toContain('Include 3x2pt recovery check')
-    strip.querySelector<HTMLButtonElement>('.kbn-skeptic-rerun')!.click()
-    expect(onRun).toHaveBeenLastCalledWith(true)
-  })
-
+describe('BoardFeed, DecidePage and FleetPulse', () => {
   it('prunes cleared decisions on BoardFeed poll and preserves them on unresolved family replies', async () => {
     let reply: Record<string, unknown> = {
       records: [],
@@ -342,7 +315,7 @@ describe('skepticStrip and FleetPulse', () => {
     await vi.waitFor(() => expect(Object.keys(feed.decisionsFor('uid-1'))).toEqual(['d2']))
   })
 
-  it('DecidePage falls back to All without rendering 1 / 0 and catches skeptic Re-run errors', async () => {
+  it('DecidePage falls back to All without rendering 1 / 0 when a lane empties', async () => {
     const mkCard = (id: string, uid: string, channel: string): KanbanCard => ({
       id, uid, name: id, originId: 'local', column: 'inFlight', status: 'active',
       path: `${id}.md`, createdAt: '2026-12-30T00:00:00Z', modifiedAt: '2026-12-31T00:00:00Z',
@@ -353,9 +326,6 @@ describe('skepticStrip and FleetPulse', () => {
     const c1 = mkCard('alpha/one', 'uid-a', 'alpha')
     const c2 = mkCard('beta/two', 'uid-b', 'beta')
     const board = new BoardFeed('')
-    board.applySkeptic('uid-a', {
-      verdict: 'caveat', holes: ['Check prior'], alternative: 'Vary prior', challenger: 'neon', at: 5000,
-    })
     const listeners = new Set<() => void>()
     let cards: KanbanCard[] = [c1, c2]
     const fakeFeed = {
@@ -371,9 +341,6 @@ describe('skepticStrip and FleetPulse', () => {
 
     const fetchMock = vi.fn().mockImplementation(async (input: RequestInfo | URL) => {
       const url = String(input)
-      if (url.includes('/api/v1/skeptic')) {
-        return new Response(JSON.stringify({ ok: false, error: 'quota low' }), { status: 422, headers: { 'content-type': 'application/json' } })
-      }
       if (url.includes('/api/v1/pulse')) {
         return new Response(JSON.stringify({
           hosts: { up: 1, total: 1, skewed: [], unreachable: [] },
@@ -399,13 +366,6 @@ describe('skepticStrip and FleetPulse', () => {
     for (const cb of listeners) cb()
     expect(page.el.querySelector('.pg-dc-pos')?.textContent).toBe('1 / 1')
     expect(page.el.querySelector('.pg-dc-slug')?.textContent).toBe('one')
-
-    // Click Re-run on skeptic strip -> sends force:true and surfaces error in .pg-said without unhandled rejection.
-    page.el.querySelector<HTMLButtonElement>('.kbn-skeptic-rerun')!.click()
-    await vi.waitFor(() => expect(page.el.querySelector('.pg-said')?.textContent).toContain('Skeptic failed'))
-    const skepticCall = fetchMock.mock.calls.find(([u]) => String(u).includes('/api/v1/skeptic'))
-    expect(skepticCall).toBeDefined()
-    expect(JSON.parse(String((skepticCall![1] as RequestInit).body))).toMatchObject({ fiber_id: 'uid-a', force: true })
     page.dispose()
   })
 
@@ -432,14 +392,14 @@ describe('skepticStrip and FleetPulse', () => {
   })
 })
 
-describe('post inline choices, corrections, and skeptic strip', () => {
+describe('post inline choices and corrections', () => {
   const card: KanbanCard = {
     id: 'work/spectrum-fit', uid: 'uid-1', name: 'Spectrum fit', originId: 'local',
     column: 'inFlight', status: 'active', path: 'work/spectrum-fit.md',
     createdAt: '2026-12-30T00:00:00Z', modifiedAt: '2026-12-31T00:00:00Z',
   } as KanbanCard
 
-  it('renders inline options with default-running hint, challenge button, correction link, and skeptic strip', () => {
+  it('renders inline options with default-running hint, challenge button, and correction link', () => {
     const onChoose = vi.fn()
     const onJumpCorrection = vi.fn()
     const dot = document.createElement('span')
@@ -464,13 +424,6 @@ describe('post inline choices, corrections, and skeptic strip', () => {
       open: vi.fn(),
       onChoose,
       onJumpCorrection,
-      skeptic: {
-        verdict: 'recheck',
-        holes: ['Unverified prior at high z'],
-        alternative: 'Bracket with free amplitude',
-        challenger: 'neon',
-        at: Date.now(),
-      },
     })
     document.body.append(row)
     expect(row.getAttribute('data-superseded')).toBe('rec-2')
@@ -484,7 +437,6 @@ describe('post inline choices, corrections, and skeptic strip', () => {
     expect(onChoose).toHaveBeenCalledWith({ id: 'spline', label: 'Spline IA', mode: 'hold' })
     opts[2].click()
     expect(onChoose).toHaveBeenCalledWith('challenge')
-    expect(row.querySelector('.kbn-skeptic[data-verdict="recheck"]')).not.toBeNull()
   })
 })
 

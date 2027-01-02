@@ -4,15 +4,12 @@ import {
   createDecisionHost,
   extractTensions,
   postDecisions,
-  requestSkeptic,
-  skepticCautions,
   type BoardOption,
 } from '../board/decisions.js'
 import { relative } from '../board/elements/time.js'
 import { buildFileViewer, disposeFileViewer } from '../board/FileViewerPanel.js'
 import { FleetPulse } from '../board/FleetPulse.js'
 import type { KanbanCard } from '../board/KanbanTypes.js'
-import { skepticStrip } from '../board/skepticStrip.js'
 import { slug } from '../board/threadOutline.js'
 import { renderMarkdown } from '../board/utils.js'
 import { parseDocKey } from '../board/workspace/documents.js'
@@ -186,7 +183,6 @@ export class DecidePage {
       records: this.feed.board.boardRecords(),
       cards: this.feed.cards,
       supersededBy: this.feed.board.allSuperseded(),
-      skeptics: this.feed.board.allSkeptics(),
       decisions: this.feed.board.allDecisions(),
     })
 
@@ -204,7 +200,7 @@ export class DecidePage {
     if (this.mode === 'tension' || !this.items.length) {
       this.disposeViewer()
       this.lanes.hidden = true
-      const sig = JSON.stringify(['tension', this.items.length, tensions.map(t => [t.id, t.at, t.verdict])])
+      const sig = JSON.stringify(['tension', this.items.length, tensions.map(t => [t.id, t.at])])
       if (sig === this.renderSig) return
       this.renderSig = sig
       this.renderTension(tensions, !this.items.length && this.mode === 'taste')
@@ -221,11 +217,10 @@ export class DecidePage {
       list = this.filtered()
     }
     const item = this.current()!
-    const skeptic = this.feed.board.skepticFor(item.uid)
     const decisions = this.feed.board.decisionsFor(item.uid)
     const sig = JSON.stringify([
       'taste', this.lane, this.cursor, list.length, item.uid, item.want.kind, item.want.at, item.want.text,
-      skeptic?.at ?? 0, skeptic?.verdict ?? '', Object.values(decisions).map(d => [d.id, d.choice, d.at]),
+      Object.values(decisions).map(d => [d.id, d.choice, d.at]),
       this.challengeOpen,
     ])
     if (sig === this.renderSig) return
@@ -263,7 +258,6 @@ export class DecidePage {
 
   private renderTaste(item: TastingItem, total: number): void {
     const { card, want } = item
-    const skeptic = this.feed.board.skepticFor(item.uid)
     const decisions = this.feed.board.decisionsFor(item.uid)
     const wrap = el('section', 'pg-dc-card')
     wrap.dataset.kind = want.kind
@@ -309,28 +303,9 @@ export class DecidePage {
     this.stageEl = stage
     this.mountArtifact(card, stage)
 
-    // Skeptic strip sits directly ABOVE the action dock so caveats are never missed.
-    const skepticEl = skepticStrip({
-      verdict: skeptic,
-      expandCautions: true,
-      onRun: async force => {
-        try {
-          const verdict = await requestSkeptic(this.opts.base, {
-            fiber_id: item.uid,
-            origin: card.originId,
-            ...(force ? { force: true } : {}),
-          })
-          this.feed.board.applySkeptic(item.uid, verdict)
-          this.say(`Skeptic (${verdict.verdict}) recorded for ${slug(card)}.`)
-        } catch (error) {
-          this.say(`Skeptic failed: ${error instanceof Error ? error.message : String(error)}`)
-        }
-      },
-    })
-
     // Adaptive action dock.
     const dock = el('div', 'pg-dc-dock')
-    const guarded = item.isGate || item.hasCorrection || skepticCautions(skeptic)
+    const guarded = item.isGate || item.hasCorrection
     if (item.options?.length) {
       const optRow = el('div', 'pg-dc-options')
       const existing = want.line ? decisions[want.line.id] : undefined
@@ -397,7 +372,7 @@ export class DecidePage {
       queueMicrotask(() => { area.focus(); area.setSelectionRange(area.value.length, area.value.length) })
     }
 
-    wrap.append(head, prose, stage, skepticEl, dock)
+    wrap.append(head, prose, stage, dock)
     this.body.replaceChildren(wrap)
   }
 
@@ -456,7 +431,7 @@ export class DecidePage {
       wrap.append(calm)
     }
     if (!tensions.length) {
-      wrap.append(el('p', 'pg-dc-empty', 'No self-corrections, skeptic flags, or open forks recorded in reach yet.'))
+      wrap.append(el('p', 'pg-dc-empty', 'No self-corrections or open forks recorded in reach yet.'))
       this.body.replaceChildren(wrap)
       return
     }
@@ -466,7 +441,7 @@ export class DecidePage {
       const li = el('li', 'pg-dc-titem')
       li.dataset.kind = item.kind
       const head = el('div', 'pg-dc-thead')
-      const tag = el('span', 'pg-dc-ttag', item.kind === 'skeptic' ? `skeptic · ${item.verdict}` : item.kind)
+      const tag = el('span', 'pg-dc-ttag', item.kind)
       const who = el('span', 'pg-dc-twho', item.label)
       const age = el('span', 'pg-dc-age', relative(item.at, now))
       head.append(tag, who, age)

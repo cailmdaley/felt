@@ -1,5 +1,5 @@
 import { getDaemonJson } from './daemonApi.js'
-import type { BoardOption, SkepticVerdict, StoredDecision } from './decisions.js'
+import type { BoardOption, StoredDecision } from './decisions.js'
 import { MarkWrites } from './markWrites.js'
 
 /**
@@ -111,8 +111,6 @@ export class BoardFeed {
   private waits = new Map<string, Wait>()
   /** Folded decisions per fiber uid and decision id (latest timestamp wins). */
   private decisionMap: Record<string, Record<string, StoredDecision>> = {}
-  /** Latest cross-family skeptic verdict per fiber uid. */
-  private skepticMap: Record<string, SkepticVerdict> = {}
   /** Map of superseded record id -> correcting record id. */
   private supersededMap: Record<string, string> = {}
   private readonly base: string
@@ -143,10 +141,6 @@ export class BoardFeed {
   decisionsFor(uid: string): Readonly<Record<string, StoredDecision>> { return this.decisionMap[uid] ?? {} }
   /** Every persisted decision across all fibers, keyed by fiber uid then decision id. */
   allDecisions(): Readonly<Record<string, Readonly<Record<string, StoredDecision>>>> { return this.decisionMap }
-  /** Latest cross-family skeptic verdict for `uid`, if any. */
-  skepticFor(uid: string): SkepticVerdict | undefined { return this.skepticMap[uid] }
-  /** All folded skeptic verdicts, keyed by fiber uid. */
-  allSkeptics(): Readonly<Record<string, SkepticVerdict>> { return this.skepticMap }
   /** The correcting record id that supersedes `recordId`, if any. */
   supersededBy(recordId: string): string | undefined { return this.supersededMap[recordId] }
   /** Full map of superseded record ids -> correcting record ids. */
@@ -159,11 +153,6 @@ export class BoardFeed {
       else bucket[item.id] = item
     }
     this.decisionMap = { ...this.decisionMap, [uid]: bucket }
-    this.changed()
-  }
-  /** Optimistically stores a freshly returned skeptic verdict for `uid`. */
-  applySkeptic(uid: string, verdict: SkepticVerdict): void {
-    this.skepticMap = { ...this.skepticMap, [uid]: verdict }
     this.changed()
   }
   /** Whether a family's last read did not answer. */
@@ -311,7 +300,6 @@ export class BoardFeed {
       waiting?: Record<string, Wait>
       read?: Record<string, ReadMark>
       decisions?: Record<string, Record<string, StoredDecision>>
-      skeptic?: Record<string, SkepticVerdict>
       superseded_by?: Record<string, string>
     }>(`${this.base}/api/v1/board/family?${which}&since_ms=${family.cursor - OVERLAP_MS}`).then(body => {
       if (typeof body.reach_ms === 'number') this.reachMs = body.reach_ms
@@ -337,19 +325,6 @@ export class BoardFeed {
           this.decisionMap = next
           moved = true
         }
-      }
-      if (resolved && body.skeptic) {
-        let skChanged = false
-        const next: Record<string, SkepticVerdict> = { ...this.skepticMap }
-        for (const [uid, verdict] of Object.entries(body.skeptic)) {
-          if (!next[uid] || verdict.at >= next[uid].at) {
-            if (JSON.stringify(next[uid]) !== JSON.stringify(verdict)) {
-              next[uid] = verdict
-              skChanged = true
-            }
-          }
-        }
-        if (skChanged) { this.skepticMap = next; moved = true }
       }
       if (resolved && body.superseded_by) {
         const merged = { ...this.supersededMap, ...body.superseded_by }

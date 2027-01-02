@@ -1595,7 +1595,6 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       waiting: channelsFixture ? waitingOf(channelsFixture) : {},
       read: readOf(channelsFixture?.dismissed ?? []),
       decisions: decisionsFixture?.decisions ?? {},
-      skeptic: decisionsFixture?.skeptic ?? {},
       superseded_by: decisionsFixture?.supersededBy ?? {},
     })
   }
@@ -1622,20 +1621,6 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       }
     }
     return json({ ok: true, decisions: stored, delivered: req.deliver !== false })
-  }
-  if (url.endsWith('/api/v1/skeptic') && method === 'POST') {
-    const req = body()
-    const uid = String(req.fiber_id ?? '')
-    const verdict = {
-      verdict: 'caveat' as const,
-      holes: ['Check whether the mock prior matches the blind data range.', 'Confirm that the secondary cross-correlation subset agrees.'],
-      alternative: 'Run a held-out jackknife split before locking the threshold.',
-      challenger: 'neon-flash',
-      content_hash: 'harness-skeptic',
-      at: Date.now(),
-    }
-    if (decisionsFixture && uid) decisionsFixture.skeptic[uid] = verdict
-    return json(verdict)
   }
   if (url.includes('/api/v1/pulse')) {
     if (decisionsFixture) return json(decisionsFixture.pulse)

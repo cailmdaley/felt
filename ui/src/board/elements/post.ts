@@ -1,6 +1,5 @@
 import { fiberOf, kindWord, officeOf, type Item } from '../channels.js'
-import type { BoardOption, SkepticVerdict, StoredDecision } from '../decisions.js'
-import { skepticStrip } from '../skepticStrip.js'
+import type { BoardOption, StoredDecision } from '../decisions.js'
 import { slug } from '../threadOutline.js'
 import { renderMarkdown } from '../utils.js'
 import { timeEl } from './time.js'
@@ -24,10 +23,6 @@ export interface PostParts {
   onChoose?: (option: BoardOption | 'challenge') => Promise<void> | void
   /** Jump to the correcting post that supersedes this one. */
   onJumpCorrection?: (recordId: string) => void
-  /** Cross-family skeptic verdict for this fiber, if present. */
-  skeptic?: SkepticVerdict
-  /** Triggers an on-demand cross-family skeptic review. */
-  onRunSkeptic?: (force?: boolean) => Promise<void>
 }
 
 const el = (tag: string, className: string, text?: string): HTMLElement => {
@@ -47,7 +42,7 @@ const el = (tag: string, className: string, text?: string): HTMLElement => {
  * settles it at its head's end, which leaves it in the stream. Choosing the
  * post, outside its buttons and previews, opens the thread's view.
  */
-export function post(item: Item, { now, dot, open, grouped = false, actions = [], previews, chosen, onChoose, onJumpCorrection, skeptic, onRunSkeptic }: PostParts): HTMLLIElement {
+export function post(item: Item, { now, dot, open, grouped = false, actions = [], previews, chosen, onChoose, onJumpCorrection }: PostParts): HTMLLIElement {
   const { card } = item, kind = kindWord(item), name = slug(card), office = officeOf(card.shuttleRole)
   const row = document.createElement('li')
   row.className = 'kbn-ch-item'
@@ -137,14 +132,11 @@ export function post(item: Item, { now, dot, open, grouped = false, actions = []
     }
     body.append(choices)
   }
-  if (skeptic || (item.kind === 'close' && item.waiting && onRunSkeptic)) {
-    body.append(skepticStrip({ verdict: skeptic, onRun: onRunSkeptic, expandCautions: item.waiting }))
-  }
   if (previews) body.append(previews)
   row.append(dot, body)
-  // The whole post opens the view, save its buttons, its previews, skeptic details and a selection.
+  // The whole post opens the view, save its buttons, its previews and a selection.
   row.addEventListener('click', event => {
-    if ((event.target as Element).closest('button, a, .uf, .kbn-skeptic, .kbn-ch-options') || getSelection()?.toString()) return
+    if ((event.target as Element).closest('button, a, .uf, .kbn-ch-options') || getSelection()?.toString()) return
     open()
   })
   return row

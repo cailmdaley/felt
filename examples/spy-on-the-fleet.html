@@ -36,7 +36,6 @@
   .tag { padding: .1rem .4rem; border-radius: 3px; border: 1px solid var(--line); text-transform: uppercase; font-size: 10.5px; letter-spacing: .04em; }
   .tag.correction { color: var(--warn); border-color: var(--warn); }
   .tag.fork { color: var(--accent); border-color: var(--accent); }
-  .tag.skeptic { color: var(--ok); border-color: var(--ok); }
   .card p { margin: 0 0 .5rem; font-size: 14.5px; }
   .card.superseded p { text-decoration: line-through; opacity: .55; }
   .acts { display: flex; flex-wrap: wrap; gap: .4rem; }
@@ -77,7 +76,7 @@
 
   <div class="grid">
     <section>
-      <h2>Tension Wire — Corrections, Forks &amp; Skeptic Notes</h2>
+      <h2>Tension Wire — Corrections &amp; Open Forks</h2>
       <div id="wire"><p class="empty">Reading recent board stream…</p></div>
     </section>
     <section>
@@ -102,7 +101,7 @@
   const CORRECTION_RE = /\b(correction on|a correction|failed first|not for the reason|supersed)/i
   const FORK_RE = /\b(choice is yours|yours to decide|most arguable|which should we|prefer a or b)\b/i
   let fibers = []
-  let board = { records: [], skeptic: {}, superseded_by: {} }
+  let board = { records: [], superseded_by: {} }
 
   const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
   const needle = () => $('filter').value.trim().toLowerCase()
@@ -143,7 +142,6 @@
   function renderWire() {
     const q = needle()
     const sup = board.superseded_by || {}
-    const sk = board.skeptic || {}
     const hits = []
 
     for (const r of (board.records || []).slice().reverse()) {
@@ -152,13 +150,13 @@
       if (q && !`${slug} ${text}`.toLowerCase().includes(q)) continue
       const isCorrection = Boolean(r.corrects || sup[r.id] || CORRECTION_RE.test(text))
       const isFork = Boolean((r.options && r.options.length) || FORK_RE.test(text))
-      if (!isCorrection && !isFork && !sk[r.fiber]) continue
-      hits.push({ r, slug, text, isCorrection, isFork, superseded: Boolean(sup[r.id]), skeptic: sk[r.fiber] })
+      if (!isCorrection && !isFork) continue
+      hits.push({ r, slug, text, isCorrection, isFork, superseded: Boolean(sup[r.id]) })
       if (hits.length >= 24) break
     }
 
     if (!hits.length) {
-      $('wire').innerHTML = '<p class="empty">Quiet wire — no corrections, caveats, or open forks match right now.</p>'
+      $('wire').innerHTML = '<p class="empty">Quiet wire — no corrections or open forks match right now.</p>'
       return
     }
 
@@ -169,12 +167,10 @@
       const badges = [
         h.isCorrection ? `<span class="tag correction">${h.superseded ? 'superseded' : 'correction'}</span>` : '',
         h.isFork ? '<span class="tag fork">open fork</span>' : '',
-        h.skeptic ? `<span class="tag skeptic">skeptic: ${esc(h.skeptic.verdict)}</span>` : '',
       ].join('')
       card.innerHTML = `
         <div class="meta"><strong>${esc(h.slug)}</strong><span>${relativeAge(h.r.timestamp || Date.now(), Date.now())}</span>${badges}</div>
         <p>${esc(h.text.slice(0, 320))}${h.text.length > 320 ? '…' : ''}</p>
-        ${h.skeptic?.holes?.length ? `<p class="sub">Skeptic: ${esc(h.skeptic.holes[0])}</p>` : ''}
       `
       if (h.r.fiber) {
         const acts = document.createElement('div')
@@ -183,20 +179,7 @@
         bend.onclick = () => sendQuickDecision(h.r.fiber, h.slug, 'choice')
         const hold = Object.assign(document.createElement('button'), { textContent: 'Hold / No' })
         hold.onclick = () => sendQuickDecision(h.r.fiber, h.slug, 'hold')
-        const poke = Object.assign(document.createElement('button'), { textContent: '⚡ Skeptic' })
-        poke.onclick = async () => {
-          poke.disabled = true
-          poke.textContent = 'Running…'
-          try {
-            const origin = originFor(h.r.fiber)
-            await apiJSON('/skeptic', {
-              method: 'POST', headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ fiber_id: h.r.fiber, ...(origin ? { origin } : {}) }),
-            })
-            await pull()
-          } catch (err) { $('status').textContent = daemonErrorMessage(err); poke.textContent = '⚡ Skeptic'; poke.disabled = false }
-        }
-        acts.append(bend, hold, poke)
+        acts.append(bend, hold)
         card.append(acts)
       }
       $('wire').append(card)

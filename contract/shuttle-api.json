@@ -28,7 +28,6 @@
         "GET /now",
         "GET /pulse",
         "POST /decide",
-        "POST /skeptic",
         "POST /palette/focus",
         "GET /map/terrain",
         "GET /map/names",

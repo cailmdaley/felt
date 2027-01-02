@@ -15,7 +15,7 @@ defmodule ShuttleWeb.DecideControllerTest do
     end
   end
 
-  test "BoardFamily folds latest decisions, clears empty choices, skeptic verdicts, and corrections" do
+  test "BoardFamily folds latest decisions, clears empty choices, and tracks corrections" do
     records = [
       %{
         "id" => "d1",
@@ -59,19 +59,6 @@ defmodule ShuttleWeb.DecideControllerTest do
         "decision" => %{"id" => "temp", "choice" => ""}
       },
       %{
-        "id" => "s1",
-        "kind" => "skeptic",
-        "fiber" => "U1",
-        "timestamp" => 300,
-        "skeptic" => %{
-          "verdict" => "caveat",
-          "holes" => ["Only tested on 5x2pt", "Unverified split"],
-          "alternative" => "Selection bias in bin 4",
-          "challenger" => "agy-neon",
-          "content_hash" => "sha-abc"
-        }
-      },
-      %{
         "id" => "p1",
         "kind" => "post",
         "fiber" => "U1",
@@ -103,21 +90,9 @@ defmodule ShuttleWeb.DecideControllerTest do
              }
            }
 
-    skeptic = BoardFamily.skeptic(records)
-    assert skeptic == %{
-             "U1" => %{
-               "verdict" => "caveat",
-               "holes" => ["Only tested on 5x2pt", "Unverified split"],
-               "alternative" => "Selection bias in bin 4",
-               "challenger" => "agy-neon",
-               "content_hash" => "sha-abc",
-               "at" => 300
-             }
-           }
-
     assert BoardFamily.superseded_by(records) == %{"p1" => "p2"}
 
-    # Composed stream hides decision and skeptic metadata rows.
+    # Composed stream hides decision metadata rows.
     entries = [
       %{
         felt_store: "/store",
@@ -257,40 +232,6 @@ defmodule ShuttleWeb.DecideControllerTest do
            ] = Jason.decode!(ok_batch)["decisions"]
   end
 
-  test "POST /api/v1/skeptic runs shuttle skeptic --json and relays verdict" do
-    Env.put_app_env(:felt_runner, CliRunner)
-    Env.put_app_env(:decide_test_owner, self())
-
-    verdict = %{
-      "fiber" => "work/a",
-      "uid" => "U1",
-      "verdict" => "caveat",
-      "holes" => ["Unchecked split"],
-      "alternative" => "Mask edge",
-      "challenger" => "agy-neon",
-      "content_hash" => "abc",
-      "at" => 1000,
-      "cached" => false
-    }
-
-    Env.put_app_env(:decide_test_reply, {Jason.encode!(verdict), 0})
-
-    resp =
-      api_conn()
-      |> put_req_header("content-type", "application/json")
-      |> post("/api/v1/skeptic", Jason.encode!(%{fiber_id: "work/a", force: true}))
-      |> json_response(200)
-
-    assert resp["verdict"] == "caveat"
-    assert resp["challenger"] == "agy-neon"
-    assert_receive {:cli, ["skeptic", "work/a", "--json", "--timeout", "85s", "--force"]}
-
-    assert api_conn()
-           |> post("/api/v1/skeptic", %{})
-           |> json_response(400)
-           |> Map.get("error") =~ "fiber_id"
-  end
-
   test "GET /api/v1/pulse returns four-part fleet summary without shelling out" do
     Env.put_app_env(:felt_runner, CliRunner)
     Env.put_app_env(:decide_test_owner, self())
@@ -333,7 +274,7 @@ defmodule ShuttleWeb.DecideControllerTest do
              "Decisions:\n- Challenge premise (recovery): Only 5x2pt checked\n> Show 3x2pt separately\n- Hold (unblind): Wait for split test"
   end
 
-  test "Now.build attaches skeptic verdict, decisions, and line options when present" do
+  test "Now.build attaches decisions and line options when present" do
     alias Shuttle.{Now, Palette}
 
     now = 1_800_000_000_000
@@ -370,18 +311,6 @@ defmodule ShuttleWeb.DecideControllerTest do
         "fiber" => "U-now",
         "timestamp" => now - 30_000,
         "decision" => %{"id" => "model", "choice" => "keep", "kind" => "choice"}
-      },
-      %{
-        "id" => "s1",
-        "kind" => "skeptic",
-        "fiber" => "U-now",
-        "timestamp" => now - 10_000,
-        "skeptic" => %{
-          "verdict" => "caveat",
-          "holes" => ["Split untested"],
-          "alternative" => "Mask edge",
-          "challenger" => "agy-neon"
-        }
       }
     ]
 
@@ -389,6 +318,5 @@ defmodule ShuttleWeb.DecideControllerTest do
     assert item.kind == "said"
     assert item.options == [%{"id" => "keep", "label" => "Keep baseline", "default" => true}]
     assert item.decisions["model"]["choice"] == "keep"
-    assert item.skeptic["verdict"] == "caveat"
   end
 end

@@ -4,8 +4,7 @@ import { composeStream, fiberOf, runningIn, type Channel, type Item } from '../b
 import { clockTime } from '../sdk/civilDay.js'
 import { CONVERSATION_OPENING_CHANGED, type WorkerOpener } from '../board/conversationOpening.js'
 import { DaemonRequestError } from '../board/daemonApi.js'
-import { createDecisionHost, postDecisions, requestSkeptic, type BoardOption } from '../board/decisions.js'
-import { skepticStrip } from '../board/skepticStrip.js'
+import { createDecisionHost, postDecisions, type BoardOption } from '../board/decisions.js'
 import type { MapFile } from '../board/family/model.js'
 import { buildFileViewer, disposeFileViewer, resumeFileViewer, suspendFileViewer } from '../board/FileViewerPanel.js'
 import { fileTabUrl } from '../board/documentResources.js'
@@ -124,7 +123,6 @@ export class ThreadPage {
   private readonly backBtn = document.createElement('button')
   private readonly navTitle = document.createElement('span')
   private readonly status = document.createElement('p')
-  private readonly skepticSlot = document.createElement('div')
   private readonly modes = document.createElement('div')
   private readonly modeTabs: TabStrip<ThreadMode>
   private readonly postsPane = document.createElement('section')
@@ -225,8 +223,6 @@ export class ThreadPage {
     this.openWorker = workerOpener(opts.base, message => this.say(message))
     this.el.className = 'pg-thread'
     this.status.className = 'pg-status'
-    this.skepticSlot.className = 'pg-skeptic-slot'
-    this.skepticSlot.hidden = true
 
     this.consoleAct = new ConversationConsole({ base: opts.base, openWorker: this.openWorker, say: text => this.say(text) }).button(() => this.card(), 'ws-doc-button pg-console')
     this.acts = new PageActions({ base: opts.base, target: () => this.asleep ? undefined : this.card(), say: text => this.say(text), changed: () => this.feed.refresh(), bareKeys: true })
@@ -316,8 +312,6 @@ export class ThreadPage {
       onRedraw: () => this.render(),
       decisionFor: item => this.feed.board.decisionsFor(fiberOf(item.card))[item.id],
       onChoose: (item, option) => this.chooseInline(item, option),
-      skepticFor: card => this.feed.board.skepticFor(fiberOf(card)),
-      onRunSkeptic: (card, force) => this.runSkeptic(card, force),
       decisionsFor: card => this.decisionHostFor(card),
     })
     this.stream.el.classList.add('pg-posts-scroll')
@@ -373,7 +367,7 @@ export class ThreadPage {
     this.family.pulls = false
     this.family.unfoldLead = true
     this.family.pinLead = true
-    this.el.append(this.nav, this.status, this.modes, this.skepticSlot, this.postsPane, this.family.el, this.changesPane, this.swarmPane, this.localPane, this.hostMismatch, this.dockBand, this.said)
+    this.el.append(this.nav, this.status, this.modes, this.postsPane, this.family.el, this.changesPane, this.swarmPane, this.localPane, this.hostMismatch, this.dockBand, this.said)
     for (const event of INTERACTION_EVENTS) document.addEventListener(event, this.onInteract, { capture: true, passive: true })
     window.addEventListener(CONVERSATION_OPENING_CHANGED, this.onOpeningChanged)
     this.unsubscribe = feed.subscribe(() => this.render())
@@ -437,7 +431,6 @@ export class ThreadPage {
       this.reveal(this.postsPane, showPosts, this.stream)
       this.reveal(this.family.el, !showPosts && !showChanges && !showSwarm, this.familyViewer)
       this.reveal(this.swarmPane, showSwarm, this.swarmViewer)
-      this.paintSkeptic(card)
       this.family.update(card, this.feed.index)
       document.title = card.name
       this.checkAutoAdvance(card)
@@ -478,7 +471,6 @@ export class ThreadPage {
       this.consoleAct.paint()
       this.verbs.paint()
       this.modes.hidden = true
-      this.skepticSlot.hidden = true
       this.reveal(this.postsPane, false, this.stream)
       this.reveal(this.family.el, false, this.familyViewer)
       this.reveal(this.swarmPane, false, this.swarmViewer)
@@ -1113,20 +1105,6 @@ export class ThreadPage {
     })
   }
 
-  private skepticSig = ''
-  private paintSkeptic(card: KanbanCard): void {
-    const uid = fiberOf(card)
-    const verdict = this.feed.board.skepticFor(uid)
-    const waitingReview = wantOf(card, this.feed.board.waiting)?.kind === 'review'
-    const show = !!verdict || waitingReview
-    const sig = show ? JSON.stringify([uid, verdict?.at ?? 0, verdict?.verdict ?? '', waitingReview]) : ''
-    if (sig === this.skepticSig) return
-    this.skepticSig = sig
-    this.skepticSlot.hidden = !show
-    if (!show) { this.skepticSlot.replaceChildren(); return }
-    this.skepticSlot.replaceChildren(skepticStrip({ verdict, onRun: force => this.runSkeptic(card, force), expandCautions: true }))
-  }
-
   private async chooseInline(item: Item, option: BoardOption | 'challenge'): Promise<void> {
     if (option === 'challenge') {
       const quote = item.text ? item.text.split('\n')[0].slice(0, 160) : slug(item.card)
@@ -1147,17 +1125,6 @@ export class ThreadPage {
       this.feed.refresh()
     } catch (error) {
       this.say(`Could not record choice: ${error instanceof Error ? error.message : String(error)}`)
-    }
-  }
-
-  private async runSkeptic(card: KanbanCard, force = false): Promise<void> {
-    const uid = fiberOf(card)
-    try {
-      const verdict = await requestSkeptic(this.opts.base, { fiber_id: uid, origin: card.originId, ...(force ? { force: true } : {}) })
-      this.feed.board.applySkeptic(uid, verdict)
-      this.say(`Skeptic (${verdict.verdict}) recorded.`)
-    } catch (error) {
-      this.say(`Skeptic failed: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
 

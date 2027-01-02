@@ -1,12 +1,11 @@
 import type { BoardRecord } from '../src/board/boardFeed.js'
-import type { PulseData, SkepticVerdict, StoredDecision } from '../src/board/decisions.js'
+import type { PulseData, StoredDecision } from '../src/board/decisions.js'
 import { addChannelsFixtures, type ChannelsFixture } from './channels-fixtures.js'
 import { WORKSPACE_HOST, type WorkspaceExample } from './workspace-fixtures.js'
 
 export interface DecisionsFixture {
   channels: ChannelsFixture
   decisions: Record<string, Record<string, StoredDecision>>
-  skeptic: Record<string, SkepticVerdict>
   supersededBy: Record<string, string>
   pulse: PulseData
 }
@@ -78,8 +77,8 @@ const INTERACTIVE_TAPESTRY = `<!doctype html>
 
 /**
  * Rich, hygiene-clean offline fixture exercising bidirectional decision tapestries,
- * inline `--option` choices, `--corrects` superseding links, Two-Voice Skeptic caveats,
- * Tension Wire entries, and the 4-chip Fleet Pulse footer.
+ * inline `--option` choices, `--corrects` superseding links, Tension Wire entries,
+ * and the 4-chip Fleet Pulse footer.
  */
 export function addDecisionsFixtures(fixture: WorkspaceExample, now: number): DecisionsFixture {
   const channels = addChannelsFixtures(fixture, now)
@@ -141,19 +140,6 @@ export function addDecisionsFixtures(fixture: WorkspaceExample, now: number): De
           delivered: true,
           at: now - 5 * 60_000,
         },
-      },
-    },
-    skeptic: {
-      [covUid]: {
-        verdict: 'caveat',
-        holes: [
-          'The 5×2pt pass hid a 1.0σ recovery shift in the 3×2pt subset until checked separately.',
-          'Simulated mocks dropped strong alignments after the initial null test failed — post-hoc sky change.',
-        ],
-        alternative: 'Run a pre-registered alignment-bracketed stress test before freezing the covariance.',
-        challenger: 'neon-flash',
-        content_hash: 'fixture-hash-1',
-        at: now - 12 * 60_000,
       },
     },
     supersededBy: { [claimId]: corrId },

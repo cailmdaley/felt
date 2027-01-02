@@ -223,7 +223,6 @@ func (a *app) rootCmd() *cobra.Command {
 		a.closeCmd(),
 		a.askCmd(),
 		a.decideCmd(),
-		a.skepticCmd(),
 		a.thinkingCmd(),
 		a.shuttleHandoffCmd(),
 		a.restCmd(),

@@ -88,7 +88,6 @@ defmodule Shuttle.Now do
     by_id = Map.new(records, &{&1["id"], &1})
     waiting = BoardFamily.waiting(records)
     decisions = BoardFamily.decisions(records)
-    skeptic = BoardFamily.skeptic(records)
     newest = newest_lines(records)
     files = newest_files(sent)
 
@@ -102,7 +101,6 @@ defmodule Shuttle.Now do
           |> Map.put(:files, merge_files(line_files(line), Map.get(files, built.fiber_id, [])))
           |> maybe_put(:options, line_options(line))
           |> maybe_put(:decisions, Map.get(decisions, thread.uid))
-          |> maybe_put(:skeptic, Map.get(skeptic, thread.uid))
         end
       end)
       |> Enum.reject(&is_nil/1)

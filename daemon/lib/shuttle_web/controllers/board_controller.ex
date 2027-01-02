@@ -120,7 +120,6 @@ defmodule ShuttleWeb.BoardController do
                  waiting: %{},
                  read: %{},
                  decisions: %{},
-                 skeptic: %{},
                  superseded_by: %{}
                }}
 
@@ -133,7 +132,6 @@ defmodule ShuttleWeb.BoardController do
                 waiting: waiting,
                 read: read,
                 decisions: decisions,
-                skeptic: skeptic,
                 superseded_by: superseded_by
               } = family_board_data(versions, reach)
 
@@ -150,7 +148,6 @@ defmodule ShuttleWeb.BoardController do
                |> Map.put(:waiting, waiting)
                |> Map.put(:read, read)
                |> Map.put(:decisions, decisions)
-               |> Map.put(:skeptic, skeptic)
                |> Map.put(:superseded_by, superseded_by)}
           end
         end
@@ -225,7 +222,6 @@ defmodule ShuttleWeb.BoardController do
                 waiting: BoardFamily.waiting(all_records),
                 read: BoardFamily.read_marks(all_records),
                 decisions: BoardFamily.decisions(all_records),
-                skeptic: BoardFamily.skeptic(all_records),
                 superseded_by: BoardFamily.superseded_by(all_records)
               }
 

@@ -50,14 +50,6 @@ type boardDecision struct {
 	Delivered bool   `json:"delivered,omitempty"`
 }
 
-type boardSkeptic struct {
-	Verdict     string   `json:"verdict"`
-	Holes       []string `json:"holes,omitempty"`
-	Alternative string   `json:"alternative,omitempty"`
-	Challenger  string   `json:"challenger,omitempty"`
-	ContentHash string   `json:"content_hash,omitempty"`
-}
-
 type boardRecord struct {
 	ID        string `json:"id,omitempty"`
 	Type      string `json:"type,omitempty"`
@@ -84,8 +76,6 @@ type boardRecord struct {
 	Corrects string `json:"corrects,omitempty"`
 	// Decision carries one human decision/bend/hold/challenge on a fiber.
 	Decision *boardDecision `json:"decision,omitempty"`
-	// Skeptic carries an on-demand cross-family cold-read verdict for a fiber.
-	Skeptic *boardSkeptic `json:"skeptic,omitempty"`
 }
 
 func parseBoardOptions(raw []string, defaultID, mode string) ([]boardOption, error) {
@@ -445,11 +435,6 @@ func boardPhrase(r boardRow) string {
 		return member + " unblocked"
 	case "decision":
 		return actor + " decided on " + member
-	case "skeptic":
-		if r.Skeptic != nil && r.Skeptic.Verdict != "" {
-			return member + " skeptic (" + r.Skeptic.Verdict + ")"
-		}
-		return member + " skeptic"
 	default:
 		return actor + " " + r.Kind + " " + member
 	}

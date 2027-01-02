@@ -39,15 +39,6 @@ export interface StoredDecision {
   fiber?: string
 }
 
-export interface SkepticVerdict {
-  verdict: 'solid' | 'caveat' | 'recheck'
-  holes: string[]
-  alternative: string
-  challenger: string
-  content_hash?: string
-  at: number
-}
-
 export interface PulseProviderFuel {
   status?: string
   authenticated?: boolean
@@ -169,13 +160,6 @@ export function postDecisions(base: string, body: DecideRequest): Promise<Decide
   return postDaemonJson<DecideResponse>(base, '/api/v1/decide', body, 'Could not record decision')
 }
 
-export function requestSkeptic(
-  base: string,
-  body: { fiber_id: string; origin?: string; agent?: string; force?: boolean },
-): Promise<SkepticVerdict> {
-  return postDaemonJson<SkepticVerdict>(base, '/api/v1/skeptic', body, 'Could not run skeptic review')
-}
-
 export function fetchPulse(base: string): Promise<PulseData> {
   return getDaemonJson<PulseData>(`${base}/api/v1/pulse`, 'Could not load fleet pulse')
 }
@@ -193,11 +177,7 @@ export function decisionKey(id: string, fiber?: string): string {
   return fiber ? `${fiber}::${id}` : id
 }
 
-/** Whether a verdict flags concerns that call for careful human reading before acting. */
-export const skepticCautions = (verdict: SkepticVerdict | undefined): boolean =>
-  verdict?.verdict === 'caveat' || verdict?.verdict === 'recheck'
-
-export type TensionKind = 'correction' | 'skeptic' | 'fork' | 'decision'
+export type TensionKind = 'correction' | 'fork' | 'decision'
 
 export interface TensionItem {
   id: string
@@ -209,7 +189,6 @@ export interface TensionItem {
   headline: string
   detail: string
   priorText?: string
-  verdict?: SkepticVerdict['verdict']
   recordId?: string
 }
 
@@ -225,14 +204,13 @@ function firstSentence(text: string, max = 180): string {
 }
 
 /**
- * Projects live board records, explicit corrections, skeptic flags, and buried
- * human forks into the Tension Wire feed, newest first.
+ * Projects live board records, explicit corrections, and buried human forks
+ * into the Tension Wire feed, newest first.
  */
 export function extractTensions(input: {
   records: readonly BoardRecord[]
   cards: readonly KanbanCard[]
   supersededBy: Readonly<Record<string, string>>
-  skeptics: Readonly<Record<string, SkepticVerdict>>
   decisions: Readonly<Record<string, Readonly<Record<string, StoredDecision>>>>
 }): TensionItem[] {
   const byUid = new Map<string, KanbanCard>()
@@ -243,22 +221,6 @@ export function extractTensions(input: {
   const byRecordId = new Map(input.records.map(r => [r.id, r]))
   const items: TensionItem[] = []
   const seenCorrections = new Set<string>()
-
-  for (const [uid, sk] of Object.entries(input.skeptics)) {
-    if (sk.verdict === 'solid') continue
-    const card = byUid.get(uid)
-    items.push({
-      id: `skeptic:${uid}:${sk.at}`,
-      kind: 'skeptic',
-      at: sk.at,
-      fiber: uid,
-      label: card ? slug(card) : uid,
-      card,
-      headline: sk.holes[0] || sk.alternative || `Skeptic flagged ${sk.verdict}`,
-      detail: [sk.holes.slice(1).join(' · '), sk.alternative ? `Alternative: ${sk.alternative}` : ''].filter(Boolean).join(' — '),
-      verdict: sk.verdict,
-    })
-  }
 
   for (const record of input.records) {
     const text = record.text?.trim() ?? ''

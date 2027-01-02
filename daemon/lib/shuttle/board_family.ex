@@ -324,40 +324,6 @@ defmodule Shuttle.BoardFamily do
   end
 
   @doc """
-  Latest on-demand cross-family skeptic verdict per fiber across the board's reach,
-  as `%{fiber_uid => %{verdict, holes, alternative, challenger, content_hash, at}}`.
-  """
-  def skeptic(records) do
-    records
-    |> Enum.filter(fn record ->
-      record["kind"] == "skeptic" and is_binary(record["id"]) and is_integer(record["timestamp"]) and
-        nonempty(record["fiber"]) != nil and skeptic_verdict(record) != nil
-    end)
-    |> Enum.group_by(& &1["fiber"])
-    |> Map.new(fn {fiber, group} ->
-      latest = Enum.max_by(group, &{&1["timestamp"], &1["id"]})
-      sk = if is_map(latest["skeptic"]), do: latest["skeptic"], else: latest
-      holes =
-        case sk["holes"] do
-          list when is_list(list) -> Enum.filter(list, &(is_binary(&1) and String.trim(&1) != ""))
-          _ -> []
-        end
-
-      item =
-        %{
-          "verdict" => skeptic_verdict(latest),
-          "holes" => holes,
-          "alternative" => nonempty(sk["alternative"]) || "",
-          "challenger" => nonempty(sk["challenger"]) || "",
-          "at" => latest["timestamp"]
-        }
-        |> put_nonempty("content_hash", sk["content_hash"])
-
-      {fiber, item}
-    end)
-  end
-
-  @doc """
   Correction links across the board's reach, as `%{old_record_id => new_record_id}`.
   When multiple records correct the same prior record, the newest wins.
   """
@@ -373,10 +339,6 @@ defmodule Shuttle.BoardFamily do
       {old_id, latest["id"]}
     end)
   end
-
-  defp skeptic_verdict(%{"skeptic" => %{"verdict" => v}}), do: nonempty(v)
-  defp skeptic_verdict(%{"verdict" => v}), do: nonempty(v)
-  defp skeptic_verdict(_), do: nil
 
   defp put_nonempty(map, key, value) do
     case nonempty(value) do
