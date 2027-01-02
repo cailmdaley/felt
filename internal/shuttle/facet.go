@@ -72,6 +72,7 @@ func BlockOf(f *felt.Felt) (*Block, bool, error) {
 	for _, field := range []struct{ key, tag, kind string }{
 		{"role", "!!str", "string"},
 		{"seat", "!!bool", "boolean"},
+		{"swarm", "!!bool", "boolean"},
 	} {
 		if value := felt.MappingValueNode(node, field.key); value != nil && (value.Kind != yaml.ScalarNode || value.Tag != field.tag) {
 			return nil, true, fmt.Errorf("shuttle.%s must be a %s", field.key, field.kind)
@@ -177,7 +178,7 @@ func ClearRuntimeField(f *felt.Felt, key string) {
 
 var configKeys = map[string]bool{
 	"kind": true, "host": true, "project_dir": true, "agent": true,
-	"effort": true, "chrome": true, "ultracode": true, "schedule": true, "pulse": true,
+	"effort": true, "chrome": true, "ultracode": true, "swarm": true, "schedule": true, "pulse": true,
 	"role": true, "channel": true, "seat": true, "thread_parent": true, "change": true,
 }
 

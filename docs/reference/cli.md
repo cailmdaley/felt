@@ -133,7 +133,7 @@ shuttle close --post "<conclusion>" # close for review; handoff, ask, or rest ot
 
 | Command | Purpose |
 | --- | --- |
-| `shuttle thread <parent> "<ask>"` | Create a child constitution (armed unless `--draft`), inheriting host, `project_dir` and role. Without `--agent`, Shuttle chooses the agent at each launch. Flags: `--host`, `--project-dir`, `--role`, `--agent`, `--slug`, `--take` (move live session into child) |
+| `shuttle thread <parent> "<ask>"` | Create a child constitution (armed unless `--draft`), inheriting host, `project_dir` and role. Without `--agent`, Shuttle chooses the agent at each launch. Flags: `--host`, `--project-dir`, `--role`, `--agent`, `--slug`, `--swarm` (Antigravity native `/swarm` coordinator mode), `--take` (move live session into child) |
 | `shuttle arm <fiber>` | Arm a fiber (`status: active`) from any state; adds a `shuttle:` block if absent (`--project-dir`, `--host`, `--agent`, `-s/--schedule`, `-z/--tz`, `--draft`, `--carry`, `--local`) |
 | `shuttle set <fiber> [key=value ...]` | Read (no pairs) or write validated constitution fields for the next launch without starting/stopping workers (`--local`) |
 
@@ -145,6 +145,7 @@ Settable fields on `shuttle set`:
 | `effort=<level>` | Effort override (empty resets to agent default) |
 | `chrome=true\|false` | Claude worker browser access |
 | `ultracode=true\|false` | Claude Code's ultracode, beside any effort (Claude agents only) |
+| `swarm=true\|false` | Antigravity native `/swarm` coordinator mode (defaults unset agent to `agy-neon` at `xhigh`) |
 | `project_dir=<dir>` | Worker directory on the owning host |
 | `kind=oneshot\|standing` | Constitution kind (`standing` requires `schedule`) |
 | `schedule="<cron>"`, `tz=<zone>` | 5-field cron schedule and IANA timezone |
@@ -204,7 +205,12 @@ Inside a worker, omitting `<fiber>` targets the worker's own fiber (resolved fro
 | `shuttle pulse` | Print a compact four-line fleet summary of hosts, workers, human attention signal, and cached fuel headroom (`--json`) |
 | `shuttle change <fiber> [--pr N \| --base B \| --list]` | Bake a `.change.json` diff + optional `--story` companion (or `--cache`, `--check`, `--list` PRs from `shuttle.change.prs`, `--head`, `--repo`, `--name`, `--json`). See [Changes](../concepts/changes.md) |
 | `shuttle capture <prompt> --project-dir <dir>` | Launch a worker from a prompt to file and take its own fiber (`--host`, `--agent`, `--effort`, `--chrome`, `--ultracode`, `--json`) |
-| `shuttle dispatch <fiber>` | Request immediate dispatch (`--ad-hoc`, `--force`, `--carry`, `--message`, `--message-file`) |
+| `shuttle dispatch <fiber>` | Request immediate dispatch (`--ad-hoc`, `--force`, `--swarm`, `--carry`, `--message`, `--message-file`) |
+| `shuttle swarm` | Start, inspect, and collect Antigravity native `/swarm` sessions |
+| `shuttle swarm start <fiber> ["<directive>"]` | Configure `shuttle.swarm=true` (defaulting to `agy-neon` at `xhigh`), arm if needed, and dispatch in `/swarm` coordinator mode (`--agent`, `--effort`, `--project-dir`, `--no-force`, `--local`) |
+| `shuttle swarm status [<fiber>]` | Show a live swarm's goal, title, worker roster, and post count (`--session`, `--local`, `--json`) |
+| `shuttle swarm board [<fiber>]` | Read posts from a live swarm's message board (`--since`, `--limit`, `--full`, `--session`, `--local`, `--json`) |
+| `shuttle swarm collect [<fiber>]` | Collect `[done]` posts, worker worktree branches/commits, pending workers, and open blockers (`--session`, `--local`, `--json`) |
 | `shuttle kill <fiber\|terminal>` | Stop a live worker or fiberless terminal (e.g. `capture-…`) without changing fiber status (`--host`, `--json`) |
 
 ### Operate

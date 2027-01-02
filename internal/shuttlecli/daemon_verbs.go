@@ -79,6 +79,9 @@ from this host's copy, which stays here, and then dispatches it.`,
 			if force, _ := cmd.Flags().GetBool("force"); force {
 				fields["force"] = true
 			}
+			if swarm, _ := cmd.Flags().GetBool("swarm"); swarm {
+				fields["swarm"] = true
+			}
 			if messageSet {
 				fields["user_message"] = message
 			}
@@ -131,6 +134,7 @@ from this host's copy, which stays here, and then dispatches it.`,
 	}
 	shuttleDispatchCmd.Flags().Bool("force", false, "Start it as the board does: check only host ownership, and clear an unresolved launch reservation once no worker is running")
 	shuttleDispatchCmd.Flags().Bool("ad-hoc", false, "For standing constitutions, dispatch an ad-hoc run without consuming the scheduled occurrence")
+	shuttleDispatchCmd.Flags().Bool("swarm", false, "Launch in Antigravity native /swarm coordinator mode")
 	shuttleDispatchCmd.Flags().StringVar(&dispatchMessage, "message", "", "Launch directive for the worker (the From User prompt block)")
 	shuttleDispatchCmd.Flags().StringVar(&dispatchMessageFile, "message-file", "", "Read the launch directive from a file, or - for stdin")
 	shuttleDispatchCmd.Flags().BoolVar(&dispatchCarry, "carry", false, carryFlagUsage)

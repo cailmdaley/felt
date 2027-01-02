@@ -251,7 +251,7 @@ func flagNames(cmd *cobra.Command, except ...string) []string {
 
 // setKeys are the fields `shuttle set` writes, in the order it writes them:
 // host last, since moving a constitution hands it to another daemon.
-var setKeys = []string{"agent", "effort", "chrome", "ultracode", "project_dir", "kind", "schedule", "tz", "role", "seat", "channel", "outcome", "host"}
+var setKeys = []string{"agent", "effort", "chrome", "ultracode", "swarm", "project_dir", "kind", "schedule", "tz", "role", "seat", "channel", "outcome", "host"}
 
 func (a *app) setCmd() *cobra.Command {
 	var local bool
@@ -266,6 +266,7 @@ its current value.
   effort=<level>          the agent's effort; empty for its default
   chrome=true|false       a Claude worker's browser
   ultracode=true|false    Claude Code's ultracode, beside any effort (Claude only)
+  swarm=true|false        Antigravity native /swarm coordinator mode
   project_dir=<dir>       the worker's directory on the owning host
   kind=oneshot|standing   standing needs a schedule
   schedule="<cron>"       a standing constitution's schedule (5-field)
@@ -306,7 +307,7 @@ written.`,
 			}
 			has := func(key string) bool { _, ok := values[key]; return ok }
 			withLocal := func(flags ...string) []string { return appendBool(flags, local, "--local") }
-			for _, key := range []string{"chrome", "ultracode", "seat"} {
+			for _, key := range []string{"chrome", "ultracode", "swarm", "seat"} {
 				if has(key) {
 					if _, err := strconv.ParseBool(values[key]); err != nil {
 						return fmt.Errorf("%s must be true or false, got %q", key, values[key])
@@ -314,7 +315,7 @@ written.`,
 				}
 			}
 
-			if has("agent") || has("effort") || has("chrome") || has("ultracode") || (has("project_dir") && !has("host")) {
+			if has("agent") || has("effort") || has("chrome") || has("ultracode") || has("swarm") || (has("project_dir") && !has("host")) {
 				target := []string{fiber}
 				if has("agent") {
 					target = append(target, values["agent"])
@@ -322,6 +323,7 @@ written.`,
 				flags := appendFlag(nil, has("effort"), "--effort", values["effort"])
 				flags = appendBool(flags, has("chrome"), "--chrome="+values["chrome"])
 				flags = appendBool(flags, has("ultracode"), "--ultracode="+values["ultracode"])
+				flags = appendBool(flags, has("swarm"), "--swarm="+values["swarm"])
 				flags = appendFlag(flags, has("project_dir") && !has("host"), "--project-dir", values["project_dir"])
 				if err := delegate(cmd, a.setAgentCmd(), target, withLocal(flags...)...); err != nil {
 					return err
@@ -397,6 +399,7 @@ func (a *app) printSettable(query string) error {
 	}
 	values := map[string]any{
 		"agent": block.Agent, "effort": block.Effort, "chrome": block.Chrome, "ultracode": block.Ultracode,
+		"swarm": block.Swarm,
 		"project_dir": block.ProjectDir, "kind": block.Kind, "role": block.Role,
 		"seat": block.Seat, "channel": block.Channel, "outcome": f.Outcome, "host": block.Host,
 		"schedule": "", "tz": "",
@@ -407,7 +410,7 @@ func (a *app) printSettable(query string) error {
 	if a.json {
 		return a.outputJSON(values)
 	}
-	for _, key := range []string{"kind", "agent", "effort", "chrome", "ultracode", "host", "project_dir", "schedule", "tz", "role", "seat", "channel", "outcome"} {
+	for _, key := range []string{"kind", "agent", "effort", "chrome", "ultracode", "swarm", "host", "project_dir", "schedule", "tz", "role", "seat", "channel", "outcome"} {
 		value := fmt.Sprint(values[key])
 		if key == "outcome" {
 			value = strings.SplitN(value, "\n", 2)[0]

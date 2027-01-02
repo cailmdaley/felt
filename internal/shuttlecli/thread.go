@@ -12,7 +12,7 @@ import (
 
 func (a *app) threadCmd() *cobra.Command {
 	var host, agent, projectDir, role, slug string
-	var disabled, take bool
+	var disabled, take, swarm bool
 	cmd := &cobra.Command{
 		Use:   `thread <parent> "<ask>"`,
 		Short: "Create a child constitution under a parent, armed",
@@ -100,7 +100,7 @@ remote draft made with --draft stays in this store while you write it;
 			if !ok {
 				return fmt.Errorf("parent %s has no shuttle: block", parent.ID)
 			}
-			block := &shuttle.Block{ThreadParent: &shuttle.ThreadParent{UID: parent.UID, Host: inherited.Host, Slug: parent.ID, Name: parent.Name}, Kind: "oneshot", Host: inherited.Host, ProjectDir: inherited.ProjectDir, Role: inherited.Role, Channel: inherited.Channel, Agent: agent}
+			block := &shuttle.Block{ThreadParent: &shuttle.ThreadParent{UID: parent.UID, Host: inherited.Host, Slug: parent.ID, Name: parent.Name}, Kind: "oneshot", Host: inherited.Host, ProjectDir: inherited.ProjectDir, Role: inherited.Role, Channel: inherited.Channel, Agent: agent, Swarm: swarm}
 			if cmd.Flags().Changed("host") {
 				block.Host = host
 				if host != inherited.Host && !cmd.Flags().Changed("project-dir") {
@@ -122,6 +122,12 @@ remote draft made with --draft stays in this store while you write it;
 			reg, err := shuttle.LoadAgentRegistry(a.env)
 			if err != nil {
 				return err
+			}
+			if swarm && block.Agent == "" {
+				if def := reg.DefaultSwarmAgent(); def != "" {
+					block.Agent = def
+					block.Effort = reg.DefaultSwarmEffort(def)
+				}
 			}
 			if cmd.Flags().Changed("role") {
 				if !shuttle.ValidRole(role) {
@@ -232,6 +238,7 @@ remote draft made with --draft stays in this store while you write it;
 	cmd.Flags().StringVar(&role, "role", "", "Role: <office> or <office>/<person> (default: parent's role; a bare office takes this checkout's felt.person)")
 	cmd.Flags().StringVar(&slug, "slug", "", "Child slug (default: derived from ask)")
 	cmd.Flags().BoolVar(&take, "take", false, "Move your live session into the thread and launch a fresh source worker")
+	cmd.Flags().BoolVar(&swarm, "swarm", false, "Launch in Antigravity native /swarm coordinator mode (defaults agent to agy-neon at xhigh)")
 	cmd.Flags().BoolVar(&disabled, "draft", false, "Create a draft instead of arming it")
 	cmd.Flags().BoolVar(&disabled, "disabled", false, "Create a draft instead of arming it (--draft)")
 	_ = cmd.Flags().MarkHidden("disabled")

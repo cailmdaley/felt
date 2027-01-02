@@ -69,6 +69,10 @@ type Block struct {
 	Effort    string    `json:"effort,omitempty" yaml:"effort,omitempty"`
 	Chrome    bool      `json:"chrome,omitempty" yaml:"chrome,omitempty"`
 	Ultracode bool      `json:"ultracode,omitempty" yaml:"ultracode,omitempty"`
+	// Swarm launches the worker in Antigravity's native /swarm coordinator mode,
+	// prepending `/swarm ` to the launch prompt and defaulting an unset agent
+	// to agy-neon at xhigh effort.
+	Swarm     bool      `json:"swarm,omitempty" yaml:"swarm,omitempty"`
 	Schedule  *Schedule `json:"schedule,omitempty" yaml:"schedule,omitempty"`
 	Pulse     *Pulse    `json:"pulse,omitempty" yaml:"pulse,omitempty"`
 	Ask       *Ask      `json:"ask,omitempty" yaml:"ask,omitempty"`
@@ -239,6 +243,17 @@ func Validate(b *Block, agents *AgentRegistry) ValidationErrors {
 		// unknown-agent, dangling-alias, and axis-constraint violations in one shot.
 		if _, _, err := agents.ResolveBlockAgent(b); err != nil {
 			add("agent", err.Error())
+		}
+	}
+
+	if b.Swarm && agents != nil {
+		rec, _, err := agents.ResolveBlockAgent(b)
+		if err != nil {
+			if b.Agent == "" && b.Axes() == (Axes{}) {
+				add("swarm", err.Error())
+			}
+		} else if rec.CLI != "antigravity" {
+			add("swarm", fmt.Sprintf("requires an antigravity agent (e.g. agy-neon), got %q (%s)", rec.ID, rec.CLI))
 		}
 	}
 

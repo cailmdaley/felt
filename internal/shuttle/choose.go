@@ -52,16 +52,51 @@ func (r *AgentRegistry) autoNames() []string {
 }
 
 // Chooses reports whether Shuttle picks b's agent at each fresh launch.
+// Swarm constitutions pin to Antigravity rather than rotating across families.
 func (r *AgentRegistry) Chooses(b *Block) bool {
-	return b.Agent == "" && len(r.autoNames()) > 0
+	return b.Agent == "" && !b.Swarm && len(r.autoNames()) > 0
+}
+
+// DefaultSwarmAgent returns the preferred Antigravity agent for native /swarm
+// launches ("agy-neon" when registered, else the first Antigravity agent).
+func (r *AgentRegistry) DefaultSwarmAgent() string {
+	if rec, ok := r.Find("agy-neon"); ok && rec.CLI == "antigravity" {
+		return rec.ID
+	}
+	return r.AgentOf("antigravity")
+}
+
+// DefaultSwarmEffort returns "xhigh" when name supports it, else its highest
+// allowed effort level, or "" when the agent has no effort axis.
+func (r *AgentRegistry) DefaultSwarmEffort(name string) string {
+	rec, _, err := r.Resolve(name, Axes{})
+	if err != nil || len(rec.EffortLevels) == 0 {
+		return ""
+	}
+	if slices.Contains(rec.EffortLevels, "xhigh") {
+		return "xhigh"
+	}
+	return rec.EffortLevels[len(rec.EffortLevels)-1]
 }
 
 // ResolveBlockAgent is the agent b runs and its effective axes: the one it
-// names, else the one it last ran, else the first Shuttle could choose. The
-// axes of a block that names none must suit at least one of those.
+// names, else the Antigravity swarm default when b.Swarm is set, else the one
+// it last ran, else the first Shuttle could choose. The axes of a block that
+// names none must suit at least one of those.
 func (r *AgentRegistry) ResolveBlockAgent(b *Block) (AgentRecord, Axes, error) {
 	if b.Agent != "" {
 		return r.Resolve(b.Agent, b.Axes())
+	}
+	if b.Swarm {
+		name := r.DefaultSwarmAgent()
+		if name == "" {
+			return AgentRecord{}, Axes{}, fmt.Errorf("swarm mode requires an antigravity agent, and the registry defines none")
+		}
+		axes := b.Axes()
+		if axes.Effort == "" {
+			axes.Effort = r.DefaultSwarmEffort(name)
+		}
+		return r.Resolve(name, axes)
 	}
 	var names []string
 	if _, ok := r.Find(b.Ran); ok && b.Ran != "" {

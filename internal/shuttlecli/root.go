@@ -217,6 +217,7 @@ func (a *app) rootCmd() *cobra.Command {
 		a.threadsCmd(),
 		a.shuttleSessionsCmd(),
 		a.threadCmd(),
+		a.swarmCmd(),
 		a.armCmd(),
 		a.setCmd(),
 		a.closeCmd(),
