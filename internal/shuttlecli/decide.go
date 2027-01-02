@@ -15,7 +15,7 @@ type decideBatchInput struct {
 
 func validDecisionKind(kind string) bool {
 	switch kind {
-	case "", "choice", "taste", "challenge", "hold":
+	case "", "choice", "taste", "comment", "challenge", "hold":
 		return true
 	default:
 		return false
@@ -36,6 +36,8 @@ func decisionSummaryText(d boardDecision) string {
 	}
 	var parts []string
 	switch d.Kind {
+	case "comment":
+		parts = append(parts, fmt.Sprintf("comment on %s", d.ID))
 	case "challenge":
 		parts = append(parts, fmt.Sprintf("challenge %s: %s", d.ID, label))
 	case "hold":
@@ -86,7 +88,7 @@ func (a *app) recordLocalDecisions(fiberRef string, items []boardDecision) (stri
 			return "", nil, fmt.Errorf("decision id is required")
 		}
 		if !validDecisionKind(d.Kind) {
-			return "", nil, fmt.Errorf("decision %q has invalid kind %q (want choice, taste, challenge, or hold)", d.ID, d.Kind)
+			return "", nil, fmt.Errorf("decision %q has invalid kind %q (want choice, taste, comment, challenge, or hold)", d.ID, d.Kind)
 		}
 		if d.Kind == "" {
 			d.Kind = "choice"
@@ -115,7 +117,7 @@ func (a *app) decideCmd() *cobra.Command {
 	var isDefault, clear, deliver, delivered, clearAsk, local bool
 	cmd := &cobra.Command{
 		Use:   "decide <fiber> <decision-id> [choice]",
-		Short: "Record a structured human decision, bend, hold, or premise challenge",
+		Short: "Record a human's choice, comment, hold, or challenge on a fiber",
 		Long: `Records a reversible structured decision on a fiber in the fleet board ledger
 (events.jsonl), hydrating across devices and tapestries. Pass --deliver to also
 send a formatted summary to the fiber's worker (and clear an open ask unless
@@ -160,7 +162,7 @@ send a formatted summary to the fiber's worker (and clear an open ask unless
 				}
 			}
 			if !validDecisionKind(strings.TrimSpace(kind)) {
-				return fmt.Errorf("invalid --kind %q (want choice, taste, challenge, or hold)", kind)
+				return fmt.Errorf("invalid --kind %q (want choice, taste, comment, challenge, or hold)", kind)
 			}
 			if !validDecisionMode(strings.TrimSpace(mode)) {
 				return fmt.Errorf("invalid --mode %q (want default-go or hold)", mode)
@@ -222,7 +224,7 @@ send a formatted summary to the fiber's worker (and clear an open ask unless
 	cmd.Flags().StringVar(&label, "label", "", "Human-readable label for the chosen option")
 	cmd.Flags().StringVar(&value, "value", "", "Optional scalar or slider value")
 	cmd.Flags().StringVar(&note, "note", "", "Optional note or caveat attached to the decision")
-	cmd.Flags().StringVar(&kind, "kind", "choice", "Decision kind: choice, taste, challenge, or hold")
+	cmd.Flags().StringVar(&kind, "kind", "choice", "Decision kind: choice, taste, comment, challenge, or hold")
 	cmd.Flags().StringVar(&mode, "mode", "", "Decision mode: default-go or hold")
 	cmd.Flags().BoolVar(&isDefault, "default", false, "Mark that this matches the running default")
 	cmd.Flags().BoolVar(&clear, "clear", false, "Clear any earlier decision for <decision-id>")

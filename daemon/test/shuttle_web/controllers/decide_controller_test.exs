@@ -251,12 +251,7 @@ defmodule ShuttleWeb.DecideControllerTest do
     refute_receive {:cli, _}
   end
 
-  test "GET /decide/ redirects to /decide" do
-    conn = api_conn() |> get("/decide/?view=tension")
-    assert redirected_to(conn) == "/decide?view=tension"
-  end
-
-  test "DecideController.format_delivery formats choices, challenges, and holds cleanly" do
+  test "DecideController.format_delivery formats choices, challenges, holds and comments" do
     alias ShuttleWeb.DecideController
 
     assert DecideController.format_delivery([
@@ -278,7 +273,22 @@ defmodule ShuttleWeb.DecideControllerTest do
                "kind" => "hold"
              }
            ]) ==
-             "Decisions:\n- Challenge premise (recovery): Only 5x2pt checked\n> Show 3x2pt separately\n- Hold (unblind): Wait for split test"
+             "From your page:\n- Challenge (recovery): Only 5x2pt checked — Show 3x2pt separately\n- Hold (unblind): Wait for split test"
+
+    # A card on another thread's page says whose page; its comment goes with it, whole.
+    assert DecideController.format_delivery(
+             [
+               %{
+                 "id" => "mask",
+                 "choice" => "comment",
+                 "label" => "Circles or ellipses?",
+                 "note" => "Either works.\nMask them all.",
+                 "kind" => "comment"
+               }
+             ],
+             "breakfast"
+           ) ==
+             "From the page of breakfast:\nComment on mask (Circles or ellipses?): Either works.\nMask them all."
   end
 
   test "Now.build attaches decisions and line options when present" do

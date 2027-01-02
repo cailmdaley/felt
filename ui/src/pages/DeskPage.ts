@@ -113,7 +113,6 @@ export class DeskPage {
   private readonly threadPane = document.createElement('div')
   private readonly said = document.createElement('p')
   private readonly pulse: FleetPulse
-  private readonly decideBtn = document.createElement('a')
   private readonly feed: PageFeed
   private readonly opts: DeskPageOptions
   private readonly surfaces: KanbanSurfaceRenderer
@@ -213,22 +212,9 @@ export class DeskPage {
     // Beside a thread the row drawn selected is the thread's: a press that opens nothing (a row's act) leaves it there.
     this.deskEl.addEventListener('click', () => this.pin())
 
-    this.decideBtn.className = 'pg-desk-decide'
-    this.decideBtn.href = pageHref(window.location.href, 'decide')
-    this.decideBtn.textContent = 'Tasting Table'
-    this.decideBtn.title = 'Open the Tasting Table & Tension Wire (/decide)'
-    this.decideBtn.addEventListener('click', event => {
-      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
-      event.preventDefault()
-      this.opts.navigate(pageHref(window.location.href, 'decide'))
-    })
-
     if (!this.opts.route.inRex) {
       this.buildSearch()
-      const bar = document.createElement('div')
-      bar.className = 'pg-desk-bar'
-      bar.append(this.searchEl!, this.decideBtn)
-      this.el.append(this.status, bar, this.deskEl, this.divider, this.threadPane, this.pulse.el, this.said)
+      this.el.append(this.status, this.searchEl!, this.deskEl, this.divider, this.threadPane, this.pulse.el, this.said)
       document.addEventListener('click', this.onDocumentClick)
     } else {
       this.el.append(this.status, this.deskEl, this.divider, this.threadPane, this.pulse.el, this.said)
@@ -283,10 +269,7 @@ export class DeskPage {
       if (own) own.push(record)
       else this.records.set(record.fiber!, [record])
     }
-    const ordered = deskOrder(this.index, this.waits)
-    const waitingCount = ordered.sections.waiting.length + ordered.sections.review.length
-    this.decideBtn.textContent = waitingCount ? `Tasting Table (${waitingCount})` : 'Tasting Table'
-    this.deskEl.replaceChildren(this.surfaces.renderDesk(ordered))
+    this.deskEl.replaceChildren(this.surfaces.renderDesk(deskOrder(this.index, this.waits)))
     this.drawn = { from, at: now }
     const arrived = this.narrow()
     this.restoreScroll(scroll)

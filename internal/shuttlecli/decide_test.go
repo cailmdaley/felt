@@ -47,7 +47,7 @@ func TestDecideLocalAndBatch(t *testing.T) {
 	}
 
 	// Batch write via --batch (used by DecideController).
-	batch := `{"fiber":"` + uid + `","decisions":[{"id":"tone","choice":"darker","label":"Darker wood","value":"0.35","kind":"taste","delivered":true},{"id":"premise","choice":"challenge","label":"Weak null test","note":"check split halves","kind":"challenge","delivered":true}]}`
+	batch := `{"fiber":"` + uid + `","decisions":[{"id":"tone","choice":"darker","label":"Darker wood","value":"0.35","kind":"taste","delivered":true},{"id":"premise","choice":"challenge","label":"Weak null test","note":"check split halves","kind":"challenge","delivered":true},{"id":"mask","choice":"comment","note":"either shape works","kind":"comment"}]}`
 	out, stderr, err = executeIn(t, env, dir, "decide", "--local", "--batch", batch, "--json")
 	if err != nil {
 		t.Fatalf("decide batch: %v %s", err, stderr)
@@ -56,13 +56,13 @@ func TestDecideLocalAndBatch(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &batchResp); err != nil {
 		t.Fatalf("invalid batch JSON %q: %v", out, err)
 	}
-	if batchResp["recorded"] != float64(2) {
-		t.Fatalf("recorded = %v, want 2", batchResp["recorded"])
+	if batchResp["recorded"] != float64(3) {
+		t.Fatalf("recorded = %v, want 3", batchResp["recorded"])
 	}
 
 	records := readBoardRecords(t, eventsPath)
-	if len(records) != 4 {
-		t.Fatalf("got %d records, want 4: %+v", len(records), records)
+	if len(records) != 5 {
+		t.Fatalf("got %d records, want 5: %+v", len(records), records)
 	}
 	if records[0].Kind != "decision" || records[0].Fiber != uid || records[0].Decision == nil ||
 		records[0].Decision.ID != "cut" || records[0].Decision.Choice != "strict" || records[0].Decision.Mode != "default-go" {
@@ -76,6 +76,9 @@ func TestDecideLocalAndBatch(t *testing.T) {
 	}
 	if records[3].Decision == nil || records[3].Decision.Kind != "challenge" || records[3].Decision.Note != "check split halves" {
 		t.Fatalf("challenge record = %+v", records[3])
+	}
+	if records[4].Text != "comment on mask — either shape works" {
+		t.Fatalf("comment record = %+v", records[4])
 	}
 }
 
@@ -176,8 +179,8 @@ func TestBoardOptionsAndCorrectsOnPostAskClose(t *testing.T) {
 	}
 
 	records := readBoardRecords(t, eventsPath)
-	if len(records) != 4 {
-		t.Fatalf("got %d records, want 4", len(records))
+	if len(records) != 5 {
+		t.Fatalf("got %d records, want 5", len(records))
 	}
 	if len(records[0].Options) != 2 || !records[0].Options[0].Default || records[0].Options[0].Mode != "default-go" {
 		t.Fatalf("post options = %+v", records[0].Options)

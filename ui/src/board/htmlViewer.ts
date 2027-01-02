@@ -4,11 +4,10 @@
  */
 
 import { remotePage, remotePageFrame } from '../sdk/remotePage.js'
-import type { DecisionInput } from './decisions.js'
 import { watchLiveFile, type LiveFileSubscription } from './LiveFileRefresh.js'
 import { recallText } from './documentResources.js'
 import type { ReferenceTarget } from './workspace/ChannelReferences.js'
-import { DecisionTray } from './workspace/DecisionTray.js'
+import { DecisionTray, type PageRequest } from './workspace/DecisionTray.js'
 import { documentKind, linkedFile } from './workspace/documents.js'
 import {
   carryReading,
@@ -74,46 +73,13 @@ export function buildHtmlViewer(
   embeddedMediaViewers.set(wrap, embedded)
   embeddedPlayers.add(embedded)
   const veil = loadingVeil(fullPath, options)
-  const isReceived = fullPath.includes('/received-posts/')
-  const decisionHost = options.decisions
+  // A file another person's post carried (`received-posts` under the host's data directory).
+  const received = fullPath.includes('/received-posts/')
   let currentBridge: FrameBridge | null = null
-  const hydrateBridge = (bridge: FrameBridge | null): void => {
-    if (!bridge || !decisionHost || isReceived) return
-    const own = decisionHost.fiber
-    const sorted = [...decisionHost.hydrated()].sort((a, b) => {
-      const aOwn = !a.fiber || a.fiber === own ? 0 : 1
-      const bOwn = !b.fiber || b.fiber === own ? 0 : 1
-      return aOwn - bOwn
-    })
-    const items = sorted.slice(0, 200).map(item => {
-      const clean: Record<string, unknown> = { id: item.id, choice: item.choice, kind: item.kind }
-      if (item.label !== undefined) clean.label = item.label
-      if (item.value !== undefined) clean.value = item.value
-      if (item.note !== undefined) clean.note = item.note
-      if (item.mode !== undefined) clean.mode = item.mode
-      if (item.delivered !== undefined) clean.delivered = item.delivered
-      if (item.at !== undefined) clean.at = item.at
-      if (item.fiber !== undefined) clean.fiber = item.fiber
-      return clean
-    })
-    bridge.command('decision:hydrate', { items, ownFiber: own })
+  const showDecisions = (): void => {
+    if (tray && !received) currentBridge?.command('decision:state', { items: tray.page() })
   }
-  const decisionTray = decisionHost
-    ? new DecisionTray({
-      fiber: decisionHost.fiber,
-      label: decisionHost.label,
-      readOnly: isReceived,
-      onSubmit: async (groups, note) => {
-        await decisionHost.submit(groups, note)
-        hydrateBridge(currentBridge)
-      },
-      onClear: () => hydrateBridge(currentBridge),
-      onChallenge: decisionHost.onChallenge,
-    })
-    : null
-  const unsubDecisions = decisionHost?.subscribe?.(() => {
-    if (!disposed) hydrateBridge(currentBridge)
-  })
+  const tray = options.decisions ? new DecisionTray(options.decisions, { readOnly: received, onChange: showDecisions }) : null
   const pdfLayer = document.createElement('div')
   pdfLayer.className = 'kbn-fileview-embedded-pdfs'
   pdfLayer.setAttribute('aria-label', 'Embedded PDFs')
@@ -211,8 +177,7 @@ export function buildHtmlViewer(
       frameWeights.set(frame, charged)
       if (frame === iframe) { htmlWeight = weight; publishWeight() }
     }
-    // A file another person's post carried (`received-posts` under the host's data directory).
-    if (fullPath.includes('/received-posts/')) frame.dataset.received = ''
+    if (received) frame.dataset.received = ''
     const bridge = connectDocumentFrame(frame, message => {
       if (disposed) return
       if (message.type === 'pdf:layout' && frame === iframe) {
@@ -308,12 +273,11 @@ export function buildHtmlViewer(
         charge(true)
         if (embedded.bridge !== bridge || !embedded.active) bridge.command('pause')
         else pauseOtherPlayers(embedded)
-      } else if (message.type === 'decision:set' && embedded.bridge === bridge && embedded.active) {
-        decisionTray?.stage(message.payload as unknown as DecisionInput)
-      } else if (message.type === 'decision:clear' && embedded.bridge === bridge && embedded.active) {
-        decisionTray?.unstage(String(message.payload.id), typeof message.payload.fiber === 'string' ? message.payload.fiber : undefined)
-      } else if (message.type === 'decision:submit' && embedded.bridge === bridge && embedded.active) {
-        decisionTray?.focusSend(typeof message.payload.note === 'string' ? message.payload.note : undefined)
+      } else if (message.type.startsWith('decision:') && embedded.bridge === bridge && embedded.active) {
+        const request = message.payload as unknown as PageRequest
+        if (message.type === 'decision:set') tray?.stage(request)
+        else if (message.type === 'decision:comment') tray?.comment(request)
+        else if (message.type === 'decision:clear') tray?.unstage(request)
       }
     })
     return frame
@@ -341,7 +305,7 @@ export function buildHtmlViewer(
     if (options.fit) bridge.command('fit')
     bridge.command('active', { active: embedded.active })
     bridge.command('pdf:scan')
-    hydrateBridge(bridge)
+    showDecisions()
     failed = false
     veil.remove()
     onFrameLoad?.(frame, false)
@@ -349,7 +313,7 @@ export function buildHtmlViewer(
   }
   /** The served frame on show and its bridge, from the first page it shows until it is dropped. */
   let iframe: HTMLIFrameElement | null = null
-  wrap.append(pdfLayer, veil, ...decisionTray ? [decisionTray.el] : [])
+  wrap.append(pdfLayer, veil, ...tray ? [tray.el] : [])
   /** A page declared remote, framed as itself in the served frame's place. */
   let remote: { url: string; frame: HTMLIFrameElement } | null = null
   /** A declared page that landed on the board's own origin: the served file shows instead. */
@@ -478,7 +442,7 @@ export function buildHtmlViewer(
       htmlWeight = frameWeights.get(frame) ?? byteWeights.get(frame) ?? 1
       publishWeight()
       bridge.command('pdf:scan')
-      hydrateBridge(bridge)
+      showDecisions()
       stagingFrame = null
       stagingBridge = null
       frame.style.cssText = ''
@@ -518,8 +482,7 @@ export function buildHtmlViewer(
   liveViewSubscriptions.set(wrap, stop)
   viewerDisposers.set(wrap, () => {
     disposed = true
-    unsubDecisions?.()
-    decisionTray?.dispose()
+    tray?.dispose()
     if (inlineAudio) {
       inlineAudio.pause()
       inlineAudio.removeAttribute('src')

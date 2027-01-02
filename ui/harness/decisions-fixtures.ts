@@ -14,15 +14,14 @@ const INTERACTIVE_TAPESTRY = `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Joint Covariance &amp; Model Tasting</title>
+<title>Joint Covariance &amp; Alignment Choices</title>
 <style>
   :root { color-scheme: light dark; }
   body { margin: 0; padding: 20px 24px 72px; font: 15px/1.55 Georgia, serif; background: #fbf6e9; color: #1b1611; }
-  @media (prefers-color-scheme: dark) { body { background: #16202b; color: #f4ebdd; } .card { background: #1d2733; border-color: #363c43; } }
   h1 { margin: 0 0 6px; font-size: 22px; }
   .lede { margin: 0 0 18px; opacity: 0.78; }
   .card { margin: 0 0 16px; padding: 14px 16px; border: 1px solid rgba(154,123,53,0.34); border-radius: 6px; background: #f2e8d2; }
-  .eyebrow { margin: 0 0 6px; font: 600 11px/1.2 ui-monospace, monospace; letter-spacing: 0.08em; text-transform: uppercase; opacity: 0.72; }
+  h2 { margin: 0 0 6px; font-size: 17px; }
   .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
   button { padding: 7px 12px; border: 1px solid rgba(154,123,53,0.45); border-radius: 4px; background: transparent; color: inherit; font: 14px/1.2 Georgia, serif; cursor: pointer; }
   button[data-default='true'] { border-style: dashed; }
@@ -33,14 +32,15 @@ const INTERACTIVE_TAPESTRY = `<!doctype html>
   .slider-row { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
   .slider-row input { flex: 1; }
   .mono { font: 12px/1.2 ui-monospace, monospace; }
+  @media (prefers-color-scheme: dark) { body { background: #16202b; color: #f4ebdd; } .card { background: #1d2733; border-color: #363c43; } }
 </style>
 </head>
 <body>
-  <h1>Joint Covariance &amp; Alignment Tasting</h1>
-  <p class="lede">Every card below writes back to the thread via <code>window.shuttle</code>. Defaults are already moving; tap to bend, hold, or challenge the premise.</p>
+  <h1>Joint Covariance &amp; Alignment Choices</h1>
+  <p class="lede">Each card goes to the thread it is about. Pick, comment, or both.</p>
 
-  <section class="card" data-shuttle-mode="default-go">
-    <p class="eyebrow">Default-Go · Alignment Model</p>
+  <section class="card">
+    <h2>Which alignment model?</h2>
     <p>Keeping the linear alignment model moves the amplitude by at most 0.08σ on the blind catalog; switching to a three-amplitude spline widens uncertainty by 23%.</p>
     <div class="row">
       <button type="button" data-shuttle-decide="ia-model" data-value="linear" data-label="Keep linear alignment" data-default="true">Keep linear (running)</button>
@@ -50,8 +50,8 @@ const INTERACTIVE_TAPESTRY = `<!doctype html>
     </div>
   </section>
 
-  <section class="card" data-shuttle-ab="acoustic-take" data-shuttle-mode="default-go">
-    <p class="eyebrow">Sensory Taste · A/B &amp; Rosin Slider</p>
+  <section class="card">
+    <h2>Which lute?</h2>
     <p>Audition two physical-model renders of the wooden lute body and dial the brightness balance.</p>
     <div class="ab">
       <button type="button" class="ab-card" data-shuttle-decide="acoustic-take" data-value="warm-wood" data-kind="taste" data-label="Take A · Warm cedar body" data-default="true"><strong>Take A · Warm cedar</strong><br><span class="mono">440 Hz · damping 0.32</span></button>
@@ -64,8 +64,8 @@ const INTERACTIVE_TAPESTRY = `<!doctype html>
     </div>
   </section>
 
-  <section class="card" data-shuttle-fiber="cmbx/foregrounds" data-shuttle-mode="hold">
-    <p class="eyebrow">Cross-Fiber Gate · → cmbx/foregrounds</p>
+  <section class="card" data-shuttle-fiber="cmbx/foregrounds">
+    <h2>Where to mask clusters?</h2>
     <p>Cluster foreground threshold affects downstream area and residual bias.</p>
     <div class="row">
       <button type="button" data-shuttle-decide="fg-cut" data-value="5sigma" data-label="Mask at 5σ (94% area)" data-default="true">5σ mask (94% area)</button>
@@ -76,9 +76,8 @@ const INTERACTIVE_TAPESTRY = `<!doctype html>
 </html>`
 
 /**
- * Rich, hygiene-clean offline fixture exercising bidirectional decision tapestries,
- * inline `--option` choices, `--corrects` superseding links, Tension Wire entries,
- * and the 4-chip Fleet Pulse footer.
+ * An interactive tapestry, posts with inline `--option` choices and a `--corrects`
+ * link, and the Fleet Pulse footer.
  */
 export function addDecisionsFixtures(fixture: WorkspaceExample, now: number): DecisionsFixture {
   const channels = addChannelsFixtures(fixture, now)
@@ -91,7 +90,7 @@ export function addDecisionsFixtures(fixture: WorkspaceExample, now: number): De
   const fgUid = byId.get('cmbx/foregrounds') ?? 'cmbx/foregrounds'
   const cmbxUid = byId.get('cmbx') ?? 'cmbx'
 
-  // Replace cmbx/covariance's tapestry with the interactive tasting tapestry.
+  // Replace cmbx/covariance's tapestry with the interactive one.
   const covPath = '/fixture-store/workspace/cmbx/covariance/tapestry.html'
   const idx = fixture.files.findIndex(f => f.path === covPath)
   const body = new Blob([INTERACTIVE_TAPESTRY], { type: 'text/html' })

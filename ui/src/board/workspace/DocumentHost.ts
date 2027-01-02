@@ -1,5 +1,5 @@
 import { bakeOf, isBaked, isDrawn, type WorkspaceDocument, type DocKey } from './documents.js'
-import type { DecisionBridgeHost } from '../decisions.js'
+import type { DecisionHost } from '../decisions.js'
 import { keyIntent } from '../keymap.js'
 import { isMobileViewport } from '../mobile.js'
 import { forwardDocumentKey, frameBridge, type DocumentKey } from './DocumentBridge.js'
@@ -91,7 +91,7 @@ export class DocumentHost {
     onReview?: (source: WorkspaceDocument, message: string) => Promise<void>
     canReview?: (source: WorkspaceDocument) => boolean
     reviewTarget?: (source: WorkspaceDocument) => string
-    decisions?: (source: WorkspaceDocument) => DecisionBridgeHost | undefined
+    decisions?: (source: WorkspaceDocument) => DecisionHost | undefined
     /** Active-document positions, including restoration, from local or validated bridge scrolls. */
     onScroll?: (key: DocKey, y: number) => void
     /** Page swipes recognised inside the selected HTML document. */

@@ -1,9 +1,9 @@
-import type { BoardFeed, BoardRecord } from './boardFeed.js'
+import type { BoardFeed } from './boardFeed.js'
 import { getDaemonJson, postDaemonJson } from './daemonApi.js'
 import type { KanbanCard } from './KanbanTypes.js'
 import { slug } from './threadOutline.js'
 
-export type DecisionKind = 'choice' | 'taste' | 'challenge' | 'hold'
+export type DecisionKind = 'choice' | 'taste' | 'comment' | 'challenge' | 'hold'
 export type DecisionMode = 'default-go' | 'hold'
 
 export interface BoardOption {
@@ -13,6 +13,7 @@ export interface BoardOption {
   mode?: DecisionMode
 }
 
+/** A decision or comment as it is recorded and sent. */
 export interface DecisionInput {
   id: string
   choice: string
@@ -22,8 +23,6 @@ export interface DecisionInput {
   note?: string
   kind?: DecisionKind
   mode?: DecisionMode
-  /** Target fiber uid or id when a tapestry card addresses another fiber. */
-  fiber?: string
 }
 
 export interface StoredDecision {
@@ -62,9 +61,11 @@ export interface PulseData {
 export interface DecideRequest {
   fiber_id: string
   origin?: string
-  decisions: Array<Omit<DecisionInput, 'fiber'>>
+  decisions: DecisionInput[]
   deliver?: boolean
   clear_ask?: boolean
+  /** The thread whose page these were picked on, when it is not the one they go to. */
+  page?: string
 }
 
 export interface DecideResponse {
@@ -73,86 +74,114 @@ export interface DecideResponse {
   delivered?: boolean
 }
 
-/** Host adapter connecting an interactive HTML tapestry to the daemon decision ledger. */
-export interface DecisionBridgeHost {
-  fiber: string
+/** A thread a page's cards speak to. */
+export interface DecisionTarget {
+  uid: string
+  /** Every name a page may give it; a page's own thread also goes unnamed (`''`). */
+  names: string[]
   label: string
   origin?: string
-  hydrated(): StoredDecision[]
-  subscribe?(cb: () => void): () => void
-  submit(groups: Array<{ fiber: string; decisions: DecisionInput[] }>, note: string): Promise<void>
-  onChallenge?(claim: string, fiber: string): void
 }
 
-/** Builds a {@link DecisionBridgeHost} backed by `BoardFeed` and `POST /api/v1/decide`. */
+/** What an interactive page needs of the board: who its cards speak to, what was already sent, and how to send. */
+export interface DecisionHost {
+  own: DecisionTarget
+  /** The thread a page names, or its own when it names none. */
+  target(name?: string): DecisionTarget
+  /** Everything recorded, by thread uid and then decision id. */
+  stored(): Readonly<Record<string, Readonly<Record<string, StoredDecision>>>>
+  subscribe(listener: () => void): () => void
+  send(target: DecisionTarget, decisions: DecisionInput[]): Promise<void>
+}
+
+const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/
+
+/** A {@link DecisionHost} over `BoardFeed` and `POST /api/v1/decide`. */
 export function createDecisionHost(opts: {
   base: string
   card: KanbanCard
   board: BoardFeed
   cards?: () => readonly KanbanCard[]
   refresh?: () => void
-  onChallenge?: (claim: string, fiber: string) => void
-}): DecisionBridgeHost {
-  const ownUid = opts.card.uid ?? opts.card.id
+}): DecisionHost {
+  const of = (card: KanbanCard, unnamed: string[] = []): DecisionTarget =>
+    ({ uid: card.uid ?? card.id, names: [...new Set([...unnamed, card.uid ?? card.id, card.id])], label: slug(card), origin: card.originId })
+  const own = of(opts.card, [''])
   return {
-    fiber: ownUid,
-    label: slug(opts.card),
-    origin: opts.card.originId,
-    hydrated: () => {
-      const ownOut: StoredDecision[] = []
-      const otherOut: StoredDecision[] = []
-      const all = opts.board.allDecisions()
-      for (const [uid, bucket] of Object.entries(all)) {
-        for (const item of Object.values(bucket)) {
-          if (!item.choice) continue
-          if (uid === ownUid) {
-            ownOut.push({ ...item })
-            if (opts.card.id && opts.card.id !== ownUid) ownOut.push({ ...item, fiber: opts.card.id })
-          } else {
-            const match = opts.cards?.().find(c => c.uid === uid || c.id === uid)
-            otherOut.push({ ...item, fiber: uid })
-            if (match && match.id !== uid) otherOut.push({ ...item, fiber: match.id })
-          }
-        }
-      }
-      return [...ownOut, ...otherOut]
+    own,
+    target: name => {
+      if (!name || own.names.includes(name)) return own
+      const card = opts.cards?.().find(each => each.uid === name || each.id === name)
+      return card ? of(card) : { uid: name, names: [name], label: ULID.test(name) ? 'another thread' : name.split('/').at(-1) || name }
     },
-    subscribe: cb => opts.board.subscribe(cb),
-    submit: async groups => {
-      const allCards = opts.cards?.() ?? []
-      const now = Date.now()
-      for (const group of groups) {
-        const target = group.fiber === ownUid
-          ? opts.card
-          : allCards.find(c => c.uid === group.fiber || c.id === group.fiber)
-        const targetUid = target?.uid ?? group.fiber
-        const origin = target?.originId ?? (group.fiber === ownUid ? opts.card.originId : undefined)
-        const payload = group.decisions.map(({ fiber: _f, ...rest }) => rest)
-        await postDecisions(opts.base, {
-          fiber_id: targetUid,
-          ...(origin ? { origin } : {}),
-          decisions: payload,
-          deliver: true,
-          clear_ask: true,
-        })
-        opts.board.applyDecisions(
-          targetUid,
-          payload.map(item => ({
-            id: item.id,
-            choice: item.choice,
-            label: item.label,
-            value: item.value,
-            note: item.note,
-            kind: item.kind ?? 'choice',
-            mode: item.mode,
-            delivered: true,
-            at: now,
-          })),
-        )
-      }
+    stored: () => opts.board.allDecisions(),
+    subscribe: listener => opts.board.subscribe(listener),
+    send: async (target, decisions) => {
+      const sent = await postDecisions(opts.base, {
+        fiber_id: target.uid,
+        ...(target.origin ? { origin: target.origin } : {}),
+        ...(target.uid === own.uid ? {} : { page: own.label }),
+        decisions,
+        deliver: true,
+        clear_ask: true,
+      })
+      const at = Date.now()
+      opts.board.applyDecisions(target.uid, decisions.map(item => ({ ...item, kind: item.kind ?? 'choice', delivered: sent?.delivered === true, at })))
       opts.refresh?.()
     },
-    onChallenge: opts.onChallenge,
+  }
+}
+
+/** A decision or comment the human has not sent yet, with the thread it goes to. */
+export interface StagedDecision extends DecisionInput {
+  /** The thread's uid. */
+  fiber: string
+}
+
+/**
+ * What the human has picked or written on one thread's page and not sent. Every
+ * viewer of the page shares it, and it outlives them and a reload, so a comment
+ * half written is there on the way back.
+ */
+export class StagedDecisions {
+  private static readonly pages = new Map<string, StagedDecisions>()
+  static of(uid: string): StagedDecisions {
+    return this.pages.get(uid) ?? this.pages.set(uid, new StagedDecisions(`shuttle:staged:${uid}`)).get(uid)!
+  }
+
+  private readonly items = new Map<string, StagedDecision>()
+  private readonly listeners = new Set<() => void>()
+
+  private readonly storageKey: string
+
+  private constructor(storageKey: string) {
+    this.storageKey = storageKey
+    try {
+      for (const item of JSON.parse(localStorage.getItem(storageKey) ?? '[]') as StagedDecision[]) this.items.set(decisionKey(item.fiber, item.id), item)
+    } catch { /* Storage is unavailable or unreadable: start empty. */ }
+  }
+
+  all(): StagedDecision[] { return [...this.items.values()] }
+  get(key: string): StagedDecision | undefined { return this.items.get(key) }
+  set(item: StagedDecision): void {
+    this.items.set(decisionKey(item.fiber, item.id), item)
+    this.changed()
+  }
+  delete(...keys: string[]): void {
+    for (const key of keys) this.items.delete(key)
+    this.changed()
+  }
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener)
+    return () => { this.listeners.delete(listener) }
+  }
+
+  private changed(): void {
+    try {
+      if (this.items.size) localStorage.setItem(this.storageKey, JSON.stringify(this.all()))
+      else localStorage.removeItem(this.storageKey)
+    } catch { /* Without storage it lasts as long as the page. */ }
+    for (const listener of this.listeners) listener()
   }
 }
 
@@ -164,120 +193,16 @@ export function fetchPulse(base: string): Promise<PulseData> {
   return getDaemonJson<PulseData>(`${base}/api/v1/pulse`, 'Could not load fleet pulse')
 }
 
-/** Format a human-readable summary line for a decision badge or fallback message. */
-export function decisionSummary(decision: Pick<DecisionInput, 'id' | 'choice' | 'label' | 'value' | 'kind'>): string {
-  const base = decision.label?.trim() || (decision.value !== undefined ? `${decision.id}: ${decision.value}` : decision.choice || decision.id)
+/** What a decision says, in a line. */
+export function decisionSummary(decision: Pick<DecisionInput, 'id' | 'choice' | 'label' | 'kind'>): string {
+  const base = decision.label?.trim() || decision.choice || decision.id
   if (decision.kind === 'hold') return `Hold · ${base}`
+  if (decision.kind === 'comment') return `Comment · ${base}`
   if (decision.kind === 'challenge') return `Challenge · ${base}`
   return base
 }
 
-/** Key identifying a decision within a host or iframe state map. */
-export function decisionKey(id: string, fiber?: string): string {
-  return fiber ? `${fiber}::${id}` : id
-}
-
-export type TensionKind = 'correction' | 'fork' | 'decision'
-
-export interface TensionItem {
-  id: string
-  kind: TensionKind
-  at: number
-  fiber: string
-  label: string
-  card?: KanbanCard
-  headline: string
-  detail: string
-  priorText?: string
-  recordId?: string
-}
-
-const CORRECTION_RE = /\b(correction\b|a correction|failed first|my estimate|retract|not for the reason|actually only|wrong about|misstated)\b/i
-const FORK_RE = /\b(choice is yours|yours to decide|most arguable|your call|up to you|want me to flip|prefer\s+a\s+or\s+b)\b/i
-
-function firstSentence(text: string, max = 180): string {
-  const clean = text.replace(/\s+/g, ' ').trim()
-  if (clean.length <= max) return clean
-  const cut = clean.slice(0, max)
-  const stop = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('? '), cut.lastIndexOf('! '))
-  return stop > 48 ? cut.slice(0, stop + 1) : `${cut.trimEnd()}…`
-}
-
-/**
- * Projects live board records, explicit corrections, and buried human forks
- * into the Tension Wire feed, newest first.
- */
-export function extractTensions(input: {
-  records: readonly BoardRecord[]
-  cards: readonly KanbanCard[]
-  supersededBy: Readonly<Record<string, string>>
-  decisions: Readonly<Record<string, Readonly<Record<string, StoredDecision>>>>
-}): TensionItem[] {
-  const byUid = new Map<string, KanbanCard>()
-  for (const card of input.cards) {
-    if (card.uid) byUid.set(card.uid, card)
-    byUid.set(card.id, card)
-  }
-  const byRecordId = new Map(input.records.map(r => [r.id, r]))
-  const items: TensionItem[] = []
-  const seenCorrections = new Set<string>()
-
-  for (const record of input.records) {
-    const text = record.text?.trim() ?? ''
-    if (!text) continue
-    const fiber = record.fiber ?? ''
-    const card = fiber ? byUid.get(fiber) : undefined
-    const label = card ? slug(card) : fiber || record.actor || 'fleet'
-
-    if (record.corrects || CORRECTION_RE.test(text)) {
-      seenCorrections.add(record.id)
-      const prior = record.corrects ? byRecordId.get(record.corrects) : undefined
-      items.push({
-        id: `corr:${record.id}`,
-        kind: 'correction',
-        at: record.timestamp,
-        fiber,
-        label,
-        card,
-        headline: firstSentence(text, 200),
-        detail: text.length > 200 ? text : '',
-        priorText: prior?.text ? firstSentence(prior.text, 140) : undefined,
-        recordId: record.id,
-      })
-      continue
-    }
-
-    if (record.options?.length || FORK_RE.test(text)) {
-      items.push({
-        id: `fork:${record.id}`,
-        kind: 'fork',
-        at: record.timestamp,
-        fiber,
-        label,
-        card,
-        headline: firstSentence(text, 200),
-        detail: record.options?.length ? `Choices: ${record.options.map(o => o.default ? `${o.label} (default)` : o.label).join(' · ')}` : '',
-        recordId: record.id,
-      })
-    }
-  }
-
-  for (const [uid, map] of Object.entries(input.decisions)) {
-    const card = byUid.get(uid)
-    for (const dec of Object.values(map)) {
-      if (!dec.choice) continue
-      items.push({
-        id: `dec:${uid}:${dec.id}:${dec.at}`,
-        kind: 'decision',
-        at: dec.at,
-        fiber: uid,
-        label: card ? slug(card) : uid,
-        card,
-        headline: decisionSummary(dec),
-        detail: dec.note?.trim() || (dec.delivered ? 'Sent to worker' : 'Recorded'),
-      })
-    }
-  }
-
-  return items.sort((a, b) => b.at - a.at).slice(0, 80)
+/** Names a decision across threads: two threads may use the same id. */
+export function decisionKey(fiber: string, id: string): string {
+  return `${fiber}::${id}`
 }

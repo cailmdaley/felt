@@ -117,7 +117,7 @@ With `~/.config/shuttle/people.json` active ([Who may call the daemon](../shuttl
 | `GET /palette` | local (cached) | Entries and contextual lifecycle actions for Rex's `⌘P` palette (`session_id`, `window_id`, `block_id`); `show` is `open`, `finished` or `focused` for a part of it |
 | `GET /now` | local (cached) | What waits on the human, what runs and what just ended across the fleet, one row a thread with the words to read (`items`, optionally carrying `options` and `decisions`), and the agents recent threads ran with the model each runs (`starts`), for Rex's **Shuttle: Now…** |
 | `GET /pulse` | local (cached) | Compact four-part fleet summary: reachable/skewed `hosts`, live `workers`, 6-hour `attention` signal ratio, and non-blocking `fuel` headroom from `Shuttle.Quota` |
-| `POST /decide` | local ledger + owner delivery | Record reversible structured human decisions (`{fiber_id, origin?, decisions: [{id, choice, label?, value?, default?, note?, kind?, mode?}], deliver?, clear_ask?}`) into `events.jsonl` and optionally deliver one formatted summary to the worker via `/deliver` |
+| `POST /decide` | local ledger + owner delivery | Record the human's choices and comments (`{fiber_id, origin?, decisions: [{id, choice, label?, value?, default?, note?, kind?, mode?}], deliver?, clear_ask?, page?}`) into `events.jsonl` and optionally deliver them as one message to the worker via `/deliver`; `kind` is `choice`, `taste`, `comment`, `challenge` or `hold`, and `page` names the thread whose page they were made on when it is another's |
 | `POST /palette/focus` | local | Record the focused fiber for a Rex Desk/Map/Channels tab (`{page, fiber_id?, origin?}`) |
 | `GET /map/terrain` | local + composite | Aggregated Fleet Map terrain graph, live overlay, DFS fiber `tree`, and `treeLinks`. A leaf's title and uid are left out, and a closed thread is its row in `tree` (`at`) with what the row does not say (cached 120s with stale-while-revalidate, across restarts too; gzip and `ETag`/304; `X-Shuttle-Cache: stale` while a newer map is being built; respects `.gitignore` and `map.json`, whose `quiet` lists continents where an ask shows as resting because it is someone else's to answer) |
 | `GET /map/names` | local (cached) | The titles and uids of every fiber in the place at `?under=<path>`, or of the whole map without it: `{tree: [[parent, segment, title, uid], …]}`, whose first row is the place (gzip and `ETag`/304) |
@@ -148,7 +148,7 @@ With `~/.config/shuttle/people.json` active ([Who may call the daemon](../shuttl
 | `GET /sessions/links` | host-routed | Batch lookup (≤ 50 sessions) for transcript availability and bridged `https://claude.ai/` Remote Control URLs |
 | `GET /state/composite` | fan-in | Local [`GET /state`](#fleet) plus per-origin remote snapshots |
 
-Outside `/api/v1`, `GET /` serves the board shell (`index.html`), and `GET /thread`, `/desk`, `/map`, `/channels`, `/decide` serve standalone pages (`pages.html`).
+Outside `/api/v1`, `GET /` serves the board shell (`index.html`), and `GET /thread`, `/desk`, `/map`, `/channels` serve standalone pages (`pages.html`).
 
 #### The operator files
 

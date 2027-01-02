@@ -1,7 +1,7 @@
 import { announce } from '@ui-sdk/core'
 import type { KanbanCard } from '../KanbanTypes.js'
 import { attentionOf, lastActive, quietReason, quietWord, wantOf, type Want, type Waits } from '../attention.js'
-import type { DecisionBridgeHost } from '../decisions.js'
+import type { DecisionHost } from '../decisions.js'
 import type { MapFeeds, MapFile } from '../family/model.js'
 import { htmlEl as el } from '../family/drawing.js'
 import { bindDrawnPage } from '../FileViewerPanel.js'
@@ -38,7 +38,7 @@ export interface ViewFeeds extends MapFeeds, DocFeeds {
   /** A file unfolded here, sent full screen: shown over this view, whose back returns here. Without it, full screen opens the file as `open` does. */
   full?(card: KanbanCard, doc: DocKey): void
   /** Bidirectional decision bridge host for interactive HTML tapestries. */
-  decisions?(card: KanbanCard): DecisionBridgeHost | undefined
+  decisions?(card: KanbanCard): DecisionHost | undefined
 }
 
 /** How far the page must be pulled down past its top before its orchestrator's view opens, in px. */

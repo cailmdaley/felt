@@ -9,6 +9,7 @@ import {
   type SwarmSummary,
   type SwarmWorker,
 } from '../board/swarmTypes.js'
+import { clockTime } from '../sdk/civilDay.js'
 
 /** Incremental poll interval while the swarm panel is mounted and visible. */
 export const SWARM_POLL_MS = 5_000
@@ -59,13 +60,8 @@ export function firstLinePreview(text: string, maxChars = 140): string {
 }
 
 function formatPostClock(iso: string): string {
-  if (!iso) return ''
   const ms = Date.parse(iso)
-  if (!Number.isFinite(ms)) return iso
-  const d = new Date(ms)
-  const hh = String(d.getHours()).padStart(2, '0')
-  const mm = String(d.getMinutes()).padStart(2, '0')
-  return `${hh}:${mm}`
+  return Number.isFinite(ms) ? clockTime(ms) : iso
 }
 
 function agentHueIndex(name: string): number {

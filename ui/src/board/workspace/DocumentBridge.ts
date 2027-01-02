@@ -43,8 +43,7 @@ const REFERENCE_LENGTH = 256
 const REFERENCE_RATE = 4
 const KEY_FLAGS = ['altKey', 'ctrlKey', 'metaKey', 'shiftKey', 'repeat']
 const SCROLL_INTENTS = ['scrollDown', 'scrollUp', 'halfDown', 'halfUp', 'pageDown', 'pageUp']
-const DECISION_KINDS = ['choice', 'taste', 'challenge', 'hold']
-const DECISION_MODES = ['default-go', 'hold']
+const DECISION_KINDS = ['choice', 'taste', 'comment', 'challenge', 'hold']
 function fields(value: unknown, allowed: readonly string[]): value is Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   for (const key in value) if (!Object.hasOwn(value, key) || !allowed.includes(key)) return false
@@ -56,19 +55,10 @@ const coordinate = (value: unknown): value is number => typeof value === 'number
 const travel = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 8192
 const boundedArray = (value: unknown, valid: (item: unknown) => boolean, limit = REFERENCE_LIMIT): boolean => Array.isArray(value) && value.length <= limit && Array.from(value).every(valid)
 
-function validDecisionFields(p: unknown, extra: readonly string[] = []): boolean {
-  if (!fields(p, ['id', 'choice', 'label', 'value', 'note', 'kind', 'mode', 'default', 'fiber', ...extra])) return false
-  if (!shortString(p.id, 128) || !p.id.length) return false
-  if (!shortString(p.choice, 256)) return false
-  if (p.label !== undefined && !shortString(p.label, 256)) return false
-  if (p.value !== undefined && !scalarValue(p.value)) return false
-  if (p.note !== undefined && !shortString(p.note, 2048)) return false
-  if (p.kind !== undefined && (typeof p.kind !== 'string' || !DECISION_KINDS.includes(p.kind))) return false
-  if (p.mode !== undefined && (typeof p.mode !== 'string' || !DECISION_MODES.includes(p.mode))) return false
-  if (p.default !== undefined && typeof p.default !== 'boolean') return false
-  if (p.fiber !== undefined && !shortString(p.fiber, 256)) return false
-  return true
-}
+const decisionId = (value: unknown): value is string => shortString(value, 128) && value.length > 0
+const optional = (value: unknown, valid: (item: unknown) => boolean): boolean => value === undefined || valid(value)
+const decisionPick = (p: Record<string, unknown>): boolean => decisionId(p.id) && shortString(p.choice) && optional(p.label, item => shortString(item))
+  && optional(p.value, scalarValue) && optional(p.kind, kind => DECISION_KINDS.includes(kind as string))
 
 /** Fixed schemas bound work in both directions; unknown types and extra data are refused. */
 export function documentMessage(data: unknown): data is DocumentMessage {
@@ -111,17 +101,10 @@ export function documentMessage(data: unknown): data is DocumentMessage {
       fields(item, ['id', 'src', 'x', 'y', 'width', 'height']) && shortString(item.id, 64) && shortString(item.src, 4096)
       && coordinate(item.x) && coordinate(item.y) && travel(item.width) && travel(item.height)
       && (item.width as number) > 0 && (item.height as number) > 0)
-    case 'decision:set': return validDecisionFields(p)
-    case 'decision:clear': return fields(p, ['id', 'fiber']) && shortString(p.id, 128) && p.id.length > 0 && (p.fiber === undefined || shortString(p.fiber, 256))
-    case 'decision:submit': return fields(p, ['note']) && (p.note === undefined || shortString(p.note, 2048))
-    case 'decision:hydrate': return fields(p, ['items', 'ownFiber'])
-      && (p.ownFiber === undefined || shortString(p.ownFiber, 256))
-      && boundedArray(p.items, item =>
-        !!item && typeof item === 'object' && !Array.isArray(item)
-        && validDecisionFields(item as Record<string, unknown>, ['delivered', 'at'])
-        && ((item as Record<string, unknown>).delivered === undefined || typeof (item as Record<string, unknown>).delivered === 'boolean')
-        && ((item as Record<string, unknown>).at === undefined || (typeof (item as Record<string, unknown>).at === 'number' && Number.isFinite((item as Record<string, unknown>).at as number))),
-        DECISION_LIMIT)
+    case 'decision:set': return fields(p, ['id', 'choice', 'label', 'value', 'kind', 'fiber']) && decisionPick(p) && optional(p.fiber, item => shortString(item))
+    case 'decision:comment': return fields(p, ['id', 'label', 'fiber']) && decisionId(p.id) && optional(p.label, item => shortString(item)) && optional(p.fiber, item => shortString(item))
+    case 'decision:clear': return fields(p, ['id', 'fiber']) && decisionId(p.id) && optional(p.fiber, item => shortString(item))
+    case 'decision:state': return fields(p, ['items']) && boundedArray(p.items, item => !!item && typeof item === 'object', DECISION_LIMIT)
     default: return false
   }
 }
@@ -242,190 +225,119 @@ function installEmbeddedPdfEmbeds(send: (type: string, payload?: Record<string, 
 }
 
 /**
- * Installs `window.shuttle` and declarative `[data-shuttle-decide]` /
- * `[data-shuttle-challenge]` / `[data-shuttle-note]` bindings inside framed
- * HTML pages, synced with the trusted host over `shuttle-document` messages.
- * Serialized into srcdoc, so every dependency arrives as an argument.
+ * Makes a framed page's cards answerable: `[data-shuttle-decide]` buttons and
+ * sliders pick, `[data-shuttle-challenge]` disputes a claim, and every card of
+ * choices gets a Comment button unless the page brings its own
+ * `[data-shuttle-comment]`. The nearest `[data-shuttle-fiber]` names the thread
+ * a card speaks to. `window.shuttle` is the same for a page's own scripts. The
+ * page keeps no state: it asks, and shows what the board sends back, so until
+ * the board answers once its cards are inert. Returns what hears the board.
+ * This function is serialized, so every dependency arrives as an argument.
  */
-function installDecisionBridge(send: (type: string, payload?: Record<string, unknown>) => void): (items: Array<Record<string, unknown>>, ownFiber?: string) => void {
+function installDecisionBridge(send: (type: string, payload?: Record<string, unknown>) => void): (items: Array<Record<string, unknown>>) => void {
+  type Item = Record<string, unknown> & { id: string; fibers: string[] }
   const style = document.createElement('style')
-  style.setAttribute('data-shuttle-decision-style', '')
-  style.textContent = '@layer shuttle-decisions { [data-shuttle-decide][data-shuttle-selected="true"] { outline: 2px solid currentColor; outline-offset: 2px; background: color-mix(in srgb, currentColor 11%, transparent); } [data-shuttle-decide][data-shuttle-delivered="true"]::after { content: " ✓"; opacity: 0.75; } }'
+  style.textContent = `@layer shuttle-decisions {
+    :is([data-shuttle-decide], [data-shuttle-challenge])[data-shuttle-selected="true"] { outline: 2px solid currentColor; outline-offset: 2px; background: color-mix(in srgb, currentColor 11%, transparent); }
+    [data-shuttle-delivered="true"]::after { content: " ✓"; opacity: .75; }
+    [data-shuttle-comment] { font: inherit; color: inherit; background: none; border: 1px dashed color-mix(in srgb, currentColor 40%, transparent); border-radius: 4px; padding: .3em .7em; cursor: pointer; justify-self: start; }
+  }`
   ;(document.head ?? document.documentElement).append(style)
 
-  const state: Record<string, Record<string, unknown>> = {}
-  const listeners = new Set<(snapshot: Record<string, Record<string, unknown>>) => void>()
-  let hostFiber = ''
-  const esc = (s: string): string => (typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(s) : s.replace(/["\\]/g, '\\$&'))
-  const keyOf = (id: string, fiber?: string): string => (fiber ? `${fiber}::${id}` : id)
-  const isOwnFiber = (fiber?: string): boolean => !fiber || (!!hostFiber && fiber === hostFiber)
-  const lookup = (id: string, fiber?: string): Record<string, unknown> | undefined =>
-    state[keyOf(id, fiber)] ?? (isOwnFiber(fiber) ? (state[id] ?? (hostFiber ? state[keyOf(id, hostFiber)] : undefined)) : undefined)
-  const snapshot = (): Record<string, Record<string, unknown>> => {
-    const out: Record<string, Record<string, unknown>> = {}
-    for (const key in state) out[key] = { ...state[key] }
-    return out
-  }
-  const notify = (): void => {
-    const snap = snapshot()
-    for (const cb of listeners) { try { cb(snap) } catch { /* Listener errors stay local to the page. */ } }
-    try { window.dispatchEvent(new CustomEvent('shuttle:state', { detail: snap })) } catch { /* Older environments without CustomEvent. */ }
-  }
-  const inheritedFiber = (el: Element): string | undefined =>
-    el.getAttribute('data-fiber')?.trim() || el.closest('[data-shuttle-fiber]')?.getAttribute('data-shuttle-fiber')?.trim() || undefined
-  const inheritedMode = (el: Element): string | undefined =>
-    el.getAttribute('data-mode')?.trim() || el.closest('[data-shuttle-mode]')?.getAttribute('data-shuttle-mode')?.trim() || undefined
-
-  const reflectDom = (): void => {
-    for (const el of document.querySelectorAll<HTMLElement>('[data-shuttle-decide]')) {
-      const id = el.getAttribute('data-shuttle-decide')?.trim()
-      if (!id) continue
-      const fiber = inheritedFiber(el)
-      const entry = lookup(id, fiber)
-      if (el instanceof HTMLInputElement && el.type === 'range') {
-        if (entry && entry.value !== undefined) {
-          el.value = String(entry.value)
-          for (const readout of document.querySelectorAll(`[data-shuttle-value-for="${esc(id)}"]`)) readout.textContent = `${el.value}${el.getAttribute('data-unit') ?? ''}`
-        }
-        el.setAttribute('data-shuttle-selected', entry ? 'true' : 'false')
-        if (entry?.delivered) el.setAttribute('data-shuttle-delivered', 'true')
-        else el.removeAttribute('data-shuttle-delivered')
-        continue
-      }
-      const val = el.getAttribute('data-value') ?? el.textContent?.trim().slice(0, 256) ?? ''
-      const chosen = !!entry && String(entry.choice ?? '') === val && val !== ''
-      el.setAttribute('data-shuttle-selected', chosen ? 'true' : 'false')
-      el.setAttribute('aria-pressed', chosen ? 'true' : 'false')
-      if (chosen && entry?.delivered) el.setAttribute('data-shuttle-delivered', 'true')
-      else el.removeAttribute('data-shuttle-delivered')
+  let items: Item[] | null = null
+  const listeners = new Set<(state: Record<string, Item>) => void>()
+  const text = (value: unknown, max = 256): string | undefined => typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : undefined
+  const attr = (el: Element, name: string): string | undefined => text(el.getAttribute(name))
+  const fiberOf = (el: Element): string | undefined => { const card = el.closest('[data-shuttle-fiber]'); return card ? attr(card, 'data-shuttle-fiber') : undefined }
+  const find = (id: string | undefined, fiber: string | undefined): Item | undefined => items?.find(item => item.id === id && item.fibers.includes(fiber ?? ''))
+  const snapshot = (): Record<string, Item> =>
+    Object.fromEntries((items ?? []).map(item => [item.fibers.includes('') ? item.id : `${item.fibers[0]}::${item.id}`, { ...item }]))
+  const valueOf = (el: Element): string => attr(el, 'data-value') ?? text(el.textContent) ?? ''
+  const isRange = (el: unknown): el is HTMLInputElement => el instanceof HTMLInputElement && el.type === 'range' && el.hasAttribute('data-shuttle-decide')
+  const readout = (el: HTMLInputElement): void => {
+    for (const out of document.querySelectorAll('[data-shuttle-value-for]')) {
+      const said = `${el.value}${el.getAttribute('data-unit') ?? ''}`
+      if (attr(out, 'data-shuttle-value-for') === attr(el, 'data-shuttle-decide') && out.textContent !== said) out.textContent = said
     }
-    for (const el of document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('[data-shuttle-note]')) {
-      const id = el.getAttribute('data-shuttle-note')?.trim()
-      if (!id || document.activeElement === el) continue
-      const fiber = inheritedFiber(el)
-      const entry = lookup(id, fiber)
-      if (typeof entry?.note === 'string' && el.value !== entry.note) el.value = entry.note
-    }
-  }
-
-  const cleanPayload = (id: string, pick: Record<string, unknown>): Record<string, unknown> => {
-    const out: Record<string, unknown> = { id: String(id).slice(0, 128), choice: String(pick.choice ?? '').slice(0, 256) }
-    if (typeof pick.label === 'string' && pick.label) out.label = pick.label.slice(0, 256)
-    if (typeof pick.value === 'number' && Number.isFinite(pick.value)) out.value = pick.value
-    else if (typeof pick.value === 'string' && pick.value) out.value = pick.value.slice(0, 256)
-    if (typeof pick.note === 'string' && pick.note) out.note = pick.note.slice(0, 2048)
-    if (typeof pick.kind === 'string' && ['choice', 'taste', 'challenge', 'hold'].includes(pick.kind)) out.kind = pick.kind
-    if (typeof pick.mode === 'string' && ['default-go', 'hold'].includes(pick.mode)) out.mode = pick.mode
-    if (typeof pick.default === 'boolean') out.default = pick.default
-    if (typeof pick.fiber === 'string' && pick.fiber.trim()) out.fiber = pick.fiber.trim().slice(0, 256)
-    return out
   }
 
   const api = {
-    decide(id: string, pick: Record<string, unknown> | string): void {
-      if (!id) return
-      const data = typeof pick === 'string' ? { choice: pick } : (pick ?? {})
-      const payload = cleanPayload(id, data)
-      const rawFiber = payload.fiber as string | undefined
-      const key = isOwnFiber(rawFiber) ? (payload.id as string) : keyOf(payload.id as string, rawFiber)
-      state[key] = { ...lookup(payload.id as string, rawFiber), ...payload, delivered: false }
-      if (isOwnFiber(rawFiber) && hostFiber) delete state[keyOf(payload.id as string, hostFiber)]
-      reflectDom()
-      notify()
-      send('decision:set', payload)
+    decide(id: string, pick: { choice: string; label?: string; value?: string | number; kind?: string; fiber?: string } | string): void {
+      const { choice, label, value, kind, fiber } = typeof pick === 'string' ? { choice: pick } as Exclude<typeof pick, string> : pick
+      send('decision:set', { id: text(id, 128), choice: String(choice).slice(0, 256), label: text(label), value, kind, fiber: text(fiber) })
     },
-    clear(id: string, fiber?: string): void {
-      if (!id) return
-      const cleanId = String(id).slice(0, 128)
-      const cleanFiber = typeof fiber === 'string' && fiber.trim() ? fiber.trim().slice(0, 256) : undefined
-      delete state[keyOf(cleanId, cleanFiber)]
-      if (isOwnFiber(cleanFiber)) {
-        delete state[cleanId]
-        if (hostFiber) delete state[keyOf(cleanId, hostFiber)]
-      }
-      reflectDom()
-      notify()
-      send('decision:clear', cleanFiber ? { id: cleanId, fiber: cleanFiber } : { id: cleanId })
-    },
-    challenge(id: string, claim: string, fiber?: string): void {
-      api.decide(id, { choice: 'challenge', label: claim, note: claim, kind: 'challenge', ...(fiber ? { fiber } : {}) })
-    },
-    submit(note?: string): void {
-      send('decision:submit', typeof note === 'string' && note.trim() ? { note: note.trim().slice(0, 2048) } : {})
-    },
+    comment(id: string, label?: string, fiber?: string): void { send('decision:comment', { id: text(id, 128), label: text(label), fiber: text(fiber) }) },
+    clear(id: string, fiber?: string): void { send('decision:clear', { id: text(id, 128), fiber: text(fiber) }) },
     state: snapshot,
-    onState(cb: (snap: Record<string, Record<string, unknown>>) => void): () => void {
-      listeners.add(cb)
-      try { cb(snapshot()) } catch { /* ignore */ }
-      return () => { listeners.delete(cb) }
+    onState(listener: (state: Record<string, Item>) => void): () => void {
+      listeners.add(listener)
+      listener(snapshot())
+      return () => { listeners.delete(listener) }
     },
   }
   Object.defineProperty(window, 'shuttle', { configurable: true, value: api })
 
-  document.addEventListener('click', event => {
-    const challengeEl = (event.target as Element)?.closest?.('[data-shuttle-challenge]') as HTMLElement | null
-    if (challengeEl) {
-      const id = challengeEl.getAttribute('data-shuttle-challenge')?.trim()
-      if (!id) return
-      const claim = challengeEl.getAttribute('data-claim')?.trim() || challengeEl.textContent?.trim() || id
-      api.challenge(id, claim, inheritedFiber(challengeEl))
-      return
+  /** One Comment button per card of choices, after its last one. */
+  const offerComments = (): void => {
+    const last = new Map<string, Element>()
+    const key = (el: Element, name: string): string => `${fiberOf(el) ?? ''}::${attr(el, name)}`
+    for (const el of document.querySelectorAll('[data-shuttle-decide], [data-shuttle-challenge]')) {
+      if (!isRange(el)) last.set(key(el, el.hasAttribute('data-shuttle-decide') ? 'data-shuttle-decide' : 'data-shuttle-challenge'), el)
     }
-    const el = (event.target as Element)?.closest?.('[data-shuttle-decide]') as HTMLElement | null
-    if (!el || (el instanceof HTMLInputElement && el.type === 'range')) return
-    const id = el.getAttribute('data-shuttle-decide')?.trim()
-    if (!id) return
-    const choice = (el.getAttribute('data-value') ?? el.textContent?.trim() ?? '').slice(0, 256)
-    const label = (el.getAttribute('data-label') ?? el.textContent?.trim() ?? choice).slice(0, 256)
-    const kind = el.getAttribute('data-kind')?.trim() || (el.closest('[data-shuttle-ab]') ? 'taste' : 'choice')
-    const mode = inheritedMode(el)
-    const fiber = inheritedFiber(el)
-    const isDefault = el.getAttribute('data-default') === 'true'
-    const noteEl = document.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[data-shuttle-note="${esc(id)}"]`)
-    const note = noteEl?.value?.trim() || undefined
-    api.decide(id, { choice, label, kind, ...(mode ? { mode } : {}), ...(isDefault ? { default: true } : {}), ...(fiber ? { fiber } : {}), ...(note ? { note } : {}) })
-  })
-
-  const onRange = (event: Event): void => {
-    const el = event.target
-    if (!(el instanceof HTMLInputElement) || el.type !== 'range' || !el.hasAttribute('data-shuttle-decide')) return
-    const id = el.getAttribute('data-shuttle-decide')?.trim()
-    if (!id) return
-    const unit = el.getAttribute('data-unit') ?? ''
-    for (const readout of document.querySelectorAll(`[data-shuttle-value-for="${esc(id)}"]`)) readout.textContent = `${el.value}${unit}`
-    if (event.type === 'input') return
-    const baseLabel = el.getAttribute('data-label')?.trim() || id
-    const kind = el.getAttribute('data-kind')?.trim() || 'taste'
-    const mode = inheritedMode(el)
-    const fiber = inheritedFiber(el)
-    api.decide(id, { choice: el.value, value: Number(el.value), label: `${baseLabel}: ${el.value}${unit}`, kind, ...(mode ? { mode } : {}), ...(fiber ? { fiber } : {}) })
+    for (const el of document.querySelectorAll('[data-shuttle-comment]')) last.delete(key(el, 'data-shuttle-comment'))
+    for (const el of last.values()) {
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.textContent = 'Comment'
+      button.setAttribute('data-shuttle-comment', attr(el, 'data-shuttle-decide') ?? attr(el, 'data-shuttle-challenge') ?? '')
+      el.after(button)
+    }
   }
-  document.addEventListener('input', onRange)
-  document.addEventListener('change', onRange)
+  const draw = (): void => {
+    if (!items) return
+    offerComments()
+    for (const el of document.querySelectorAll('[data-shuttle-decide], [data-shuttle-challenge], [data-shuttle-comment]')) {
+      const decide = attr(el, 'data-shuttle-decide'), challenge = attr(el, 'data-shuttle-challenge')
+      const item = find(decide ?? challenge ?? attr(el, 'data-shuttle-comment'), fiberOf(el))
+      const on = !!item && (decide ? isRange(el) || item.choice === valueOf(el) : challenge ? item.kind === 'challenge' : !!item.note)
+      if (isRange(el)) {
+        if (item && !el.matches(':active')) el.value = String(item.value ?? item.choice)
+        readout(el)
+      } else if (decide || challenge) el.setAttribute('aria-pressed', String(on))
+      else if (item?.note) el.setAttribute('title', item.note as string)
+      else el.removeAttribute('title')
+      el.setAttribute('data-shuttle-selected', String(on))
+      el.toggleAttribute('data-shuttle-delivered', false)
+      if (on && item.delivered) el.setAttribute('data-shuttle-delivered', 'true')
+    }
+  }
 
+  document.addEventListener('click', event => {
+    const el = (event.target as Element)?.closest?.('[data-shuttle-decide], [data-shuttle-challenge], [data-shuttle-comment]')
+    if (!el || isRange(el)) return
+    const decide = attr(el, 'data-shuttle-decide'), challenge = attr(el, 'data-shuttle-challenge'), comment = attr(el, 'data-shuttle-comment'), fiber = fiberOf(el)
+    if (decide) api.decide(decide, { choice: valueOf(el), label: attr(el, 'data-label') ?? text(el.textContent), kind: attr(el, 'data-kind') ?? 'choice', fiber })
+    else if (challenge) api.decide(challenge, { choice: 'challenge', label: attr(el, 'data-claim') ?? text(el.textContent), kind: 'challenge', fiber })
+    else if (comment) {
+      const heading = el.closest('[data-shuttle-fiber], article, section, li, figure')?.querySelector('h1, h2, h3, h4, h5, h6, figcaption')
+      api.comment(comment, attr(el, 'data-label') ?? heading?.textContent?.replace(/\s+/g, ' '), fiber)
+    }
+  })
+  document.addEventListener('input', event => { if (isRange(event.target)) readout(event.target) })
   document.addEventListener('change', event => {
     const el = event.target
-    if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) || !el.hasAttribute('data-shuttle-note')) return
-    const id = el.getAttribute('data-shuttle-note')?.trim()
-    if (!id) return
-    const fiber = inheritedFiber(el)
-    const existing = lookup(id, fiber)
-    if (existing) api.decide(id, { ...existing, note: el.value.trim(), ...(fiber ? { fiber } : {}) })
+    if (!isRange(el)) return
+    const id = attr(el, 'data-shuttle-decide') ?? ''
+    api.decide(id, { choice: el.value, value: Number(el.value), label: `${attr(el, 'data-label') ?? id}: ${el.value}${el.getAttribute('data-unit') ?? ''}`, kind: attr(el, 'data-kind') ?? 'taste', fiber: fiberOf(el) })
   })
+  // Cards a page's own script adds later are answerable too.
+  let frame = 0
+  new MutationObserver(() => { if (items && !frame) frame = requestAnimationFrame(() => { frame = 0; draw() }) }).observe(document, { childList: true, subtree: true })
 
-  window.addEventListener('DOMContentLoaded', reflectDom, { once: true })
-  return (items: Array<Record<string, unknown>>, ownFiber?: string): void => {
-    if (typeof ownFiber === 'string') hostFiber = ownFiber.trim()
-    for (const key in state) delete state[key]
-    for (const item of items) {
-      const id = typeof item.id === 'string' ? item.id : ''
-      if (!id) continue
-      const fiber = typeof item.fiber === 'string' && item.fiber ? item.fiber : undefined
-      const key = isOwnFiber(fiber) ? id : keyOf(id, fiber)
-      state[key] = { ...item }
-    }
-    reflectDom()
-    notify()
+  return next => {
+    items = next as Item[]
+    draw()
+    for (const listener of listeners) { try { listener(snapshot()) } catch { /* The page's own error. */ } }
   }
 }
 
@@ -483,7 +395,7 @@ function documentRuntime(intent: typeof keyIntent, forward: typeof shouldForward
     parent.postMessage({ protocol, version, type, payload }, '*')
   }
   embeddedPdfs(send)
-  const hydrateDecisions = decisions(send)
+  const showDecisions = decisions(send)
   // A page that keeps its own history (a deck's slides, a report's tabs) adds to the board's: a step back through it is reported,
   // so a back the board asked for goes on to the view beneath.
   window.addEventListener('popstate', () => send('popped'))
@@ -546,9 +458,7 @@ function documentRuntime(intent: typeof keyIntent, forward: typeof shouldForward
       }
     } else if (data.type === 'pause') pause()
     else if (data.type === 'anchors') reportAnchors()
-    else if (data.type === 'decision:hydrate' && Array.isArray(payload.items)) {
-      hydrateDecisions(payload.items as Array<Record<string, unknown>>, typeof payload.ownFiber === 'string' ? payload.ownFiber : undefined)
-    }
+    else if (data.type === 'decision:state' && Array.isArray(payload.items)) showDecisions(payload.items as Array<Record<string, unknown>>)
     else if (data.type === 'fit') {
       fitted = true
       // The host draws the page at its full height: report it whenever layout moves it.

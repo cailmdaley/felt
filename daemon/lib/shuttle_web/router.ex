@@ -271,6 +271,5 @@ defmodule ShuttleWeb.Router do
     get("/desk", SpaController, :pages)
     get("/map", SpaController, :pages)
     get("/channels", SpaController, :pages)
-    get("/decide", SpaController, :pages)
   end
 end

@@ -34,6 +34,7 @@
  * so the output directory is self-sufficient — nothing to copy in by hand.
  */
 import { addChannelsFixtures, addDeskFixtures } from './channels-fixtures.js'
+import type { DecisionKind } from '../src/board/decisions.js'
 import { addDecisionsFixtures } from './decisions-fixtures.js'
 import { addChangeFixtures, bakeFixtureChange, listFixturePRs } from './change-fixtures.js'
 import { MAP_SWARM_UID, mapSwarmFixture, mapTerrainFixture } from './map-fixtures.js'
@@ -1608,7 +1609,7 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       label: typeof item.label === 'string' ? item.label : undefined,
       value: item.value as number | string | undefined,
       note: typeof item.note === 'string' ? item.note : undefined,
-      kind: (typeof item.kind === 'string' ? item.kind : 'choice') as 'choice' | 'taste' | 'challenge' | 'hold',
+      kind: (typeof item.kind === 'string' ? item.kind : 'choice') as DecisionKind,
       mode: typeof item.mode === 'string' ? item.mode as 'default-go' | 'hold' : undefined,
       delivered: req.deliver !== false,
       at: Date.now(),

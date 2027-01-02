@@ -1,9 +1,10 @@
 defmodule ShuttleWeb.DecideController do
   @moduledoc """
-  Structured human decisions (`POST /api/v1/decide`): persists reversible choices,
-  sensory bends, explicit holds, and premise challenges into `events.jsonl` via
-  `shuttle decide --local --batch`, and optionally delivers one formatted human
-  summary to the target fiber's worker through `ShuttleWeb.DeliverController`.
+  Structured human decisions (`POST /api/v1/decide`): persists choices,
+  comments, holds and challenges into `events.jsonl` via `shuttle decide --local
+  --batch`, and optionally delivers them as one message to the fiber's worker
+  through `ShuttleWeb.DeliverController`. `page` names the thread whose page they
+  were made on, when it is not the one they go to.
   """
 
   use Phoenix.Controller, formats: [:json]
@@ -11,7 +12,7 @@ defmodule ShuttleWeb.DecideController do
   alias Shuttle.{CLI, Palette}
   alias ShuttleWeb.DeliverController
 
-  @valid_kinds ~w(choice taste challenge hold)
+  @valid_kinds ~w(choice taste comment challenge hold)
   @valid_modes ~w(default-go hold)
 
   def create(conn, params) do
@@ -25,7 +26,7 @@ defmodule ShuttleWeb.DecideController do
 
       {status, delivered, delivery_body} =
         if deliver? and non_cleared != [] do
-          text = format_delivery(non_cleared)
+          text = format_delivery(non_cleared, nonempty(params["page"]))
           msg_id = "decide-" <> Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
           target = slug || fiber_id
 
@@ -81,37 +82,42 @@ defmodule ShuttleWeb.DecideController do
   end
 
   @doc false
-  def format_delivery(items) when is_list(items) do
+  def format_delivery(items, page \\ nil) when is_list(items) do
     lines = Enum.map(items, &format_item/1)
+    from = if page, do: "From the page of #{page}:\n", else: "From your page:\n"
 
     case lines do
-      [single] -> single
-      many -> "Decisions:\n" <> Enum.map_join(many, "\n", &("- " <> &1))
+      [single] when page == nil -> single
+      [single] -> from <> single
+      many -> from <> Enum.map_join(many, "\n", &"- #{String.replace(&1, "\n", "\n  ")}")
     end
   end
 
   defp format_item(item) do
     id = item["id"]
-    choice = item["choice"]
-    label = nonempty(item["label"]) || choice
+    label = nonempty(item["label"]) || item["choice"]
     value = nonempty(item["value"])
     note = nonempty(item["note"])
-    kind = item["kind"] || "choice"
 
     head =
-      case kind do
-        "challenge" -> "Challenge premise (#{id}): #{label}"
-        "hold" -> "Hold (#{id}): #{label}"
-        _ -> "#{id}: #{label}"
+      case item["kind"] do
+        "comment" ->
+          if label in [id, "comment"], do: "Comment on #{id}", else: "Comment on #{id} (#{label})"
+
+        "challenge" ->
+          "Challenge (#{id}): #{label}"
+
+        "hold" ->
+          "Hold (#{id}): #{label}"
+
+        _ ->
+          "#{id}: #{label}"
       end
 
-    head =
-      if value && value != choice && value != label,
-        do: "#{head} (#{value})",
-        else: head
+    head = if value && value not in [item["choice"], label], do: "#{head} (#{value})", else: head
 
     cond do
-      kind == "challenge" and note -> "#{head}\n> #{note}"
+      note && item["kind"] == "comment" -> "#{head}: #{note}"
       note -> "#{head} — #{note}"
       true -> head
     end
@@ -119,12 +125,6 @@ defmodule ShuttleWeb.DecideController do
 
   defp parse_decisions(%{"decisions" => list}) when is_list(list) and list != [] do
     validate_list(list)
-  end
-
-  defp parse_decisions(%{"id" => id} = params) when is_binary(id) do
-    validate_list([
-      Map.take(params, ["id", "choice", "label", "value", "default", "note", "kind", "mode"])
-    ])
   end
 
   defp parse_decisions(_), do: {:error, "decisions must be a non-empty list"}

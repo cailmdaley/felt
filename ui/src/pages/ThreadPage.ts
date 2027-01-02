@@ -1099,9 +1099,6 @@ export class ThreadPage {
       board: this.feed.board,
       cards: () => this.feed.cards,
       refresh: () => this.feed.refresh(),
-      onChallenge: (claim, targetFiber) => {
-        if (targetFiber === (card.uid ?? card.id) || targetFiber === card.id) this.fill(`> ${claim}\n`)
-      },
     })
   }
 

@@ -1,4 +1,4 @@
-import type { DecisionBridgeHost } from '../decisions.js'
+import type { DecisionHost } from '../decisions.js'
 import type { DocumentKey } from '../workspace/DocumentBridge.js'
 import { openActionMenu, type ConversationAction } from '../conversationMenu.js'
 import { buildFileViewer, disposeFileViewer, resumeFileViewer, suspendFileViewer } from '../FileViewerPanel.js'
@@ -66,7 +66,7 @@ export interface UnfoldOptions {
   /** Keys that stay unfolded: no fold control and Escape does not fold them. */
   pinned?(key: DocKey): boolean
   /** Optional bidirectional decision host for interactive HTML tapestries. */
-  decisions?(key: DocKey): DecisionBridgeHost | undefined
+  decisions?(key: DocKey): DecisionHost | undefined
 }
 
 /** A file's face, drawn alike in a card and a row: its kind's glyph, its name, and when it came. */

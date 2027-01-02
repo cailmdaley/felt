@@ -1,283 +1,209 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { BoardFeed } from './boardFeed.js'
-import { createDecisionHost, extractTensions } from './decisions.js'
+import { createDecisionHost, StagedDecisions } from './decisions.js'
 import { post } from './elements/post.js'
 import { FleetPulse } from './FleetPulse.js'
 import { buildHtmlViewer, type HtmlViewerHost } from './htmlViewer.js'
 import { DecisionTray } from './workspace/DecisionTray.js'
 import { documentMessage, envelope, withWorkspaceKeyBridge } from './workspace/DocumentBridge.js'
-import { isPageHref, linkedFile } from './workspace/documents.js'
 import type { KanbanCard } from './KanbanTypes.js'
-import { DecidePage } from '../pages/DecidePage.js'
-import type { PageFeed } from '../pages/feed.js'
 
 afterEach(() => {
   document.body.replaceChildren()
+  for (const uid of ['01OWN', '01MASK']) { const staged = StagedDecisions.of(uid); staged.delete(...staged.all().map(item => `${item.fiber}::${item.id}`)) }
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
 })
 
-describe('DocumentBridge decision messages', () => {
-  it('validates bounded decision:set, clear, submit and hydrate envelopes', () => {
-    expect(documentMessage(envelope('decision:set', { id: 'cut', choice: 'kmax-0.3', label: 'Use kmax 0.3', kind: 'choice', mode: 'default-go', default: false }))).toBe(true)
-    expect(documentMessage(envelope('decision:set', { id: 'rosin', choice: '68', value: 68, kind: 'taste' }))).toBe(true)
-    expect(documentMessage(envelope('decision:set', { id: 'claim', choice: 'challenge', kind: 'challenge', fiber: 'other-fiber', note: 'Check prior' }))).toBe(true)
-    expect(documentMessage(envelope('decision:set', { id: '', choice: 'a' }))).toBe(false)
-    expect(documentMessage(envelope('decision:set', { id: 'cut', choice: 'a', kind: 'bogus' }))).toBe(false)
-    expect(documentMessage(envelope('decision:set', { id: 'cut', choice: 'a', extra: 1 }))).toBe(false)
-    expect(documentMessage(envelope('decision:clear', { id: 'cut', fiber: 'other' }))).toBe(true)
-    expect(documentMessage(envelope('decision:clear', { id: '' }))).toBe(false)
-    expect(documentMessage(envelope('decision:submit', { note: 'Ship it' }))).toBe(true)
-    expect(documentMessage(envelope('decision:submit', {}))).toBe(true)
-    expect(documentMessage(envelope('decision:hydrate', {
-      items: [{ id: 'cut', choice: 'kmax-0.3', kind: 'choice', delivered: true, at: 1700000000000 }],
-      ownFiber: '01OWNFIBER',
-    }))).toBe(true)
-    expect(documentMessage(envelope('decision:hydrate', { items: Array(201).fill({ id: 'x', choice: 'y' }) }))).toBe(false)
-  })
+const card = (id: string, uid: string, originId = 'local'): KanbanCard => ({
+  id, uid, name: id, originId, column: 'inFlight', status: 'active', path: `${id}.md`,
+  createdAt: '2026-12-30T00:00:00Z', modifiedAt: '2026-12-31T00:00:00Z',
+} as KanbanCard)
 
-  it('recognizes /decide as a board page href so framed tapestries do not treat it as a local file', () => {
-    expect(isPageHref('/decide')).toBe(true)
-    expect(isPageHref('/decide?mode=tension')).toBe(true)
-    expect(isPageHref('/decide#top')).toBe(true)
-    expect(linkedFile({ owner: 'local', path: '/loom/work/tapestry.html' }, '/decide', 'http://127.0.0.1:4000/')).toBeUndefined()
-  })
-
-  it('hydrates explicit own-fiber data-fiber buttons and never auto-submits on iframe decision:submit', async () => {
-    const html = '<!doctype html><html><head></head><body><button data-shuttle-decide="meta" data-fiber="01OWNUID" data-value="keep">Keep</button></body></html>'
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(html, { status: 200, headers: { 'content-type': 'text/html' } })))
-    const submitSpy = vi.fn().mockResolvedValue(undefined)
-    const crossItems = Array.from({ length: 205 }, (_, i) => ({
-      id: `other-${i}`, choice: 'yes', kind: 'choice' as const, at: 1000 + i, fiber: `01OTHER${i}`,
-    }))
-    const ownItem = { id: 'meta', choice: 'keep', kind: 'choice' as const, delivered: true, at: 2000 }
-    const viewerHost: HtmlViewerHost = {
-      embeddedMediaViewers: new WeakMap(),
-      embeddedPlayers: new Set(),
-      players: new Set(),
-      liveViewSubscriptions: new WeakMap(),
-      viewerDisposers: new WeakMap(),
-      pauseOtherPlayers: vi.fn(),
-      loadingVeil: () => document.createElement('div'),
-      showLoadError: vi.fn(),
-    }
-    const wrap = buildHtmlViewer('', '/api/v1/file?path=/loom/tapestry.html&origin=local', '/loom/tapestry.html', 'local', viewerHost, undefined, {
-      active: true,
-      decisions: {
-        fiber: '01OWNUID',
-        label: 'own-fiber',
-        hydrated: () => [...crossItems, ownItem],
-        submit: submitSpy,
-      },
-    })
-    document.body.append(wrap)
-    const iframe = await vi.waitFor(() => {
-      const el = wrap.querySelector('iframe')
-      expect(el).not.toBeNull()
-      return el!
-    })
-    const postSpy = vi.fn()
-    const fakeWin = { postMessage: postSpy } as unknown as Window
-    Object.defineProperty(iframe, 'contentWindow', { configurable: true, value: fakeWin })
-
-    // Simulate iframe ready -> host hydrates with own-fiber item prioritized ahead of 200 cap.
-    window.dispatchEvent(new MessageEvent('message', {
-      source: fakeWin,
-      data: envelope('ready', { media: false }),
-    }))
-    const hydrateMsg = postSpy.mock.calls.map(c => c[0]).find(m => m?.type === 'decision:hydrate')
-    expect(hydrateMsg).toBeDefined()
-    expect(hydrateMsg.payload.ownFiber).toBe('01OWNUID')
-    expect(hydrateMsg.payload.items).toHaveLength(200)
-    expect(hydrateMsg.payload.items[0]).toMatchObject({ id: 'meta', choice: 'keep' })
-
-    // Stage a decision and send decision:submit from the iframe: must focus Send button, never auto-submit.
-    window.dispatchEvent(new MessageEvent('message', {
-      source: fakeWin,
-      data: envelope('decision:set', { id: 'meta', choice: 'flip', label: 'Flip' }),
-    }))
-    window.dispatchEvent(new MessageEvent('message', {
-      source: fakeWin,
-      data: envelope('decision:submit', { note: 'Check this first' }),
-    }))
-    expect(submitSpy).not.toHaveBeenCalled()
-    const sendBtn = wrap.querySelector<HTMLButtonElement>('.ws-dt-send')!
-    expect(document.activeElement).toBe(sendBtn)
-    expect(sendBtn.dataset.attention).toBe('true')
-    expect(wrap.querySelector<HTMLInputElement>('.ws-dt-note')!.value).toContain('Check this first')
-    viewerHost.viewerDisposers.get(wrap)?.()
-  })
-
-  it('skips decision hydration and keeps tray read-only for received-posts pages', async () => {
-    const html = '<!doctype html><html><head></head><body><button data-shuttle-decide="x" data-value="y">Y</button></body></html>'
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(html, { status: 200, headers: { 'content-type': 'text/html' } })))
-    const submitSpy = vi.fn().mockResolvedValue(undefined)
-    const viewerHost: HtmlViewerHost = {
-      embeddedMediaViewers: new WeakMap(),
-      embeddedPlayers: new Set(),
-      players: new Set(),
-      liveViewSubscriptions: new WeakMap(),
-      viewerDisposers: new WeakMap(),
-      pauseOtherPlayers: vi.fn(),
-      loadingVeil: () => document.createElement('div'),
-      showLoadError: vi.fn(),
-    }
-    const wrap = buildHtmlViewer('', '/api/v1/file?path=/data/received-posts/1/tapestry.html&origin=local', '/data/received-posts/1/tapestry.html', 'local', viewerHost, undefined, {
-      active: true,
-      decisions: {
-        fiber: '01OWNUID',
-        label: 'peer',
-        hydrated: () => [{ id: 'x', choice: 'y', kind: 'choice', at: 1000 }],
-        submit: submitSpy,
-      },
-    })
-    document.body.append(wrap)
-    const iframe = await vi.waitFor(() => {
-      const el = wrap.querySelector('iframe')
-      expect(el).not.toBeNull()
-      return el!
-    })
-    const postSpy = vi.fn()
-    const fakeWin = { postMessage: postSpy } as unknown as Window
-    Object.defineProperty(iframe, 'contentWindow', { configurable: true, value: fakeWin })
-    window.dispatchEvent(new MessageEvent('message', {
-      source: fakeWin,
-      data: envelope('ready', { media: false }),
-    }))
-    expect(postSpy.mock.calls.some(c => c[0]?.type === 'decision:hydrate')).toBe(false)
-    window.dispatchEvent(new MessageEvent('message', {
-      source: fakeWin,
-      data: envelope('decision:set', { id: 'x', choice: 'y' }),
-    }))
-    expect(wrap.textContent).toContain('Read-only')
-    expect(submitSpy).not.toHaveBeenCalled()
-    viewerHost.viewerDisposers.get(wrap)?.()
-  })
-
-  it('hydrates DOM buttons with explicit own data-fiber in the injected bridge runtime', () => {
-    const html = withWorkspaceKeyBridge('<!doctype html><html><head></head><body></body></html>')
-    const match = html.match(/<script data-shuttle-workspace-bridge>([\s\S]*?)<\/script>/)
-    expect(match).not.toBeNull()
-    document.body.innerHTML = [
-      '<button id="explicit" data-shuttle-decide="meta" data-fiber="01OWNUID" data-value="keep">Keep</button>',
-      '<button id="implicit" data-shuttle-decide="meta" data-value="keep">Keep implicit</button>',
-      '<button id="other" data-shuttle-decide="meta" data-fiber="01OTHERUID" data-value="keep">Other</button>',
-    ].join('')
-    const sent: unknown[] = []
-    const origParent = window.parent
-    const fakeParent = { postMessage: (msg: unknown) => sent.push(msg) } as unknown as Window
-    Object.defineProperty(window, 'parent', { configurable: true, value: fakeParent })
-    try {
-      // Execute the serialized bridge script in the test document.
-      ;(0, eval)(match![1])
-      window.dispatchEvent(new MessageEvent('message', {
-        source: fakeParent,
-        data: envelope('decision:hydrate', {
-          ownFiber: '01OWNUID',
-          items: [{ id: 'meta', choice: 'keep', kind: 'choice', delivered: true }],
-        }),
-      }))
-      expect(document.getElementById('explicit')!.getAttribute('data-shuttle-selected')).toBe('true')
-      expect(document.getElementById('explicit')!.getAttribute('data-shuttle-delivered')).toBe('true')
-      expect(document.getElementById('implicit')!.getAttribute('data-shuttle-selected')).toBe('true')
-      expect(document.getElementById('other')!.getAttribute('data-shuttle-selected')).toBe('false')
-    } finally {
-      Object.defineProperty(window, 'parent', { configurable: true, value: origParent })
-    }
-  })
-
-  it('orders own-fiber decisions before cross-fiber decisions in createDecisionHost', () => {
-    const board = new BoardFeed('')
-    board.applyDecisions('01OTHER', [{ id: 'o1', choice: 'a', kind: 'choice', at: 100 }])
-    board.applyDecisions('01OWN', [{ id: 'm1', choice: 'b', kind: 'choice', at: 200 }])
-    const ownCard = {
-      id: 'work/own', uid: '01OWN', name: 'Own', originId: 'local',
-      column: 'inFlight', status: 'active', path: 'work/own.md',
-      createdAt: '2026-12-30T00:00:00Z', modifiedAt: '2026-12-31T00:00:00Z',
-    } as KanbanCard
-    const host = createDecisionHost({ base: '', card: ownCard, board })
-    const items = host.hydrated()
-    expect(items[0]).toMatchObject({ id: 'm1', choice: 'b' })
-    expect(items[0].fiber).toBeUndefined()
-    expect(items[1]).toMatchObject({ id: 'm1', choice: 'b', fiber: 'work/own' })
-    expect(items[2]).toMatchObject({ id: 'o1', choice: 'a', fiber: '01OTHER' })
-  })
-
-  it('injects window.shuttle and declarative bindings into framed HTML', () => {
-    const html = withWorkspaceKeyBridge('<!doctype html><html><head></head><body><button data-shuttle-decide="cut" data-value="b">Pick B</button></body></html>')
-    expect(html).toContain('data-shuttle-workspace-bridge')
-    expect(html).toContain('installDecisionBridge')
-  })
-})
+/** A page of `work/survey` whose cards may speak to `work/mask`, over a daemon that answers `/decide` with `answer`. */
+function page(answer: (fiber: string) => Response = () => Response.json({ ok: true, delivered: true })) {
+  const posted: Array<Record<string, unknown>> = []
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (!url.endsWith('/api/v1/decide')) return new Response('<!doctype html><p>A page</p>', { headers: { 'content-type': 'text/html' } })
+    const body = JSON.parse(String(init?.body)) as { fiber_id: string }
+    posted.push(body)
+    return answer(body.fiber_id)
+  }))
+  const own = card('work/survey', '01OWN'), mask = card('work/mask', '01MASK', 'remote')
+  const board = new BoardFeed('')
+  const host = createDecisionHost({ base: '', card: own, board, cards: () => [own, mask] })
+  const open = (readOnly = false) => {
+    const onChange = vi.fn(), tray = new DecisionTray(host, { readOnly, onChange })
+    document.body.append(tray.el)
+    return { tray, onChange }
+  }
+  return { posted, board, host, open }
+}
+const notes = (tray: DecisionTray) => [...tray.el.querySelectorAll<HTMLTextAreaElement>('textarea')]
+const type = (note: HTMLTextAreaElement, text: string) => { note.value = text; note.dispatchEvent(new Event('input')) }
 
 describe('DecisionTray', () => {
-  it('stages decisions, shows cross-fiber targets, quotes challenges, and submits grouped by fiber', async () => {
-    const onSubmit = vi.fn().mockResolvedValue(undefined)
-    const onClear = vi.fn()
-    const onChallenge = vi.fn()
-    const tray = new DecisionTray({ fiber: 'main-uid', label: 'survey', onSubmit, onClear, onChallenge })
-    document.body.append(tray.el)
+  it('sends each card its own comment, to its own thread', async () => {
+    const { posted, open } = page(), { tray } = open()
     expect(tray.el.hidden).toBe(true)
-
-    tray.stage({ id: 'ia', choice: 'piecewise', label: 'Switch to piecewise IA', kind: 'choice', mode: 'default-go' })
-    tray.stage({ id: 'mask', choice: 'ellipses', label: 'Use ellipses', kind: 'choice', fiber: 'other/lens-mask' })
-    expect(tray.el.hidden).toBe(false)
-    expect(tray.count).toBe(2)
-    expect(tray.el.textContent).toContain('→ lens-mask')
-    expect(tray.el.textContent).toContain('Send to 2 threads')
-
-    tray.stage({ id: 'premise', choice: 'challenge', label: 'Mock changed post-hoc', note: 'Mock changed post-hoc', kind: 'challenge' })
-    expect(onChallenge).toHaveBeenCalledWith('Mock changed post-hoc', 'main-uid')
-    expect(tray.el.querySelector<HTMLInputElement>('.ws-dt-note')!.value).toContain('> Mock changed post-hoc')
-
-    await tray.submit()
-    expect(onSubmit).toHaveBeenCalledOnce()
-    const groups = onSubmit.mock.calls[0][0] as Array<{ fiber: string; decisions: unknown[] }>
-    expect(groups.map(g => g.fiber).sort()).toEqual(['main-uid', 'other/lens-mask'])
-    expect(tray.count).toBe(0)
+    tray.stage({ id: 'ia', choice: 'spline', label: 'Use the spline', kind: 'choice' })
+    tray.stage({ id: 'mask', choice: 'ellipses', label: 'Use ellipses', kind: 'choice', fiber: 'work/mask' })
+    const [ia, mask] = notes(tray)
+    type(ia, 'check z = 1.2')
+    type(mask, 'either shape works')
+    expect(tray.el.textContent).toContain('→ mask')
+    await tray.send()
+    expect(posted).toEqual([
+      expect.objectContaining({ fiber_id: '01OWN', decisions: [{ id: 'ia', choice: 'spline', label: 'Use the spline', kind: 'choice', note: 'check z = 1.2' }] }),
+      expect.objectContaining({ fiber_id: '01MASK', origin: 'remote', page: 'survey', decisions: [{ id: 'mask', choice: 'ellipses', label: 'Use ellipses', kind: 'choice', note: 'either shape works' }] }),
+    ])
+    expect(posted[0]).not.toHaveProperty('page')
+    expect(notes(tray)).toHaveLength(0)
     tray.dispose()
   })
 
-  it('refuses writes on read-only received collaborator pages', async () => {
-    const onSubmit = vi.fn().mockResolvedValue(undefined)
-    const tray = new DecisionTray({ fiber: 'main-uid', label: 'survey', readOnly: true, onSubmit })
-    document.body.append(tray.el)
-    tray.stage({ id: 'ia', choice: 'piecewise', label: 'Switch', kind: 'choice' })
-    expect(tray.count).toBe(0)
-    expect(tray.el.textContent).toContain('Read-only')
-    await tray.submit()
-    expect(onSubmit).not.toHaveBeenCalled()
+  it('takes a comment on a card with nothing picked, and keeps it when a choice follows', async () => {
+    const { posted, open } = page(), { tray } = open()
+    tray.comment({ id: 'mask', label: 'Circles or ellipses?' })
+    expect(document.activeElement).toBe(notes(tray)[0])
+    await tray.send()
+    expect(posted).toHaveLength(0)
+    type(notes(tray)[0], 'mask them all')
+    tray.stage({ id: 'mask', choice: 'circles', label: 'Keep circles', kind: 'choice' })
+    expect(notes(tray)).toHaveLength(1)
+    await tray.send()
+    expect(posted[0].decisions).toEqual([{ id: 'mask', choice: 'circles', label: 'Keep circles', kind: 'choice', note: 'mask them all' }])
+    tray.dispose()
+  })
+
+  it('holds a challenge until it says what is doubted', async () => {
+    const { posted, open } = page(), { tray } = open()
+    tray.stage({ id: 'ia', choice: 'challenge', label: 'Linear fits without bias', kind: 'challenge' })
+    tray.stage({ id: 'cut', choice: '0.3', label: 'kmax 0.3' })
+    await tray.send()
+    expect(posted.map(body => body.decisions)).toEqual([[{ id: 'cut', choice: '0.3', label: 'kmax 0.3' }]])
+    expect(notes(tray)).toHaveLength(1)
+    type(notes(tray)[0], 'not on the new skies')
+    await tray.send()
+    expect(posted[1].decisions).toEqual([expect.objectContaining({ id: 'ia', kind: 'challenge', note: 'not on the new skies' })])
+    tray.dispose()
+  })
+
+  it('comments on a choice already sent without withdrawing it', () => {
+    const { board, open } = page(), { tray } = open()
+    board.applyDecisions('01OWN', [{ id: 'ia', choice: 'linear', label: 'Keep linear', note: 'an earlier word', kind: 'choice', delivered: true, at: 1 }])
+    tray.comment({ id: 'ia', label: 'Which model?' })
+    expect(tray.page()).toEqual([expect.objectContaining({ id: 'ia', choice: 'linear', delivered: false })])
+    expect(notes(tray)[0].value).toBe('')
+    tray.dispose()
+  })
+
+  it('keeps the rows of a thread that could not be reached, and only those', async () => {
+    const { posted, open } = page(fiber => fiber === '01MASK' ? Response.json({ error: 'remote is down' }, { status: 502 }) : Response.json({ ok: true, delivered: true }))
+    const { tray } = open()
+    tray.stage({ id: 'ia', choice: 'spline', label: 'Use the spline' })
+    tray.stage({ id: 'mask', choice: 'ellipses', label: 'Use ellipses', fiber: '01MASK' })
+    await tray.send()
+    expect(tray.el.textContent).toContain('remote is down')
+    expect([...tray.el.querySelectorAll('.ws-dt-text')].map(el => el.textContent)).toEqual(['Use ellipses'])
+    await tray.send()
+    expect(posted.map(body => body.fiber_id)).toEqual(['01OWN', '01MASK', '01MASK'])
+    tray.dispose()
+  })
+
+  it('keeps what is not sent when the page is left, and shows it in every viewer', () => {
+    const { open } = page(), first = open()
+    first.tray.comment({ id: 'mask' })
+    type(notes(first.tray)[0], 'half a thought')
+    first.tray.dispose()
+    const again = open(), beside = open()
+    expect(notes(again.tray)[0].value).toBe('half a thought')
+    type(notes(again.tray)[0], 'a whole thought')
+    expect(notes(beside.tray)[0].value).toBe('a whole thought')
+    expect(JSON.parse(localStorage.getItem('shuttle:staged:01OWN')!)).toEqual([expect.objectContaining({ id: 'mask', note: 'a whole thought' })])
+    again.tray.dispose(); beside.tray.dispose()
+  })
+
+  it('answers nothing on a page someone else sent', () => {
+    const { open } = page(), { tray } = open(true)
+    tray.stage({ id: 'ia', choice: 'spline' })
+    tray.comment({ id: 'ia' })
+    expect(notes(tray)).toHaveLength(0)
+    expect(tray.el.textContent).toContain('someone else')
     tray.dispose()
   })
 })
 
-describe('extractTensions', () => {
-  const card = (id: string, uid: string): KanbanCard => ({
-    id, uid, name: id, originId: 'local', column: 'inFlight', status: 'active',
-    path: `${id}.md`, createdAt: '2026-12-30T00:00:00Z', modifiedAt: '2026-12-31T00:00:00Z',
-  } as KanbanCard)
+describe('an interactive page in its viewer', () => {
+  it('bounds what a page may ask for', () => {
+    expect(documentMessage(envelope('decision:set', { id: 'cut', choice: '0.3', label: 'kmax 0.3', value: 0.3, kind: 'taste', fiber: 'work/mask' }))).toBe(true)
+    expect(documentMessage(envelope('decision:comment', { id: 'cut', label: 'Which cut?' }))).toBe(true)
+    expect(documentMessage(envelope('decision:clear', { id: 'cut' }))).toBe(true)
+    // The words are the human's: a page cannot write a note or send.
+    expect(documentMessage(envelope('decision:set', { id: 'cut', choice: 'a', note: 'I agree' }))).toBe(false)
+    expect(documentMessage(envelope('decision:submit', {}))).toBe(false)
+    for (const bad of [{ id: '', choice: 'a' }, { id: 'cut', choice: 'a', kind: 'bogus' }, { id: 'cut', choice: 'a'.repeat(257) }]) expect(documentMessage(envelope('decision:set', bad))).toBe(false)
+  })
 
-  it('surfaces explicit corrections, read-time retractions, buried forks, and decisions', () => {
-    const c1 = card('work/spectrum-fit', 'uid-1')
-    const c2 = card('work/lens-mask', 'uid-2')
-    const tensions = extractTensions({
-      cards: [c1, c2],
-      records: [
-        { id: 'r1', kind: 'post', timestamp: 1000, fiber: 'uid-1', text: 'All four validation tests pass.' },
-        { id: 'r2', kind: 'post', timestamp: 2000, fiber: 'uid-1', corrects: 'r1', text: 'Correction: recovery was run on 5x2pt only.' },
-        { id: 'r3', kind: 'post', timestamp: 3000, fiber: 'uid-2', text: 'Most arguable choice: plain circles vs fitted ellipses. Choice is yours.' },
-      ],
-      supersededBy: { r1: 'r2' },
-      decisions: {
-        'uid-2': { masks: { id: 'masks', choice: 'ellipses', label: 'Use fitted ellipses', kind: 'choice', delivered: true, at: 5000 } },
-      },
-    })
-    expect(tensions.map(t => t.kind)).toEqual(['decision', 'fork', 'correction'])
-    expect(tensions.find(t => t.kind === 'correction')?.priorText).toContain('All four validation tests pass')
+  it('shows the page what is staged over what was sent, and never sends for it', async () => {
+    const { posted, board, host } = page()
+    const viewerHost: HtmlViewerHost = {
+      embeddedMediaViewers: new WeakMap(), embeddedPlayers: new Set(), players: new Set(), liveViewSubscriptions: new WeakMap(), viewerDisposers: new WeakMap(),
+      pauseOtherPlayers: vi.fn(), loadingVeil: () => document.createElement('div'), showLoadError: vi.fn(),
+    }
+    board.applyDecisions('01OWN', [{ id: 'ia', choice: 'linear', kind: 'choice', delivered: true, at: 1 }])
+    const wrap = buildHtmlViewer('', '/api/v1/file?path=/loom/tapestry.html&origin=local', '/loom/tapestry.html', 'local', viewerHost, undefined, { active: true, decisions: host })
+    document.body.append(wrap)
+    const iframe = await vi.waitFor(() => wrap.querySelector('iframe') ?? expect.fail('no frame'))
+    const heard = vi.fn(), frame = { postMessage: heard } as unknown as Window
+    Object.defineProperty(iframe, 'contentWindow', { configurable: true, value: frame })
+    const say = (kind: string, payload: Record<string, unknown>) => window.dispatchEvent(new MessageEvent('message', { source: frame, data: envelope(kind, payload) }))
+    const shown = () => heard.mock.calls.map(call => call[0]).filter(message => message.type === 'decision:state').at(-1)?.payload.items
+    say('ready', { media: false })
+    expect(shown()).toEqual([expect.objectContaining({ id: 'ia', choice: 'linear', delivered: true, fibers: ['', '01OWN', 'work/survey'] })])
+    say('decision:set', { id: 'ia', choice: 'spline', kind: 'choice' })
+    expect(shown()).toEqual([expect.objectContaining({ id: 'ia', choice: 'spline', delivered: false })])
+    // A board poll in between leaves the unsent choice on the page.
+    board.applyDecisions('01MASK', [{ id: 'mask', choice: 'a', kind: 'choice', delivered: true, at: 2 }])
+    expect(shown()[0]).toMatchObject({ id: 'ia', choice: 'spline' })
+    expect(posted).toHaveLength(0)
+    viewerHost.viewerDisposers.get(wrap)?.()
+  })
+
+  it('makes cards answerable once the board answers, each with a Comment button', () => {
+    const script = withWorkspaceKeyBridge('<!doctype html><html><head></head><body></body></html>').match(/<script data-shuttle-workspace-bridge>([\s\S]*?)<\/script>/)![1]
+    document.body.innerHTML = `
+      <section data-shuttle-fiber="work/mask"><h2>Circles or ellipses?</h2>
+        <button id="circles" data-shuttle-decide="mask" data-value="circles">Circles</button><button id="ellipses" data-shuttle-decide="mask" data-value="ellipses">Ellipses</button>
+        <input type="range" data-shuttle-decide="tilt" value="40"></section>
+      <section><button id="own" data-shuttle-decide="mask" data-value="circles">Mine</button><button data-shuttle-comment="mask">Say more</button></section>`
+    const sent: Array<{ type: string; payload: Record<string, unknown> }> = []
+    const parent = window.parent, board = { postMessage: (message: never) => sent.push(message) } as unknown as Window
+    Object.defineProperty(window, 'parent', { configurable: true, value: board })
+    try {
+      ;(0, eval)(script)
+      const added = () => [...document.querySelectorAll('[data-shuttle-comment]')].map(el => el.textContent)
+      expect(added()).toEqual(['Say more'])
+      const state = (items: unknown[]) => window.dispatchEvent(new MessageEvent('message', { source: board, data: envelope('decision:state', { items }) }))
+      const item = { id: 'mask', choice: 'circles', delivered: true, fibers: ['01MASK', 'work/mask'] }
+      state([item]); state([item])
+      expect(added()).toEqual(['Comment', 'Say more'])
+      const selected = (id: string) => document.getElementById(id)!.getAttribute('data-shuttle-selected')
+      expect([selected('circles'), selected('ellipses'), selected('own')]).toEqual(['true', 'false', 'false'])
+      document.querySelector<HTMLElement>('section [data-shuttle-comment]')!.click()
+      document.getElementById('ellipses')!.click()
+      expect(sent.filter(message => message.type.startsWith('decision:')).map(message => [message.type, JSON.parse(JSON.stringify(message.payload))])).toEqual([
+        ['decision:comment', { id: 'mask', label: 'Circles or ellipses?', fiber: 'work/mask' }],
+        ['decision:set', { id: 'mask', choice: 'ellipses', label: 'Ellipses', kind: 'choice', fiber: 'work/mask' }],
+      ])
+    } finally {
+      Object.defineProperty(window, 'parent', { configurable: true, value: parent })
+    }
   })
 })
 
-describe('BoardFeed, DecidePage and FleetPulse', () => {
+describe('BoardFeed and FleetPulse', () => {
   it('prunes cleared decisions on BoardFeed poll and preserves them on unresolved family replies', async () => {
     let reply: Record<string, unknown> = {
       records: [],
@@ -313,60 +239,6 @@ describe('BoardFeed, DecidePage and FleetPulse', () => {
     }
     feed.readBoard()
     await vi.waitFor(() => expect(Object.keys(feed.decisionsFor('uid-1'))).toEqual(['d2']))
-  })
-
-  it('DecidePage falls back to All without rendering 1 / 0 when a lane empties', async () => {
-    const mkCard = (id: string, uid: string, channel: string): KanbanCard => ({
-      id, uid, name: id, originId: 'local', column: 'inFlight', status: 'active',
-      path: `${id}.md`, createdAt: '2026-12-30T00:00:00Z', modifiedAt: '2026-12-31T00:00:00Z',
-      turn: { turn: 'none' },
-      shuttleChannel: channel,
-      ask: { text: `Question for ${id}`, at: '2026-12-31T10:00:00Z' },
-    } as unknown as KanbanCard)
-    const c1 = mkCard('alpha/one', 'uid-a', 'alpha')
-    const c2 = mkCard('beta/two', 'uid-b', 'beta')
-    const board = new BoardFeed('')
-    const listeners = new Set<() => void>()
-    let cards: KanbanCard[] = [c1, c2]
-    const fakeFeed = {
-      loaded: true,
-      failure: null,
-      get cards() { return cards },
-      board,
-      sends: { sends: () => [] },
-      index: { parentOf: () => undefined },
-      subscribe: (cb: () => void) => { listeners.add(cb); return () => listeners.delete(cb) },
-      refresh: vi.fn(),
-    } as unknown as PageFeed
-
-    const fetchMock = vi.fn().mockImplementation(async (input: RequestInfo | URL) => {
-      const url = String(input)
-      if (url.includes('/api/v1/pulse')) {
-        return new Response(JSON.stringify({
-          hosts: { up: 1, total: 1, skewed: [], unreachable: [] },
-          workers: { working: 1, idle: 0, blocked: 0, awaiting_review: 0, orchestrator_review: 0 },
-          attention: { asks: 1, waiting: 1, human_6h: 1, total_6h: 1 },
-          fuel: { claude: null, antigravity: null, copilot: null, checked_at: null },
-        }), { status: 200, headers: { 'content-type': 'application/json' } })
-      }
-      return new Response(JSON.stringify({ fibers: [], files: [] }), { status: 200, headers: { 'content-type': 'application/json' } })
-    })
-    vi.stubGlobal('fetch', fetchMock)
-
-    const page = new DecidePage(fakeFeed, { base: '', route: { kind: 'decide' } as never, navigate: vi.fn() })
-    document.body.append(page.el)
-
-    // Switch to the second channel lane, then remove its card so the lane empties and falls back to All.
-    const laneButtons = [...page.el.querySelectorAll<HTMLButtonElement>('.pg-dc-lane')]
-    const betaLane = laneButtons.find(b => b.textContent?.includes('beta'))!
-    betaLane.click()
-    expect(page.el.querySelector('.pg-dc-pos')?.textContent).toBe('1 / 1')
-
-    cards = [c1]
-    for (const cb of listeners) cb()
-    expect(page.el.querySelector('.pg-dc-pos')?.textContent).toBe('1 / 1')
-    expect(page.el.querySelector('.pg-dc-slug')?.textContent).toBe('one')
-    page.dispose()
   })
 
   it('renders 4 ambient chips and highlights low fuel in amber', async () => {

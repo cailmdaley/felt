@@ -3,7 +3,7 @@ import { ATTENTION_ORDER, attentionOf, lastActive, type Waits } from '../attenti
 import { readBy, type BoardRecord, type ReadMark } from '../boardFeed.js'
 import { fiberOf, groups, kindWord, type Entry, type Item, type Station } from '../channels.js'
 import { openActionMenu } from '../conversationMenu.js'
-import type { BoardOption, DecisionBridgeHost, StoredDecision } from '../decisions.js'
+import type { BoardOption, DecisionHost, StoredDecision } from '../decisions.js'
 import { CARD_PX, foldPx, PageCard, PREVIEW_GAP, previewsHeight, Unfold, type UnfoldFile } from '../elements/filePreview.js'
 import { post } from '../elements/post.js'
 import { doing, threadRow } from '../elements/threadRow.js'
@@ -118,7 +118,7 @@ export interface ChannelStreamHost {
   /** Invoked when the human selects an inline choice or challenges the premise. */
   onChoose?(item: Item, option: BoardOption | 'challenge'): Promise<void> | void
   /** Decision bridge host when HTML tapestries unfold inline inside Posts. */
-  decisionsFor?(card: KanbanCard): DecisionBridgeHost | undefined
+  decisionsFor?(card: KanbanCard): DecisionHost | undefined
 }
 
 export interface ChannelStreamInput {

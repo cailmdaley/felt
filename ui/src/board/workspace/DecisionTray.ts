@@ -1,250 +1,227 @@
-import { decisionKey, decisionSummary, type DecisionInput } from '../decisions.js'
+import { decisionKey, decisionSummary, StagedDecisions, type DecisionHost, type DecisionInput, type StagedDecision } from '../decisions.js'
 import './DecisionTray.css'
 
-export interface DecisionTrayOptions {
-  /** Default target fiber when an item omits `fiber`. */
-  fiber: string
-  /** Display label for the default target fiber (e.g. its slug). */
-  label: string
-  /** Collaborator-received files stay strictly read-only. */
-  readOnly?: boolean
-  /** Persist & deliver staged decisions grouped by target fiber. */
-  onSubmit(groups: Array<{ fiber: string; decisions: DecisionInput[] }>, note: string): Promise<void>
-  /** Called whenever a staged item is removed or cleared so the iframe reflects it. */
-  onClear?(id: string, fiber?: string): void
-  /** Called when a challenge premise click wants to focus the host composer instead or alongside the tray. */
-  onChallenge?(claim: string, fiber: string): void
+/** A decision as the page's cards show it: `fibers` are the names the page may know its thread by. */
+export type PageDecision = Pick<DecisionInput, 'id' | 'choice' | 'label' | 'value' | 'note' | 'kind'> & { delivered: boolean; fibers: string[] }
+/** What a page asks for: `fiber` is the thread as the page names it. */
+export type PageRequest = DecisionInput & { fiber?: string }
+
+interface Row {
+  el: HTMLElement
+  text: HTMLElement
+  target: HTMLElement
+  note: HTMLTextAreaElement
 }
 
+const PAGE_LIMIT = 200
+
 /**
- * Host-owned vellum tray at the foot of an interactive HTML tapestry viewer.
- * Shows staged decisions, explicit target badges for cross-fiber cards, an
- * optional note/challenge box, Clear, and Send (⌘↵). Because this DOM lives in
- * the trusted host rather than the sandboxed iframe, a page cannot spoof or
- * auto-submit without explicit human action.
+ * What the human has picked or is writing on an interactive page, at the foot
+ * of its viewer: one row per card, each with its own comment and the thread it
+ * goes to. It belongs to the board and not to the page, so a page can offer a
+ * choice but only the human's press here sends one.
  */
 export class DecisionTray {
   readonly el = document.createElement('div')
   private readonly list = document.createElement('div')
-  private readonly noteRow = document.createElement('div')
-  private readonly noteInput = document.createElement('input')
-  private readonly bar = document.createElement('div')
   private readonly status = document.createElement('span')
   private readonly clearBtn = document.createElement('button')
   private readonly sendBtn = document.createElement('button')
-  private readonly staged = new Map<string, DecisionInput>()
-  private readonly opts: DecisionTrayOptions
-  private busy = false
-  private receiptTimer: number | undefined
-  private attentionTimer: number | undefined
+  private readonly rows = new Map<string, Row>()
+  private readonly staged: StagedDecisions
+  private readonly host: DecisionHost
+  private readonly opts: { readOnly?: boolean; onChange(): void }
+  private readonly stops: Array<() => void>
+  private sending = false
+  private message = ''
+  private messageTimer: number | undefined
 
-  constructor(opts: DecisionTrayOptions) {
+  /** `onChange` hears that what the page should show has changed. A `readOnly` page is someone else's: nothing on it can be sent. */
+  constructor(host: DecisionHost, opts: { readOnly?: boolean; onChange(): void }) {
+    this.host = host
     this.opts = opts
+    this.staged = StagedDecisions.of(host.own.uid)
     this.el.className = 'ws-decision-tray'
     this.el.dataset.part = 'decision-tray'
     this.el.setAttribute('role', 'region')
-    this.el.setAttribute('aria-label', 'Staged decisions')
-    this.el.hidden = true
-
-    this.list.className = 'ws-dt-chips'
-    this.noteRow.className = 'ws-dt-note-row'
-    this.noteInput.type = 'text'
-    this.noteInput.className = 'ws-dt-note'
-    this.noteInput.placeholder = 'Add a note or nuance before sending…'
-    this.noteInput.setAttribute('aria-label', 'Decision note')
-    this.noteInput.addEventListener('keydown', event => {
-      if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
-        event.preventDefault()
-        void this.submit()
-      } else if (event.key === 'Escape') {
-        this.noteInput.blur()
-      }
-      event.stopPropagation()
-    })
-    this.noteRow.append(this.noteInput)
-
-    this.bar.className = 'ws-dt-bar'
+    this.el.setAttribute('aria-label', 'Not sent yet')
+    this.list.className = 'ws-dt-rows'
+    const bar = document.createElement('div')
+    bar.className = 'ws-dt-bar'
     this.status.className = 'ws-dt-status'
     this.status.setAttribute('aria-live', 'polite')
-
-    this.clearBtn.type = 'button'
-    this.clearBtn.className = 'ws-dt-btn ws-dt-clear'
+    this.clearBtn.type = this.sendBtn.type = 'button'
+    this.clearBtn.className = 'ws-dt-btn'
     this.clearBtn.textContent = 'Clear'
-    this.clearBtn.addEventListener('click', () => this.clearAll())
-
-    this.sendBtn.type = 'button'
+    this.clearBtn.addEventListener('click', () => this.staged.delete(...this.staged.all().map(keyOf)))
     this.sendBtn.className = 'ws-dt-btn ws-dt-send'
-    this.sendBtn.addEventListener('click', () => { void this.submit() })
-
-    this.bar.append(this.status, this.clearBtn, this.sendBtn)
-    this.el.append(this.list, this.noteRow, this.bar)
+    this.sendBtn.addEventListener('click', () => { void this.send() })
+    bar.append(this.status, this.clearBtn, this.sendBtn)
+    this.el.append(this.list, bar)
+    this.stops = opts.readOnly ? [] : [
+      this.staged.subscribe(() => { this.render(); opts.onChange() }),
+      host.subscribe(() => opts.onChange()),
+    ]
+    this.render()
   }
 
-  get count(): number { return this.staged.size }
+  /** The page picked a choice or challenged a claim. A card keeps its comment when its choice changes. */
+  stage({ fiber, ...item }: PageRequest): void {
+    if (this.refuse()) return
+    const uid = this.host.target(fiber).uid
+    const note = this.staged.get(decisionKey(uid, item.id))?.note
+    this.staged.set({ ...item, ...(note ? { note } : {}), fiber: uid })
+    if (item.kind === 'challenge') this.write(decisionKey(uid, item.id))
+  }
 
-  /** Stage or update one decision coming from the tapestry iframe. */
-  stage(item: DecisionInput): void {
-    if (this.opts.readOnly) {
-      this.flash('Read-only received page — decisions are disabled.')
-      return
+  /** The page's card wants a comment: on what is picked there, on what was sent before, or on the card alone. */
+  comment({ id, label, fiber }: { id: string; label?: string; fiber?: string }): void {
+    if (this.refuse()) return
+    const uid = this.host.target(fiber).uid, key = decisionKey(uid, id)
+    if (!this.staged.get(key)) {
+      const sent = this.host.stored()[uid]?.[id]
+      this.staged.set(sent?.choice && sent.kind !== 'comment'
+        ? { id, choice: sent.choice, label: sent.label, value: sent.value, kind: sent.kind, mode: sent.mode, fiber: uid }
+        : { id, choice: 'comment', label, kind: 'comment', fiber: uid })
     }
-    const target = item.fiber?.trim() || undefined
-    const key = decisionKey(item.id, target)
-    this.staged.set(key, { ...item, ...(target ? { fiber: target } : {}) })
-    if (item.kind === 'challenge') {
-      const claim = (item.note || item.label || item.id).trim()
-      const quoted = `> ${claim}\n`
-      if (!this.noteInput.value.includes(claim)) {
-        this.noteInput.value = this.noteInput.value ? `${this.noteInput.value.trimEnd()} · ${quoted}` : quoted
+    this.write(key)
+  }
+
+  unstage({ id, fiber }: { id: string; fiber?: string }): void {
+    this.staged.delete(decisionKey(this.host.target(fiber).uid, id))
+  }
+
+  /** What the page's cards should show: everything sent, under everything staged; this page's own thread first. */
+  page(): PageDecision[] {
+    const own = this.host.own.uid, stored = this.host.stored()
+    const items = new Map<string, StagedDecision & { delivered: boolean }>()
+    for (const uid of [own, ...Object.keys(stored).filter(uid => uid !== own)]) {
+      for (const item of Object.values(stored[uid] ?? {})) {
+        if (item.choice) items.set(decisionKey(uid, item.id), { ...item, fiber: uid, delivered: item.delivered === true })
       }
-      this.opts.onChallenge?.(claim, target ?? this.opts.fiber)
     }
-    this.render()
-    if (item.kind === 'challenge') this.noteInput.focus()
+    const staged = this.staged.all()
+    for (const item of staged) items.delete(keyOf(item))
+    return [...staged.map(item => ({ ...item, delivered: false })), ...items.values()].slice(0, PAGE_LIMIT)
+      .map(({ id, choice, label, value, note, kind, delivered, fiber }) =>
+        ({ id, choice, label, value, note, kind, delivered, fibers: this.host.target(fiber).names }))
   }
 
-  /** Remove one staged decision. */
-  unstage(id: string, fiber?: string, notify = false): void {
-    const key = decisionKey(id, fiber?.trim() || undefined)
-    if (!this.staged.delete(key)) return
-    if (notify) this.opts.onClear?.(id, fiber)
+  /** Sends each thread its own rows. One that fails keeps its rows here, as does a card still waiting for words. */
+  async send(): Promise<void> {
+    const ready = this.ready()
+    if (this.sending || !ready.length) return
+    const threads = new Set(ready.map(item => item.fiber))
+    const failures: string[] = []
+    let sent = 0
+    this.sending = true
     this.render()
-  }
-
-  /** Clear every staged decision. */
-  clearAll(): void {
-    const items = [...this.staged.values()]
-    this.staged.clear()
-    this.noteInput.value = ''
-    for (const item of items) this.opts.onClear?.(item.id, item.fiber)
-    this.render()
-  }
-
-  /**
-   * Brings attention to the host Send button when an embedded page calls
-   * `window.shuttle.submit()`. Never auto-submits: delivery always requires an
-   * explicit human click or ⌘↵ inside the host tray.
-   */
-  focusSend(extraNote?: string): void {
-    if (this.opts.readOnly) {
-      this.flash('Read-only received page — cannot send decisions.')
-      return
+    for (const uid of threads) {
+      const target = this.host.target(uid), items = ready.filter(item => item.fiber === uid)
+      try {
+        await this.host.send(target, items.map(({ fiber: _, ...item }) => item))
+        sent += items.length
+        // A comment typed on while it was being sent stays.
+        this.staged.delete(...items.filter(item => this.staged.get(keyOf(item)) === item).map(keyOf))
+      } catch (error) {
+        failures.push(`${target.label}: ${error instanceof Error ? error.message : 'could not send'}`)
+      }
     }
-    if (!this.staged.size) return
-    const note = extraNote?.trim()
-    if (note && !this.noteInput.value.includes(note)) {
-      this.noteInput.value = this.noteInput.value ? `${this.noteInput.value.trimEnd()} · ${note}` : note
-    }
-    this.render()
-    this.el.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' })
-    this.sendBtn.focus()
-    clearTimeout(this.attentionTimer)
-    this.sendBtn.dataset.attention = 'true'
-    this.attentionTimer = window.setTimeout(() => { delete this.sendBtn.dataset.attention }, 1_500)
-  }
-
-  /** Commit all staged decisions grouped by target fiber. */
-  async submit(extraNote?: string): Promise<void> {
-    if (this.busy || !this.staged.size) return
-    if (this.opts.readOnly) {
-      this.flash('Read-only received page — cannot send decisions.')
-      return
-    }
-    const combinedNote = [this.noteInput.value.trim(), extraNote?.trim()].filter(Boolean).join(' · ')
-    const byFiber = new Map<string, DecisionInput[]>()
-    for (const item of this.staged.values()) {
-      const target = item.fiber?.trim() || this.opts.fiber
-      const list = byFiber.get(target) ?? byFiber.set(target, []).get(target)!
-      list.push(combinedNote && !item.note ? { ...item, note: combinedNote } : item)
-    }
-    const groups = [...byFiber.entries()].map(([fiber, decisions]) => ({ fiber, decisions }))
-    this.busy = true
-    this.render()
-    try {
-      await this.opts.onSubmit(groups, combinedNote)
-      const n = this.staged.size
-      this.staged.clear()
-      this.noteInput.value = ''
-      this.busy = false
-      this.flash(`Sent ${n === 1 ? '1 decision' : `${n} decisions`}`)
-    } catch (error) {
-      this.busy = false
-      this.status.textContent = error instanceof Error ? error.message : 'Could not send decisions'
-      this.render()
-    }
+    this.sending = false
+    if (failures.length) { this.say(`Not sent. ${failures.join(' · ')}`, false); return }
+    this.say(sent === 1 ? 'Sent' : `Sent ${sent}`)
   }
 
   dispose(): void {
-    clearTimeout(this.receiptTimer)
-    clearTimeout(this.attentionTimer)
-    this.staged.clear()
+    clearTimeout(this.messageTimer)
+    for (const stop of this.stops) stop()
   }
 
-  private flash(message: string): void {
-    clearTimeout(this.receiptTimer)
-    this.el.hidden = false
-    this.list.replaceChildren()
-    this.noteRow.hidden = true
-    this.clearBtn.hidden = true
-    this.sendBtn.hidden = true
-    this.status.textContent = message
-    this.receiptTimer = window.setTimeout(() => {
-      this.status.textContent = ''
-      this.render()
-    }, 3_200)
+  private ready(): StagedDecision[] { return this.staged.all().filter(sendable) }
+
+  private refuse(): boolean {
+    if (this.opts.readOnly) this.say('This page came from someone else, so its choices are theirs to answer.')
+    return this.opts.readOnly === true
+  }
+
+  private say(message: string, passing = true): void {
+    clearTimeout(this.messageTimer)
+    this.message = message
+    this.render()
+    if (passing) this.messageTimer = window.setTimeout(() => this.say('', false), 3_200)
+  }
+
+  /** Puts the caret in a card's comment. */
+  private write(key: string): void {
+    const note = this.rows.get(key)?.note
+    note?.focus()
+    note?.scrollIntoView?.({ block: 'nearest' })
   }
 
   private render(): void {
-    const items = [...this.staged.values()]
-    if (!items.length) {
-      if (!this.status.textContent) this.el.hidden = true
-      return
-    }
-    clearTimeout(this.receiptTimer)
-    this.el.hidden = false
-    this.noteRow.hidden = false
-    this.clearBtn.hidden = false
-    this.sendBtn.hidden = false
+    const items = this.opts.readOnly ? [] : this.staged.all()
+    const keys = new Set(items.map(keyOf))
+    for (const [key, row] of this.rows) if (!keys.has(key)) { row.el.remove(); this.rows.delete(key) }
+    for (const item of items) this.renderRow(item)
 
-    const chips = items.map(item => {
-      const chip = document.createElement('span')
-      chip.className = 'ws-dt-chip'
-      chip.dataset.kind = item.kind ?? 'choice'
-      if (item.mode) chip.dataset.mode = item.mode
-
-      const text = document.createElement('span')
-      text.className = 'ws-dt-chip-text'
-      text.textContent = decisionSummary(item)
-      chip.append(text)
-
-      const target = item.fiber?.trim()
-      if (target && target !== this.opts.fiber) {
-        const dest = document.createElement('span')
-        dest.className = 'ws-dt-chip-target'
-        dest.textContent = `→ ${target.split('/').at(-1) || target}`
-        dest.title = `Target fiber: ${target}`
-        chip.append(dest)
-      }
-
-      const remove = document.createElement('button')
-      remove.type = 'button'
-      remove.className = 'ws-dt-chip-remove'
-      remove.textContent = '×'
-      remove.setAttribute('aria-label', `Remove ${text.textContent}`)
-      remove.addEventListener('click', () => this.unstage(item.id, item.fiber, true))
-      chip.append(remove)
-      return chip
-    })
-    this.list.replaceChildren(...chips)
-
-    const targets = new Set(items.map(i => i.fiber?.trim() || this.opts.fiber))
-    this.status.textContent = items.length === 1 ? '1 staged' : `${items.length} staged`
-    this.clearBtn.disabled = this.busy
-    this.sendBtn.disabled = this.busy
-    this.sendBtn.textContent = this.busy
-      ? 'Sending…'
-      : targets.size > 1
-        ? `Send to ${targets.size} threads ⌘↵`
-        : `Send to ${this.opts.label} ⌘↵`
+    const ready = items.filter(sendable), threads = new Set(ready.map(item => item.fiber))
+    this.el.hidden = !items.length && !this.message
+    this.clearBtn.hidden = this.sendBtn.hidden = !items.length
+    this.clearBtn.disabled = this.sending
+    this.sendBtn.disabled = this.sending || !ready.length
+    this.status.textContent = this.message || (items.length ? 'Not sent yet' : '')
+    this.sendBtn.textContent = this.sending ? 'Sending…'
+      : threads.size > 1 ? `Send to ${threads.size} threads`
+        : `Send to ${this.host.target(ready[0]?.fiber ?? items[0]?.fiber).label}`
   }
+
+  private renderRow(item: StagedDecision): void {
+    const key = keyOf(item), row = this.rows.get(key) ?? this.addRow(key)
+    const target = this.host.target(item.fiber)
+    row.el.dataset.kind = item.kind ?? 'choice'
+    row.text.textContent = decisionSummary(item)
+    row.target.textContent = `→ ${target.label}`
+    row.target.hidden = target.uid === this.host.own.uid
+    row.note.placeholder = item.kind === 'challenge' ? 'What do you doubt?' : item.kind === 'comment' ? 'Write a comment' : 'Add a comment'
+    row.note.setAttribute('aria-label', `Comment on ${item.label || item.id}`)
+    if (row.note.value !== (item.note ?? '') && !row.note.matches(':focus')) { row.note.value = item.note ?? ''; grow(row.note) }
+  }
+
+  private addRow(key: string): Row {
+    const el = document.createElement('div'), text = document.createElement('span'), target = document.createElement('span')
+    const remove = document.createElement('button'), note = document.createElement('textarea')
+    el.className = 'ws-dt-row'
+    text.className = 'ws-dt-text'
+    target.className = 'ws-dt-target'
+    remove.type = 'button'
+    remove.className = 'ws-dt-remove'
+    remove.textContent = '×'
+    remove.setAttribute('aria-label', 'Remove')
+    remove.addEventListener('click', () => this.staged.delete(key))
+    note.className = 'ws-dt-note'
+    note.rows = 1
+    note.addEventListener('input', () => {
+      grow(note)
+      const item = this.staged.get(key)
+      if (item) this.staged.set({ ...item, note: note.value })
+    })
+    note.addEventListener('keydown', event => {
+      event.stopPropagation()
+      if (event.key === 'Escape') note.blur()
+      else if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); void this.send() }
+    })
+    el.append(text, target, remove, note)
+    this.list.append(el)
+    const row = { el, text, target, note }
+    this.rows.set(key, row)
+    return row
+  }
+}
+
+const keyOf = (item: StagedDecision): string => decisionKey(item.fiber, item.id)
+/** A comment or a challenge with no words leaves its reader guessing, so it waits for them. */
+const sendable = (item: StagedDecision): boolean => !['comment', 'challenge'].includes(item.kind ?? '') || !!item.note?.trim()
+const grow = (note: HTMLTextAreaElement): void => {
+  note.style.height = 'auto'
+  if (note.scrollHeight) note.style.height = `${note.scrollHeight + note.offsetHeight - note.clientHeight}px`
 }
