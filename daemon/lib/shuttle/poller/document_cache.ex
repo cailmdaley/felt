@@ -244,10 +244,23 @@ defmodule Shuttle.Poller.DocumentCache do
                                                                                {changed?, acc} ->
         chosen =
           case Map.get(live, key) do
-            %{modified_at: live_mt} = live_entry when is_binary(live_mt) ->
-              if modified_after?(live_mt, Map.get(task_entry, :modified_at)),
-                do: live_entry,
-                else: task_entry
+            %{modified_at: live_mt, entry: live_doc} = live_entry when is_binary(live_mt) ->
+              live_path = get_in(live_doc, [:fiber, "path"])
+              task_path = get_in(task_entry, [:entry, :fiber, "path"])
+
+              cond do
+                live_path == task_path ->
+                  if modified_after?(live_mt, Map.get(task_entry, :modified_at)),
+                    do: live_entry,
+                    else: task_entry
+
+                is_binary(live_path) and Shuttle.FS.exists?(live_path) and
+                    is_binary(task_path) and not Shuttle.FS.exists?(task_path) ->
+                  live_entry
+
+                true ->
+                  task_entry
+              end
 
             _ ->
               task_entry

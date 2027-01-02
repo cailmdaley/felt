@@ -32,7 +32,7 @@ defmodule Shuttle.QuotaResume do
 
     if ended != %{} and Host.resume_after_quota?() do
       for entry <- entries,
-          worker = Poller.live_worker(Threads.address(entry.fiber)),
+          worker = Poller.live_worker(entry.fiber["uid"] || Threads.address(entry.fiber)),
           is_binary(worker[:session_uuid]),
           Harness.call(worker.cli, :quota_stop, [""], :never) != :never,
           at = ended[SessionBinding.current(Poller.session_bindings(), worker.session_uuid)],

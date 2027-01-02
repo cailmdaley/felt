@@ -80,13 +80,15 @@ defmodule Shuttle.Delivery do
     end
 
     launch = fn entry ->
+      live_id = if entry, do: worker_id(entry.fiber), else: fiber_id
+
       result =
         case Keyword.get(opts, :resume_mode, "continue") do
           mode when mode in ["continue", nil] and is_binary(text) ->
-            human_launch(fiber_id, dispatch, opts[:source], mode)
+            human_launch(live_id, dispatch, opts[:source], mode)
 
           "continue" ->
-            human_launch(fiber_id, dispatch, opts[:source], "continue")
+            human_launch(live_id, dispatch, opts[:source], "continue")
 
           mode ->
             dispatch.(mode)
@@ -128,7 +130,7 @@ defmodule Shuttle.Delivery do
            clear_ask: Keyword.get(opts, :clear_ask, true)
          ) do
       {:ok, {:consumed, %{"message" => state}}} when state in ["delivered", "sent"] ->
-        {:ok, Poller.live_worker(Shuttle.Threads.address(entry.fiber))[:session]}
+        {:ok, Poller.live_worker(worker_id(entry.fiber))[:session]}
 
       {:ok, _} ->
         {:held,
@@ -605,7 +607,7 @@ defmodule Shuttle.Delivery do
 
       {dormant, live} =
         Enum.split_with(entries, fn entry ->
-          Poller.context_receiver(server, Shuttle.Threads.address(entry.fiber)) ==
+          Poller.context_receiver(server, worker_id(entry.fiber)) ==
             {:error, :no_worker}
         end)
 
@@ -666,10 +668,11 @@ defmodule Shuttle.Delivery do
   # wait then carries the refusal's reason as `"refused"`.
   defp replace(answer, entry, server, worker, cost, deadline, fallback) do
     fiber_id = Shuttle.Threads.address(entry.fiber)
+    lookup_id = worker_id(entry.fiber)
     previous = worker[:session_uuid]
 
     result =
-      Poller.dispatch_fiber(server, fiber_id,
+      Poller.dispatch_fiber(server, lookup_id,
         inbox: true,
         inbox_replace: true,
         ad_hoc: true,
@@ -711,11 +714,11 @@ defmodule Shuttle.Delivery do
     deadline = opts[:deadline] || System.monotonic_time(:millisecond) + @budget_ms
 
     if is_pid(GenServer.whereis(server)) do
-      fiber_id = Shuttle.Threads.address(entry.fiber)
+      lookup_id = worker_id(entry.fiber)
 
       # Delivery carries the worker-owned epoch and the address it committed;
       # selecting or flushing a destination never changes authority.
-      with {:ok, address, generation} <- Poller.context_receiver(server, fiber_id) do
+      with {:ok, address, generation} <- Poller.context_receiver(server, lookup_id) do
         consume = fn flags ->
           consume(
             entry,
@@ -728,7 +731,7 @@ defmodule Shuttle.Delivery do
 
         answer =
           case consume.([]) do
-            {:ok, %{"turn" => true}} -> consume_turn(entry, server, fiber_id, consume, deadline)
+            {:ok, %{"turn" => true}} -> consume_turn(entry, server, lookup_id, consume, deadline)
             answer -> answer
           end
 
@@ -859,6 +862,10 @@ defmodule Shuttle.Delivery do
   @doc "The key of a fiber's context mailbox (see `fiber_key/3`)."
   def context_key(entry),
     do: fiber_key(entry.felt_store, entry.fiber["uid"], entry.fiber["id"])
+
+  # Live-worker lookups match by uid first so moving a fiber never cuts off
+  # its running worker before the next poll refreshes paths.
+  defp worker_id(fiber), do: fiber["uid"] || Shuttle.Threads.address(fiber)
 
   @doc """
   A fiber's inbox key: `fiber:<uid>`, naming no store, so the inbox stays put

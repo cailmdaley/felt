@@ -1,9 +1,11 @@
 package messaging
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/cailmdaley/felt/internal/sysenv"
@@ -122,4 +124,89 @@ func attemptStaleForCancel(env *sysenv.Env, a *Attempt, now time.Time) (bool, st
 		return true, ""
 	}
 	return false, fmt.Sprintf("to %s, status %s, started %s ago; cancellable in %s", a.Conversation, status, age.Round(time.Second), (wait - age).Round(time.Second))
+}
+
+// RequeueDelivered moves entries previously delivered to conversation back
+// from offered/ to pending/ and releases any open batches pinned to
+// conversation. Called when a worker's first turn fails with zero tokens so
+// messages handed to that dead session reach the replacement worker instead.
+func RequeueDelivered(env *sysenv.Env, address, conversation string) (int, error) {
+	if conversation == "" {
+		return 0, errCode("invalid_request", "a conversation address is required")
+	}
+	root, err := inboxRoot(env, address)
+	if err != nil {
+		return 0, err
+	}
+	if _, err := os.Stat(root); os.IsNotExist(err) {
+		return 0, nil
+	}
+	unlock, err := lockInbox(root)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	requeued := 0
+	batches, err := readBatchManifests(root)
+	if err != nil {
+		return 0, err
+	}
+	for i := range batches {
+		b := &batches[i]
+		if b.Conversation == conversation {
+			if err := closeBatch(root, b, attemptReleased); err != nil {
+				return requeued, err
+			}
+			requeued += len(b.Members)
+		}
+	}
+	offeredDir := filepath.Join(root, "offered")
+	files, err := os.ReadDir(offeredDir)
+	if os.IsNotExist(err) {
+		return requeued, nil
+	}
+	if err != nil {
+		return requeued, err
+	}
+	pendingDir := filepath.Join(root, "pending")
+	moved := 0
+	for _, f := range files {
+		name := f.Name()
+		if f.IsDir() || !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		offeredPath := filepath.Join(offeredDir, name)
+		e, err := readFiberMailboxEntry(offeredPath)
+		if os.IsNotExist(err) || err != nil {
+			continue
+		}
+		if e.Disposition != "" || e.DeliveredTo != conversation {
+			continue
+		}
+		e.DeliveredTo = ""
+		if err := ensureDir(pendingDir, 0700); err != nil {
+			return requeued, err
+		}
+		pendingPath := filepath.Join(pendingDir, name)
+		_, statErr := os.Stat(pendingPath)
+		if statErr != nil && !os.IsNotExist(statErr) {
+			return requeued, statErr
+		}
+		if os.IsNotExist(statErr) {
+			if err := writeMailboxEntry(pendingPath, e); err != nil {
+				return requeued, err
+			}
+			moved++
+			requeued++
+		}
+		if err := os.Remove(offeredPath); err != nil && !os.IsNotExist(err) {
+			return requeued, err
+		}
+	}
+	if moved > 0 {
+		if err := errors.Join(syncDir(pendingDir), syncDir(offeredDir)); err != nil {
+			return requeued, err
+		}
+	}
+	return requeued, nil
 }

@@ -118,4 +118,100 @@ defmodule Shuttle.Harness.Pi do
   @impl true
   def transcript_cwd(path),
     do: Shuttle.Transcript.head_values(path, ["cwd"]) |> Enum.find(&is_binary/1)
+
+  # A Pi launch whose provider sign-in has expired writes a session file and
+  # one assistant record with `stopReason: "error"`, empty content, and zero
+  # tokens. Classify turns at or after `started_at` (with 5s clock tolerance)
+  # so a failed first turn is retried as unbegun rather than sitting Waiting.
+  @impl true
+  def first_turn_status(session, %DateTime{} = started_at, opts) when is_binary(session) do
+    earliest = DateTime.add(started_at, -5, :second)
+
+    paths =
+      session
+      |> transcript_globs(opts)
+      |> Enum.flat_map(&Shuttle.FS.wildcard/1)
+
+    case paths do
+      [] ->
+        :unknown
+
+      [path | _] ->
+        case Shuttle.FS.read(path) do
+          {:ok, body} -> classify_first_turn(body, earliest)
+          _ -> :unknown
+        end
+    end
+  end
+
+  def first_turn_status(_session, _started_at, _opts), do: :unknown
+
+  defp classify_first_turn(body, earliest) do
+    body
+    |> String.split("\n", trim: true)
+    |> Enum.reduce_while(:unknown, fn line, acc ->
+      case decode_assistant(line) do
+        nil ->
+          {:cont, acc}
+
+        {record, msg} ->
+          cond do
+            not zero_token_error?(msg) ->
+              # Any non-error / non-zero-token assistant turn anywhere in the
+              # transcript means this conversation already began in an earlier turn.
+              {:halt, :begun}
+
+            record_at_or_after?(record, earliest) ->
+              {:cont, {:failed, error_reason(msg)}}
+
+            true ->
+              {:cont, acc}
+          end
+      end
+    end)
+  end
+
+  defp decode_assistant(line) do
+    if String.contains?(line, ~s("role":"assistant")) do
+      case Jason.decode(line) do
+        {:ok, %{"type" => "message", "message" => %{"role" => "assistant"} = msg} = record} ->
+          {record, msg}
+
+        _ ->
+          nil
+      end
+    end
+  end
+
+  defp record_at_or_after?(%{"timestamp" => stamp}, earliest) when is_binary(stamp) do
+    case DateTime.from_iso8601(stamp) do
+      {:ok, at, _} -> DateTime.compare(at, earliest) != :lt
+      _ -> true
+    end
+  end
+
+  defp record_at_or_after?(_record, _earliest), do: true
+
+  defp zero_token_error?(%{"stopReason" => "error"} = msg) do
+    empty_content? = msg["content"] in [nil, [], ""]
+    empty_content? and zero_tokens?(msg["usage"])
+  end
+
+  defp zero_token_error?(_msg), do: false
+
+  defp zero_tokens?(nil), do: true
+
+  defp zero_tokens?(%{} = usage) do
+    Enum.all?(~w(input output cacheRead cacheWrite totalTokens), fn key ->
+      (usage[key] || 0) == 0
+    end)
+  end
+
+  defp zero_tokens?(_), do: false
+
+  defp error_reason(%{"errorMessage" => msg}) when is_binary(msg) and msg != "" do
+    msg |> String.trim() |> String.slice(0, 300)
+  end
+
+  defp error_reason(_), do: "first turn failed with zero tokens"
 end

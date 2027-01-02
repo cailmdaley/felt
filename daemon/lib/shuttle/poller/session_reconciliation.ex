@@ -202,6 +202,7 @@ defmodule Shuttle.Poller.SessionReconciliation do
       fiber_id: fiber_id,
       session: session,
       agent_id: agent_id,
+      context_harness: Poller.worker_cli(nil, fiber),
       role: get_in(fiber, ["shuttle", "role"]),
       run_observation: fiber,
       uid: uid,

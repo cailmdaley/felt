@@ -479,6 +479,51 @@ defmodule Shuttle.PollerPublicationTest do
     assert refreshed_at == DateTime.to_iso8601(next_time)
   end
 
+  test "moving a fiber keeps its live worker reachable by uid and refreshes its running address on poll",
+       %{root: root} do
+    old_id = "cmbx/fit-every-sky"
+    new_id = "euclid/cmbx/fit-every-sky"
+    uid = FiberUid.for(old_id)
+    Store.set_fiber(old_id, make_fiber(old_id, %{"uid" => uid, "status" => "active"}))
+    Store.set_shuttle(old_id, oneshot_shuttle(), "active")
+
+    {:ok, poller} = boot(root)
+    assert {:ok, session} = Poller.dispatch_fiber(poller, old_id, [])
+
+    # Move the fiber to its new path while preserving the UID and live worker.
+    Store.delete_fiber(old_id)
+    Store.set_fiber(new_id, make_fiber(new_id, %{"uid" => uid, "status" => "active"}))
+    Store.set_shuttle(new_id, oneshot_shuttle(), "active")
+
+    # Even before the next poll updates state.running, UID-first lookups reach
+    # the live worker directly.
+    assert %{session: ^session} = Poller.live_worker(poller, uid)
+    assert {:ok, _addr, _epoch} = Poller.context_receiver(poller, uid)
+
+    # Flush on the moved entry (whose slug is already new_id, uid unchanged)
+    # consumes for the live worker rather than reporting :no_worker.
+    moved_entry = %{
+      felt_store: root,
+      fiber: %{"id" => new_id, "slug" => new_id, "uid" => uid, "shuttle" => %{"host" => "test-host"}}
+    }
+
+    assert {:ok, %{"action" => "wait"}} =
+             Shuttle.Delivery.flush_context(moved_entry, server: poller)
+
+    assert "fiber:" <> ^uid = hd(consumed_keys())
+
+    # The next poll refreshes running worker metadata and snapshot to new_id.
+    send(poller, :run_poll_cycle)
+    await(fn -> :sys.get_state(poller).running[uid].fiber_id == new_id end)
+    state = :sys.get_state(poller)
+    assert Poller.running_key(state, new_id) == uid
+    assert state.running[uid].fiber_id == new_id
+    await(fn -> match?([%{fiber_id: ^new_id, uid: ^uid}], Poller.published_state(poller).eligible) end)
+    assert [%{fiber_id: ^new_id}] = Poller.published_state(poller).running_detail
+    assert %{session: ^session} = Poller.live_worker(poller, new_id)
+    assert {:ok, _addr, _epoch} = Poller.context_receiver(poller, new_id)
+  end
+
   defp consumed_keys do
     receive do
       {:context_delivery, ["inbox", "consume", key | _]} -> [key | consumed_keys()]

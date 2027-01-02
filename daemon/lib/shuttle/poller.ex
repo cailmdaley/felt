@@ -2298,7 +2298,14 @@ defmodule Shuttle.Poller do
         end
 
       runtime_key ->
-        {runtime_key, fiber_address(Map.get(state.running, runtime_key))}
+        meta = Map.get(state.running, runtime_key)
+
+        slug =
+          get_in(cached_fiber(state, runtime_key) || %{}, ["slug"]) ||
+            Map.get(state.uid_slug_index, runtime_key) ||
+            fiber_address(meta)
+
+        {runtime_key, slug}
     end
   end
 
@@ -2349,13 +2356,19 @@ defmodule Shuttle.Poller do
   end
 
   @doc false
-  def running_key(%State{} = state, fiber_id) when is_binary(fiber_id) do
-    if Map.has_key?(state.running, fiber_id) do
+  def running_key(%State{running: running} = state, fiber_id) when is_binary(fiber_id) do
+    if Map.has_key?(running, fiber_id) do
       fiber_id
     else
-      Enum.find_value(state.running, fn {key, metadata} ->
-        if fiber_id in [fiber_address(metadata), metadata_uid(metadata)], do: key
-      end)
+      case Map.get(state.document_fiber_index, fiber_id) do
+        %{"uid" => uid} when is_binary(uid) and is_map_key(running, uid) ->
+          uid
+
+        _ ->
+          Enum.find_value(running, fn {key, metadata} ->
+            if fiber_id in [fiber_address(metadata), metadata_uid(metadata)], do: key
+          end)
+      end
     end
   end
 
@@ -2529,9 +2542,10 @@ defmodule Shuttle.Poller do
       state
       | fiber_store_cache: merge_fiber_stores(state.fiber_store_cache, new_store_map),
         notes_only_rows: Discovery.notes_only(state.last_known_listings, felt_stores),
-        # Rebuilt (not merged) each poll so a rename or delete can't leave a
-        # stale uid→slug entry; an as-yet-unseen uid falls through to felt.
-        uid_slug_index: build_uid_slug_index(candidates),
+        # Rebuilt (not merged) each poll from the merged cache + candidates so
+        # a rename or mid-poll move never leaves a stale uid→slug entry.
+        uid_slug_index:
+          Map.merge(build_uid_slug_index(candidates), build_cache_uid_slug_index(document_cache)),
         document_cache_stats: document_cache_stats,
         document_cache_ready: true,
         document_cache_refreshed_at: refreshed_at,
@@ -2826,6 +2840,18 @@ defmodule Shuttle.Poller do
         document_index_ref: make_ref(),
         document_slug_collisions: document_slug_collisions
     }
+    |> sync_running_addresses(document_cache)
+  end
+
+  defp build_cache_uid_slug_index(document_cache) do
+    Enum.reduce(document_cache, %{}, fn {_key, %{entry: %{fiber: fiber}}}, acc ->
+      uid = Map.get(fiber, "uid")
+      slug = Map.get(fiber, "slug") || Map.get(fiber, "id")
+
+      if is_binary(uid) and uid != "" and is_binary(slug) and slug != "",
+        do: Map.put(acc, uid, slug),
+        else: acc
+    end)
   end
 
   # Stamp serve-time tmux liveness onto each owned feed row. The owner is the
@@ -3104,40 +3130,153 @@ defmodule Shuttle.Poller do
     now = DateTime.utc_now()
     activity = session_activity()
 
-    running =
-      Map.new(state.running, fn {key, meta} ->
-        fiber = cached_fiber(state, fiber_address(meta)) || Map.get(meta, :run_observation)
-        uuid = worker_session_uuid(meta, fiber)
-        cli = worker_cli(meta, fiber)
+    Enum.reduce(Map.to_list(state.running), state, fn {key, _meta}, state ->
+      case Map.get(state.running, key) do
+        nil ->
+          state
 
-        cond do
-          not is_binary(uuid) or Operations.busy?(state, worker_names(key, meta)) or
-            Map.get(meta, :transcript_seen) == uuid or
-              Map.get(meta, :quiet_resume, false) ->
-            {key, meta}
+        meta ->
+          fiber =
+            cached_fiber(state, metadata_uid(meta)) || cached_fiber(state, fiber_address(meta)) ||
+              Map.get(meta, :run_observation)
 
-          worker_began?(uuid, cli, meta, activity) ->
-            {key, meta |> Map.put(:transcript_seen, uuid) |> Map.delete(:start_stall)}
+          uuid = worker_session_uuid(meta, fiber)
+          cli = worker_cli(meta, fiber)
+          checks_first_turn? = is_binary(uuid) and Shuttle.Harness.checks_first_turn?(cli)
+          first_turn_done? = not checks_first_turn? or Map.get(meta, :first_turn_verified) == uuid
 
-          true ->
-            stalled? =
-              DateTime.diff(now, meta.started_at, :millisecond) >=
-                Shuttle.Env.app(:start_stall_ms, @start_stall_ms)
+          cond do
+            not is_binary(uuid) or Operations.busy?(state, worker_names(key, meta)) or
+              Map.get(meta, :quiet_resume, false) or
+                (Map.get(meta, :transcript_seen) == uuid and first_turn_done?) ->
+              state
 
-            answer_startup_prompt(
-              state.runner,
-              meta.session,
-              Shuttle.Harness.module(cli),
-              stalled? and not Map.has_key?(meta, :start_stall)
-            )
+            true ->
+              first_turn =
+                if checks_first_turn? and Map.get(meta, :first_turn_verified) != uuid,
+                  do: Shuttle.Harness.first_turn_status(cli, uuid, meta.started_at),
+                  else: :unknown
 
-            if stalled?,
-              do: {key, Map.put(meta, :start_stall, @start_stall_message)},
-              else: {key, meta}
+              case first_turn do
+                {:failed, error_msg} ->
+                  retry_unbegun_worker(
+                    state,
+                    metadata_uid(meta) || fiber_address(meta),
+                    meta,
+                    Map.get(meta, :identity_token),
+                    error_msg
+                  )
+
+                :begun ->
+                  Shuttle.Threads.Results.withdraw_unbegun(metadata_uid(meta))
+
+                  updated =
+                    meta
+                    |> Map.put(:transcript_seen, uuid)
+                    |> Map.put(:first_turn_verified, uuid)
+                    |> Map.delete(:start_stall)
+
+                  %{state | running: Map.put(state.running, key, updated)}
+
+                :unknown ->
+                  cond do
+                    Map.get(meta, :transcript_seen) == uuid ->
+                      state
+
+                    worker_began?(uuid, cli, meta, activity) ->
+                      if not checks_first_turn?,
+                        do: Shuttle.Threads.Results.withdraw_unbegun(metadata_uid(meta))
+
+                      updated =
+                        meta |> Map.put(:transcript_seen, uuid) |> Map.delete(:start_stall)
+
+                      %{state | running: Map.put(state.running, key, updated)}
+
+                    true ->
+                      stalled? =
+                        DateTime.diff(now, meta.started_at, :millisecond) >=
+                          Shuttle.Env.app(:start_stall_ms, @start_stall_ms)
+
+                      answer_startup_prompt(
+                        state.runner,
+                        meta.session,
+                        Shuttle.Harness.module(cli),
+                        stalled? and not Map.has_key?(meta, :start_stall)
+                      )
+
+                      if stalled?,
+                        do: %{
+                          state
+                          | running:
+                              Map.put(state.running, key, Map.put(meta, :start_stall, @start_stall_message))
+                        },
+                        else: state
+                  end
+              end
+          end
+      end
+    end)
+  end
+
+  defp requeue_failed_start_messages(state, meta, fiber, uuid, cli) do
+    key = context_receiver_key(state, meta, fiber)
+    harness = Shuttle.Harness.normalize(cli || "")
+
+    if is_binary(key) and key != "" and harness != "" and is_binary(uuid) and uuid != "" do
+      conversation = Shuttle.Messaging.address(state.own_host_id, harness, uuid)
+
+      case Shuttle.CLI.run(["inbox", "requeue", key, conversation]) do
+        {:ok, _} ->
+          :ok
+
+        error ->
+          Logger.warning(
+            "#{fiber_address(meta)}: requeuing inbox messages from failed start #{conversation} failed: #{inspect(error)}"
+          )
+      end
+    end
+  end
+
+  # Keep running worker metadata's fiber_id and felt_store aligned with the
+  # latest document cache when a fiber moves while its worker stays live.
+  defp sync_running_addresses(%State{running: running} = state, document_cache)
+       when map_size(running) == 0 or map_size(document_cache) == 0,
+       do: state
+
+  defp sync_running_addresses(%State{running: running} = state, document_cache) do
+    {updated, changed?} =
+      Enum.reduce(running, {running, false}, fn {key, meta}, {acc, changed?} ->
+        uid = metadata_uid(meta) || key
+
+        case Map.get(document_cache, uid) do
+          %{entry: %{fiber: fiber} = entry} ->
+            next_id = Shuttle.Threads.address(fiber)
+            next_store = Map.get(entry, :felt_store)
+
+            meta_next =
+              meta
+              |> then(fn m ->
+                if is_binary(next_id) and next_id != "" and next_id != Map.get(m, :fiber_id),
+                  do: Map.put(m, :fiber_id, next_id),
+                  else: m
+              end)
+              |> then(fn m ->
+                if is_binary(next_store) and next_store != "" and
+                     next_store != Map.get(m, :felt_store),
+                   do: Map.put(m, :felt_store, next_store),
+                   else: m
+              end)
+
+            if meta_next === meta,
+              do: {acc, changed?},
+              else: {Map.put(acc, key, meta_next), true}
+
+          _ ->
+            {acc, changed?}
         end
       end)
 
-    %{state | running: running}
+    if changed?, do: %{state | running: updated}, else: state
   end
 
   defp answer_startup_prompt(_runner, _session, nil, _log_screen?), do: :ok
@@ -3292,7 +3431,9 @@ defmodule Shuttle.Poller do
 
       {_other_key, other_meta}, acc ->
         other_fiber =
-          cached_fiber(state, fiber_address(other_meta)) || Map.get(other_meta, :run_observation)
+          cached_fiber(state, metadata_uid(other_meta)) ||
+            cached_fiber(state, fiber_address(other_meta)) ||
+            Map.get(other_meta, :run_observation)
 
         case worker_session_uuid(other_meta, other_fiber) do
           uuid when is_binary(uuid) and uuid != "" ->
@@ -3539,7 +3680,8 @@ defmodule Shuttle.Poller do
     fiber_index = Shuttle.Poller.DocumentCache.index(state.document_cache)
 
     Enum.reduce(state.running, %{}, fn {_key, meta}, reads ->
-      fiber = Map.get(fiber_index, fiber_address(meta))
+      fiber =
+        Map.get(fiber_index, metadata_uid(meta)) || Map.get(fiber_index, fiber_address(meta))
       cli = worker_cli(meta, fiber)
 
       session = Shuttle.SessionBinding.current(binding, worker_session_uuid(meta, fiber))
@@ -4156,9 +4298,12 @@ defmodule Shuttle.Poller do
   # one does not begin either, the card says so, whoever answers for the work is
   # told, and the poll tries again after the preflight cooldown: a schedule's
   # occurrence is due again, and only an ad-hoc run waits for whoever started it.
-  defp retry_unbegun_worker(state, fiber_id, worker, token) do
+  defp retry_unbegun_worker(state, fiber_id, worker, token, detail \\ nil) do
     runtime_key = running_key(state, fiber_id)
-    name = worker.agent_id || worker.context_harness
+    fiber_before = cached_fiber(state, metadata_uid(worker)) || cached_fiber(state, fiber_id)
+    cli = Map.get(worker, :context_harness) || worker_cli(worker, fiber_before)
+    name = Map.get(worker, :agent_id) || cli || "worker"
+    failed_uuid = worker_session_uuid(worker, fiber_before)
     log_unbegun_screen(state, fiber_id, worker)
 
     case {stop_worker(state, fiber_id), get_in(worker, [:relaunch, :second_try])} do
@@ -4167,9 +4312,24 @@ defmodule Shuttle.Poller do
         retry_identity_later(state, fiber_id, running_worker(state, fiber_id), token, stop_error)
 
       {{{:ok, _}, state}, true} ->
+        if is_binary(detail) and detail != "" do
+          requeue_failed_start_messages(state, worker, fiber_before, failed_uuid, cli)
+        end
+
+        cause =
+          cond do
+            is_binary(detail) and detail != "" ->
+              "and its first turn failed with zero tokens (#{detail}). "
+
+            cli == "antigravity" ->
+              "and never began a conversation. Google's service may be down, or agy may be signed out on this host. "
+
+            true ->
+              "and never began a conversation. #{name} may be signed out or unreachable on this host. "
+          end
+
         text =
-          "#{unbegun_names(name, worker)} and never began a conversation. Google's service may be " <>
-            "down, or agy may be signed out on this host. " <>
+          "#{unbegun_names(name, worker)} #{cause}" <>
             if(StandingRole.ad_hoc_run?(worker[:run_id]),
               do: "Start it again once that is settled.",
               else: "Shuttle tries again in a few minutes."
@@ -4182,14 +4342,29 @@ defmodule Shuttle.Poller do
         conclude_worker_exit(state, runtime_key, Map.put(worker, :unbegun, true))
 
       {{{:ok, _}, state}, _} ->
-        case fetch_fiber_full(fiber_id, state) do
+        if is_binary(detail) and detail != "" do
+          requeue_failed_start_messages(state, worker, fiber_before, failed_uuid, cli)
+        end
+
+        lookup_id = metadata_uid(worker) || fiber_id
+
+        case fetch_fiber_full(lookup_id, state) do
           {:ok, %{"status" => "active"} = fiber} ->
-            Logger.warning("#{fiber_address(worker)}: #{name} began no conversation; second try")
+            reason_note = if is_binary(detail) and detail != "", do: " (#{detail})", else: ""
+
+            Logger.warning(
+              "#{fiber_address(worker)}: #{name} began no conversation#{reason_note}; second try"
+            )
+
+            fresh_opt =
+              if is_binary(detail) and detail != "", do: [resume_mode: "fresh"], else: []
 
             opts =
-              Keyword.merge(worker[:relaunch] || [],
+              (worker[:relaunch] || [])
+              |> Keyword.merge(fresh_opt)
+              |> Keyword.merge(
                 second_try: true,
-                avoid_agent: worker.agent_id
+                avoid_agent: Map.get(worker, :agent_id)
               )
 
             elem(Launch.do_dispatch_fiber(state, fiber, opts), 0)
@@ -4202,7 +4377,7 @@ defmodule Shuttle.Poller do
 
   # The second try of a launch whose agent Shuttle chose is another agent's.
   defp unbegun_names(name, worker) do
-    case worker.relaunch[:avoid_agent] do
+    case get_in(worker, [:relaunch, :avoid_agent]) do
       first when is_binary(first) and first != name -> "#{first} opened, then #{name},"
       _ -> "#{name} opened twice"
     end
@@ -4232,8 +4407,9 @@ defmodule Shuttle.Poller do
 
   defp conclude_worker_exit(%State{} = state, runtime_key, meta) do
     fiber_id = fiber_address(meta)
+    lookup_id = metadata_uid(meta) || fiber_id
 
-    case fetch_fiber_full(fiber_id, state) do
+    case fetch_fiber_full(lookup_id, state) do
       {:ok, fiber} ->
         # The daemon does NOT write the handoff marker — the WORKER does,
         # via `shuttle handoff`, as its second-to-last act. A worker
@@ -4528,11 +4704,12 @@ defmodule Shuttle.Poller do
   @doc false
   def persist_context_receiver(state, meta, worker) do
     fiber_id = fiber_address(meta)
+    lookup_id = metadata_uid(meta) || fiber_id
 
     fiber =
-      case fetch_fiber_full(fiber_id, state) do
+      case fetch_fiber_full(lookup_id, state) do
         {:ok, fiber} -> fiber
-        _ -> cached_fiber(state, fiber_id)
+        _ -> cached_fiber(state, lookup_id) || cached_fiber(state, fiber_id)
       end
 
     key = context_receiver_key(state, meta, fiber)

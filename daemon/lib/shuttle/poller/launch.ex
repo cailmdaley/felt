@@ -38,7 +38,7 @@ defmodule Shuttle.Poller.Launch do
         Keyword.get(opts, :inbox, false) ->
           replacing = Keyword.get(opts, :inbox_replace, false)
 
-          with {:ok, fiber} <- fetch_fiber_for_dispatch(fiber_id, state),
+          with {:ok, fiber} <- fetch_fiber_for_dispatch(fiber_id, state, uid),
                :ok <-
                  if(Discovery.unreadable?(fiber),
                    do:
@@ -294,7 +294,7 @@ defmodule Shuttle.Poller.Launch do
         {:reply, worker_check, state}
 
       true ->
-        case fetch_fiber_for_dispatch(fiber_id, state) do
+        case fetch_fiber_for_dispatch(fiber_id, state, uid) do
           {:ok, fiber} ->
             if Eligibility.dispatch_eligible?(fiber, state, opts) do
               {new_state, result} = do_dispatch_fiber(state, fiber, opts)
@@ -310,18 +310,22 @@ defmodule Shuttle.Poller.Launch do
     end
   end
 
-  defp fetch_fiber_for_dispatch(fiber_id, state) do
-    case Poller.fetch_fiber_full(fiber_id, state) do
-      {:ok, fiber} ->
-        {:ok, fiber}
-
-      {:error, reason} ->
-        case find_unreadable_row(state, fiber_id) do
-          %{} = row -> {:ok, row}
-          nil -> {:error, reason}
-        end
+  defp fetch_fiber_for_dispatch(fiber_id, state, uid \\ nil) do
+    with {:error, reason} <- Poller.fetch_fiber_full(fiber_id, state),
+         {:error, _} <- fetch_fiber_by_uid(uid, fiber_id, state) do
+      case find_unreadable_row(state, fiber_id) || find_unreadable_row(state, uid) do
+        %{} = row -> {:ok, row}
+        nil -> {:error, reason}
+      end
     end
   end
+
+  defp fetch_fiber_by_uid(uid, fiber_id, state)
+       when is_binary(uid) and uid != "" and uid != fiber_id do
+    Poller.fetch_fiber_full(uid, state)
+  end
+
+  defp fetch_fiber_by_uid(_uid, _fiber_id, _state), do: {:error, :no_uid_fallback}
 
   def find_unreadable_row(state, fiber_id) when is_binary(fiber_id) and fiber_id != "" do
     upper = String.upcase(fiber_id)

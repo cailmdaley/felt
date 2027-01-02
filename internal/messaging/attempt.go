@@ -205,6 +205,16 @@ func closeBatch(root string, a *Attempt, outcome string) error {
 		path := filepath.Join(root, "pending", mailboxKey(id)+".json")
 		switch {
 		case outcome == attemptDelivered:
+			if a.Conversation != "" {
+				if e, readErr := readFiberMailboxEntry(path); readErr == nil {
+					e.DeliveredTo = a.Conversation
+					if writeErr := writeMailboxEntryKeepingTime(path, e); writeErr != nil {
+						return writeErr
+					}
+				} else if !errors.Is(readErr, os.ErrNotExist) {
+					return readErr
+				}
+			}
 			err := os.Rename(path, filepath.Join(offered, filepath.Base(path)))
 			if err != nil && !errors.Is(err, os.ErrNotExist) {
 				return err

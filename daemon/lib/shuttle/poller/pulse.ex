@@ -146,7 +146,7 @@ defmodule Shuttle.Poller.Pulse do
       Enum.reduce(candidates, state, fn fiber, acc ->
         key = Poller.runtime_key_for_fiber(fiber)
         row = acc.pulses[key]
-        worker = Poller.running_worker(acc, Poller.fiber_address(fiber))
+        worker = Poller.running_worker(acc, key)
         sending? = Enum.any?(acc.pulse_jobs, fn {_, {job_key, _}} -> key == job_key end)
 
         if worker && not sending? && Shuttle.Pulse.due?(row, now) &&
@@ -237,7 +237,7 @@ defmodule Shuttle.Poller.Pulse do
   end
 
   def idle_since(%State{} = state, fiber) do
-    worker = Poller.running_worker(state, Poller.fiber_address(fiber))
+    worker = Poller.running_worker(state, Poller.runtime_key_for_fiber(fiber))
     uuid = worker && Poller.worker_session_uuid(worker, fiber)
     tasks = get_in(state.task_reads, [uuid, :tasks]) || []
 

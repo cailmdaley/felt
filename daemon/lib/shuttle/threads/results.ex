@@ -862,7 +862,8 @@ defmodule Shuttle.Threads.Results do
     end
   end
 
-  defp live?(fiber), do: Shuttle.Poller.live_worker(Threads.address(fiber)) != nil
+  defp live?(fiber),
+    do: Shuttle.Poller.live_worker(fiber["uid"] || Threads.address(fiber)) != nil
 
   defp stop_signal(fiber, ms, text) do
     at = DateTime.from_unix!(ms, :millisecond)
@@ -968,9 +969,11 @@ defmodule Shuttle.Threads.Results do
     {store, args} =
       if orchestrated?(entry, index) do
         parent = Threads.review_orchestrator(entry, index)
+        parent_uid = parent.fiber["uid"]
         id = "unbegun-#{uid}-#{div(now, @unbegun_repeat_ms)}"
+        record_unbegun_notice(uid, parent_uid, id)
         line = "#{Threads.address(entry.fiber)} did not start: #{text}"
-        {nil, ["message", parent.fiber["uid"], line, "--from", "shuttle", "--message-id", id]}
+        {nil, ["message", parent_uid, line, "--from", "shuttle", "--message-id", id]}
       else
         {entry.felt_store, ["post", text, "--fiber", uid, "--to", "human", "--wake"]}
       end
@@ -987,6 +990,54 @@ defmodule Shuttle.Threads.Results do
       Logger.warning("Telling of #{uid}'s unbegun launch failed: #{inspect(reason)}")
     end
   end
+
+  defp record_unbegun_notice(uid, parent_uid, id)
+       when is_binary(uid) and uid != "" and is_binary(parent_uid) and parent_uid != "" and
+              is_binary(id) and id != "" do
+    key = {__MODULE__, :unbegun_notice, uid}
+
+    notices =
+      case Shuttle.RuntimeCache.peek(key) do
+        {:ok, existing} -> MapSet.put(existing, {parent_uid, id})
+        :miss -> MapSet.new([{parent_uid, id}])
+      end
+
+    Shuttle.RuntimeCache.put(key, notices, 2 * @unbegun_repeat_ms)
+  end
+
+  defp record_unbegun_notice(_uid, _parent_uid, _id), do: :ok
+
+  @doc """
+  Withdraw any pending `unbegun-<uid>-<bucket>` notices sent to an
+  orchestrator for `uid` once a subsequent launch actually begins. Runs in a
+  supervised task so polling is never held up; a notice already delivered or
+  gone is a no-op.
+  """
+  def withdraw_unbegun(uid) when is_binary(uid) and uid != "" do
+    key = {__MODULE__, :unbegun_notice, uid}
+
+    case Shuttle.RuntimeCache.peek(key) do
+      {:ok, notices} ->
+        Shuttle.RuntimeCache.delete(key)
+        callers = Shuttle.Env.callers()
+
+        Task.Supervisor.start_child(Shuttle.TaskSupervisor, fn ->
+          Shuttle.Env.adopt_callers(callers)
+
+          Enum.each(notices, fn {parent_uid, id} ->
+            _ = Shuttle.ForwardHold.cancel(id)
+            _ = Shuttle.CLI.run(["inbox", "cancel", parent_uid, id])
+          end)
+        end)
+
+        :ok
+
+      :miss ->
+        :ok
+    end
+  end
+
+  def withdraw_unbegun(_uid), do: :ok
 
   # Whether an orchestrator can act on a result now. One this host has not
   # read yet may.

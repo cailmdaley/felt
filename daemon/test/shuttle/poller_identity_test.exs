@@ -2173,4 +2173,284 @@ defmodule Shuttle.PollerIdentityTest do
     step = %{"created_at" => "2026-12-23T19:46:21Z", "type" => "USER_INPUT", "content" => text}
     File.write!(Path.join(logs, "transcript_full.jsonl"), Jason.encode!(step) <> "\n")
   end
+
+  describe "Pi zero-token failed first turn" do
+    test "classifies zero-token stopReason=error transcripts as failed and real turns as begun" do
+      root = MockRunner.felt_root()
+      pi_root = Path.join(root, "pi-sessions")
+      dir = Path.join(pi_root, "--work--")
+      File.mkdir_p!(dir)
+      Env.put_env("SHUTTLE_PI_SESSIONS_DIR", pi_root)
+
+      started = ~U[2026-12-31 20:00:36Z]
+      err_id = "01a2cdb0-a8a4-77d9-8318-59622b02e1ca"
+      err_path = Path.join(dir, "2026-12-31T20-00-36-521Z_#{err_id}.jsonl")
+
+      error_line =
+        Jason.encode!(%{
+          "type" => "message",
+          "timestamp" => "2026-12-31T20:00:45.999Z",
+          "message" => %{
+            "role" => "assistant",
+            "content" => [],
+            "usage" => %{
+              "input" => 0,
+              "output" => 0,
+              "cacheRead" => 0,
+              "cacheWrite" => 0,
+              "totalTokens" => 0
+            },
+            "stopReason" => "error",
+            "errorMessage" =>
+              "OAuth refresh failed for google-ai-ultra: Your Google AI Ultra plan sign-in is no longer valid."
+          }
+        })
+
+      header = Jason.encode!(%{"type" => "session", "id" => err_id, "cwd" => root})
+      File.write!(err_path, header <> "\n" <> error_line <> "\n")
+
+      assert {:failed, msg} = Shuttle.Harness.Pi.first_turn_status(err_id, started, [])
+      assert msg =~ "OAuth refresh failed for google-ai-ultra"
+
+      # A later successful assistant turn in the same session flips status to :begun.
+      ok_line =
+        Jason.encode!(%{
+          "type" => "message",
+          "timestamp" => "2026-12-31T20:01:10.000Z",
+          "message" => %{
+            "role" => "assistant",
+            "content" => [%{"type" => "text", "text" => "On it."}],
+            "usage" => %{"input" => 1200, "output" => 12, "totalTokens" => 1212},
+            "stopReason" => "stop"
+          }
+        })
+
+      File.write!(err_path, ok_line <> "\n", [:append])
+      assert :begun = Shuttle.Harness.Pi.first_turn_status(err_id, started, [])
+
+      # A resumed multi-turn session with an earlier successful turn before
+      # `started_at` stays :begun even if a later turn errors with zero tokens.
+      resumed_started = ~U[2026-12-31 20:05:00Z]
+
+      later_err =
+        Jason.encode!(%{
+          "type" => "message",
+          "timestamp" => "2026-12-31T20:05:10.000Z",
+          "message" => %{
+            "role" => "assistant",
+            "content" => [],
+            "usage" => %{"input" => 0, "output" => 0, "totalTokens" => 0},
+            "stopReason" => "error",
+            "errorMessage" => "transient rate limit"
+          }
+        })
+
+      File.write!(err_path, later_err <> "\n", [:append])
+      assert :begun = Shuttle.Harness.Pi.first_turn_status(err_id, resumed_started, [])
+    end
+
+    test "first-try Pi zero-token failure requeues mail and retries fresh without crashing on adopted worker" do
+      id = "tests/pi-first-try-fresh"
+      uid = FiberUid.for(id)
+      root = MockRunner.felt_root()
+      pi_root = Path.join(root, "pi-sessions")
+      dir = Path.join(pi_root, "--work--")
+      File.mkdir_p!(dir)
+      Env.put_env("SHUTTLE_PI_SESSIONS_DIR", pi_root)
+      Env.put_app_env(:felt_runner, MockRunner)
+
+      now = DateTime.utc_now()
+      pi_uuid = "01a2cdb0-dead-4000-8000-000000000002"
+      session = FiberUid.session(id)
+
+      MockRunner.set_fiber(id, make_fiber(id, %{"uid" => uid}))
+
+      MockRunner.set_shuttle(
+        id,
+        "kind: oneshot\nagent: pi-luna\nproject_dir: #{root}\nruntime:\n  dispatched_at: #{DateTime.to_iso8601(now)}\n  session_uuid: #{pi_uuid}\n"
+      )
+
+      MockRunner.add_tmux_session(session)
+
+      transcript = Path.join(dir, "2027-01-02T01-00-00-000Z_#{pi_uuid}.jsonl")
+
+      File.write!(
+        transcript,
+        Jason.encode!(%{"type" => "session", "id" => pi_uuid, "cwd" => root}) <>
+          "\n" <>
+          Jason.encode!(%{
+            "type" => "message",
+            "timestamp" => DateTime.to_iso8601(now),
+            "message" => %{
+              "role" => "assistant",
+              "content" => [],
+              "usage" => %{"input" => 0, "output" => 0, "totalTokens" => 0},
+              "stopReason" => "error",
+              "errorMessage" => "OAuth refresh failed for google-ai-ultra"
+            }
+          }) <> "\n"
+      )
+
+      {:ok, poller} =
+        start_poller!(
+          runner: MockRunner,
+          own_host_id: "test-host",
+          poll_interval_ms: 60_000,
+          max_concurrent_workers: 0,
+          felt_stores: [root]
+        )
+
+      settle_poller!(poller)
+      sync_poll_cycle!(poller)
+
+      # Adopted worker (no manually injected context_harness) was stopped,
+      # requeued, and relaunched fresh on second_try rather than resuming pi_uuid.
+      assert %{^uid => relaunched} = :sys.get_state(poller).running
+      assert relaunched.relaunch[:second_try] == true
+      assert relaunched.relaunch[:resume_mode] == "fresh"
+      assert relaunched.session_uuid != pi_uuid
+
+      cmds = for {"shuttle", args} <- MockRunner.commands(), do: Enum.join(args, " ")
+      assert Enum.any?(cmds, &(&1 =~ "inbox requeue fiber:#{uid} shuttle://test-host/pi/#{pi_uuid}"))
+    end
+
+    test "requeues delivered inbox messages and retries when a Pi worker's first turn errors with zero tokens" do
+      id = "tests/pi-zero-token-error"
+      uid = FiberUid.for(id)
+      root = MockRunner.felt_root()
+      pi_root = Path.join(root, "pi-sessions")
+      dir = Path.join(pi_root, "--work--")
+      File.mkdir_p!(dir)
+      Env.put_env("SHUTTLE_PI_SESSIONS_DIR", pi_root)
+      Env.put_app_env(:felt_runner, MockRunner)
+
+      now = DateTime.utc_now()
+      pi_uuid = "01a2cdb0-dead-4000-8000-000000000001"
+      session = FiberUid.session(id)
+
+      MockRunner.set_fiber(id, make_fiber(id, %{"uid" => uid}))
+
+      MockRunner.set_shuttle(
+        id,
+        "kind: oneshot\nagent: pi-luna\nproject_dir: #{root}\nruntime:\n  dispatched_at: #{DateTime.to_iso8601(now)}\n  session_uuid: #{pi_uuid}\n"
+      )
+
+      MockRunner.add_tmux_session(session)
+
+      transcript = Path.join(dir, "2027-01-02T01-00-00-000Z_#{pi_uuid}.jsonl")
+
+      File.write!(
+        transcript,
+        Jason.encode!(%{"type" => "session", "id" => pi_uuid, "cwd" => root}) <> "\n"
+      )
+
+      {:ok, poller} =
+        start_poller!(
+          runner: MockRunner,
+          own_host_id: "test-host",
+          poll_interval_ms: 60_000,
+          max_concurrent_workers: 0,
+          felt_stores: [root]
+        )
+
+      settle_poller!(poller)
+
+      # Mark this running worker as already on its second_try, then write the
+      # zero-token error record so retry_unbegun_worker reports the real error
+      # after requeuing delivered mail.
+      :sys.replace_state(poller, fn state ->
+        worker = Map.put(state.running[uid], :relaunch, second_try: true)
+        %{state | running: Map.put(state.running, uid, worker)}
+      end)
+
+      File.write!(
+        transcript,
+        Jason.encode!(%{
+          "type" => "message",
+          "timestamp" => DateTime.to_iso8601(now),
+          "message" => %{
+            "role" => "assistant",
+            "content" => [],
+            "usage" => %{"input" => 0, "output" => 0, "totalTokens" => 0},
+            "stopReason" => "error",
+            "errorMessage" => "OAuth refresh failed for google-ai-ultra"
+          }
+        }) <> "\n",
+        [:append]
+      )
+
+      sync_poll_cycle!(poller)
+
+      assert :sys.get_state(poller).running == %{}
+
+      assert {:ok, %{fibers: [%{dispatch_error: error}]}} =
+               Poller.cached_fiber_documents(poller)
+
+      assert error =~ "first turn failed with zero tokens"
+      assert error =~ "OAuth refresh failed for google-ai-ultra"
+
+      cmds = for {"shuttle", args} <- MockRunner.commands(), do: Enum.join(args, " ")
+      assert Enum.any?(cmds, &(&1 =~ "inbox requeue fiber:#{uid} shuttle://test-host/pi/#{pi_uuid}"))
+    end
+  end
+
+  describe "withdrawing stale unbegun notices" do
+    test "cancels pending unbegun-<uid>-<bucket> notice in orchestrator inbox when the thread begins" do
+      parent_id = "tests/unbegun-parent"
+      parent_uid = FiberUid.for(parent_id)
+      child_id = "tests/unbegun-parent/child"
+      child_uid = FiberUid.for(child_id)
+      root = MockRunner.felt_root()
+      Env.put_app_env(:felt_runner, MockRunner)
+
+      parent_entry = %{
+        felt_store: root,
+        fiber: %{
+          "id" => parent_id,
+          "slug" => parent_id,
+          "uid" => parent_uid,
+          "status" => "active",
+          "shuttle" => %{"host" => "test-host", "kind" => "oneshot"}
+        }
+      }
+
+      child_entry = %{
+        felt_store: root,
+        fiber: %{
+          "id" => child_id,
+          "slug" => child_id,
+          "uid" => child_uid,
+          "status" => "active",
+          "shuttle" => %{
+            "host" => "test-host",
+            "kind" => "oneshot",
+            "thread_parent" => %{"uid" => parent_uid, "slug" => parent_id, "host" => "test-host"}
+          }
+        }
+      }
+
+      worker = %{uid: child_uid, started_at: DateTime.utc_now(), relaunch: []}
+      Shuttle.Threads.Results.report_unbegun(worker, "never began", [parent_entry, child_entry])
+
+      assert_eventually(fn ->
+        cmds = for {"shuttle", args} <- MockRunner.commands(), do: Enum.join(args, " ")
+
+        assert Enum.any?(
+                 cmds,
+                 &(&1 =~ "message #{parent_uid}" and &1 =~ "--message-id unbegun-#{child_uid}-")
+               )
+      end)
+
+      Shuttle.Threads.Results.withdraw_unbegun(child_uid)
+
+      assert_eventually(fn ->
+        cmds = for {"shuttle", args} <- MockRunner.commands(), do: Enum.join(args, " ")
+
+        assert Enum.any?(
+                 cmds,
+                 &(&1 =~ "inbox cancel #{parent_uid} unbegun-#{child_uid}-")
+               )
+      end)
+    end
+  end
 end

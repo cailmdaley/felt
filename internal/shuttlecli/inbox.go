@@ -239,7 +239,20 @@ Prints the number of inboxes moved.`,
 			return err
 		},
 	}
-	return append(append([]*cobra.Command{put, pending, ls, consume, cancel, rekey}, a.recordInboxVerbs()...), a.threadInboxVerbs()...)
+	requeue := &cobra.Command{
+		Use:   "requeue <fiber-key> <conversation>",
+		Short: "Put entries delivered to a failed-start conversation back in pending",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			n, err := messaging.RequeueDelivered(a.env, args[0], args[1])
+			if err != nil {
+				return err
+			}
+			fmt.Fprintln(a.env.Stdout, n)
+			return nil
+		},
+	}
+	return append(append([]*cobra.Command{put, pending, ls, consume, cancel, rekey, requeue}, a.recordInboxVerbs()...), a.threadInboxVerbs()...)
 }
 
 // printPendingSummaries prints one JSON object, key => its PendingSummary. A key

@@ -23,7 +23,7 @@ defmodule Shuttle.Contract do
   require Logger
 
   # Matches internal/shuttlecli/contract.go's ShuttleContractLevel.
-  @expected_level 63
+  @expected_level 64
 
   # The daemon-shelled surface each recent level introduced. A skew reason
   # names every surface above the CLI's level, so an operator sees which verb
@@ -94,7 +94,8 @@ defmodule Shuttle.Contract do
     60 => "board receive, board admits (a post or message another person's daemon handed over)",
     61 => "agents resolve and set-agent --ultracode (Claude Code's ultracode, beside any effort)",
     62 => "agents choose, quota --json, mark-runtime --agent (Shuttle chooses an unset agent)",
-    63 => "draw-page (a page's first screen, drawn for a phone)"
+    63 => "draw-page (a page's first screen, drawn for a phone)",
+    64 => "inbox requeue (return messages delivered to a worker whose first turn failed)"
   }
 
   @doc "The daemon's expected `shuttle contract` level."

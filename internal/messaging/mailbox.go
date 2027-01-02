@@ -117,6 +117,10 @@ type mailboxEntry struct {
 	// PossibleRepeat marks an entry an earlier batch may have delivered: its
 	// next emission carries a warning.
 	PossibleRepeat bool `json:"possible_repeat,omitempty"`
+	// DeliveredTo is the conversation address (shuttle://...) that received
+	// the entry when a batch settled delivered, so a failed first turn can
+	// put its messages back in pending/.
+	DeliveredTo string `json:"delivered_to,omitempty"`
 }
 
 type mailboxPendingItem struct {

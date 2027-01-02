@@ -214,7 +214,9 @@ defmodule ShuttleWeb.DeliverController do
     with {:ok, %{fibers: [entry | _]}} <- Shuttle.FiberDocuments.get_shuttle(fiber_id),
          :ok <- owned(entry),
          {:ok, address, _epoch} <-
-           Shuttle.Poller.context_receiver(Shuttle.Threads.address(entry.fiber)),
+           Shuttle.Poller.context_receiver(
+             entry.fiber["uid"] || Shuttle.Threads.address(entry.fiber)
+           ),
          {:ok, status, receipt} <-
            context
            |> Map.take(["message_id", "notify_address", "notify_wake"])

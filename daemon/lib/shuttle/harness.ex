@@ -121,11 +121,20 @@ defmodule Shuttle.Harness do
   conversation `:known` to be the worker's.
   """
   @callback open_conversation(keyword()) :: {:ok, String.t()} | :none | :unknown
+  @doc """
+  Inspect a session's transcript for whether its first turn since `started_at`
+  succeeded (`:begun`), failed with zero tokens (`{:failed, reason}`), or has
+  no assistant record yet (`:unknown`). Implemented by harnesses whose failed
+  first turn still writes a session file (such as Pi).
+  """
+  @callback first_turn_status(String.t(), DateTime.t(), keyword()) ::
+              :begun | {:failed, String.t()} | :unknown
   @optional_callbacks resume_args: 1,
                       startup_answer: 1,
                       dialog_answer: 1,
                       quota_stop: 1,
-                      open_conversation: 1
+                      open_conversation: 1,
+                      first_turn_status: 3
 
   @modules [
     Shuttle.Harness.Claude,
@@ -175,6 +184,19 @@ defmodule Shuttle.Harness do
   @doc "The named harness's `c:open_conversation/1`; `:unknown` for one that does not show it."
   def open_conversation(name, opts),
     do: if(shows_conversation?(name), do: module(name).open_conversation(opts), else: :unknown)
+
+  @doc "Whether the named harness inspects transcripts for zero-token first-turn errors."
+  def checks_first_turn?(name) do
+    mod = module(name)
+    mod != nil and Code.ensure_loaded?(mod) and function_exported?(mod, :first_turn_status, 3)
+  end
+
+  @doc "The named harness's `c:first_turn_status/3`; `:unknown` when unimplemented."
+  def first_turn_status(name, session, started_at, opts \\ []) do
+    if checks_first_turn?(name) and is_binary(session) and match?(%DateTime{}, started_at),
+      do: module(name).first_turn_status(session, started_at, opts),
+      else: :unknown
+  end
 
   @doc "Whether the named harness reports the human's turn; false for an unknown one."
   def idle_signal?(name), do: call(name, :idle_signal?, [], false)

@@ -163,6 +163,80 @@ func TestCancelPendingStaleAndLiveInFlightAttempts(t *testing.T) {
 	})
 }
 
+func TestRequeueDeliveredReturnsEntriesFromFailedFirstTurn(t *testing.T) {
+	t.Parallel()
+	enqueue := func(t *testing.T, addr string, tc *testCancelEnv, id, text string) string {
+		t.Helper()
+		if err := Enqueue(tc.env, InboxEntry{Address: addr, Request: Request{MessageID: id, Text: text}, Wishes: Wishes{Turn: "ask"}}); err != nil {
+			t.Fatal(err)
+		}
+		return filepath.Join(tc.root, "pending", mailboxKey(id)+".json")
+	}
+
+	tc := newTestCancelEnv(t, "fiber-requeue")
+	p1 := enqueue(t, "fiber-requeue", tc, "m1", "first msg")
+	p2 := enqueue(t, "fiber-requeue", tc, "m2", "second msg")
+	pOther := enqueue(t, "fiber-requeue", tc, "m-other", "other session msg")
+	_ = enqueue(t, "fiber-requeue", tc, "m-cancelled", "cancelled msg")
+
+	failedConv := "shuttle://host/pi/01a2cdb0-failed"
+	otherConv := "shuttle://host/claude/01a2cdb0-ok"
+
+	// Settle m1 as delivered to failedConv, m-other to otherConv, m-cancelled as cancelled,
+	// and keep m2 pinned in an open batch for failedConv.
+	b1 := newBatch(t, []string{p1}, failedConv)
+	if err := closeBatch(tc.root, &b1, attemptDelivered); err != nil {
+		t.Fatalf("closeBatch failedConv: %v", err)
+	}
+	bOther := newBatch(t, []string{pOther}, otherConv)
+	if err := closeBatch(tc.root, &bOther, attemptDelivered); err != nil {
+		t.Fatalf("closeBatch otherConv: %v", err)
+	}
+	if err := CancelPending(tc.env, "fiber-requeue", "m-cancelled"); err != nil {
+		t.Fatalf("CancelPending: %v", err)
+	}
+	bOpen := newBatch(t, []string{p2}, failedConv)
+	if err := writeBatch(tc.root, &bOpen); err != nil {
+		t.Fatalf("writeBatch open: %v", err)
+	}
+
+	// Verify delivered_to was stamped on offered entries.
+	off1, err := readFiberMailboxEntry(filepath.Join(tc.root, "offered", mailboxKey("m1")+".json"))
+	if err != nil || off1.DeliveredTo != failedConv {
+		t.Fatalf("offered m1 = %+v %v, want delivered_to=%q", off1, err, failedConv)
+	}
+
+	n, err := RequeueDelivered(tc.env, "fiber-requeue", failedConv)
+	if err != nil {
+		t.Fatalf("RequeueDelivered: %v", err)
+	}
+	if n != 2 {
+		t.Fatalf("requeued = %d, want 2 (1 offered + 1 open batch)", n)
+	}
+
+	// m1 and m2 are pending again without delivered_to, and open batch is gone.
+	pending, err := PendingEntries(tc.env, "fiber-requeue")
+	if err != nil {
+		t.Fatalf("PendingEntries: %v", err)
+	}
+	if len(pending) != 2 {
+		t.Fatalf("pending count = %d, want 2: %+v", len(pending), pending)
+	}
+	if batches, err := readBatchManifests(tc.root); err != nil || len(batches) != 0 {
+		t.Fatalf("open batches remained: %+v %v", batches, err)
+	}
+	if _, err := os.Stat(filepath.Join(tc.root, "offered", mailboxKey("m1")+".json")); !os.IsNotExist(err) {
+		t.Fatalf("m1 still in offered/: %v", err)
+	}
+	// Entries for otherConv and cancelled entries stay untouched in offered/.
+	if _, err := readFiberMailboxEntry(filepath.Join(tc.root, "offered", mailboxKey("m-other")+".json")); err != nil {
+		t.Fatalf("m-other should stay in offered/: %v", err)
+	}
+	if c, err := readFiberMailboxEntry(filepath.Join(tc.root, "offered", mailboxKey("m-cancelled")+".json")); err != nil || c.Disposition != "cancelled" {
+		t.Fatalf("m-cancelled should stay cancelled in offered/: %+v %v", c, err)
+	}
+}
+
 type testCancelEnv struct {
 	env  *sysenv.Env
 	root string

@@ -119,7 +119,7 @@ defmodule Shuttle.IdleWake do
     for entry <- if(asked == %{}, do: [], else: entries),
         get_in(entry.fiber, ["shuttle", "host"]) == own_host,
         %{session_uuid: uuid, cli: cli} when is_binary(uuid) <-
-          [Poller.live_worker(Threads.address(entry.fiber))],
+          [Poller.live_worker(key(entry.fiber))],
         uuid = SessionBinding.current(Poller.session_bindings(), uuid),
         at = asked[uuid],
         id = "unanswered-#{uuid}-#{at}",
@@ -255,12 +255,12 @@ defmodule Shuttle.IdleWake do
   # task list left open reads `:unknown` and is as stalled as an empty one; work
   # left running reads `:busy`.
   defp stall(entry, turns) do
-    address = Threads.address(entry.fiber)
+    lookup = key(entry.fiber)
 
-    with %{session_uuid: uuid} when is_binary(uuid) <- Poller.live_worker(address),
+    with %{session_uuid: uuid} when is_binary(uuid) <- Poller.live_worker(lookup),
          {how, _at} = stall <- turns[SessionBinding.current(Poller.session_bindings(), uuid)],
          turn when turn in [:idle, :unknown] or (how == :silent and turn == :busy) <-
-           Poller.worker_turn(Shuttle.Env.server(Poller), address) do
+           Poller.worker_turn(Shuttle.Env.server(Poller), lookup) do
       stall
     else
       _ -> nil
